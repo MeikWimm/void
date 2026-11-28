@@ -303,6 +303,9 @@ __attribute__((noreturn)) void kmain(void) {
     run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER);
     explain_step(PH_CHANNELS);
 
+    trace_phase(PH_SHELL);
+    explain_step(PH_SHELL);
+
     trace_phase(PH_DONE);
     explain_step(PH_DONE);
     kprintf("  Trace        %lu Ereignisse aufgezeichnet (Boot-Eintrag \"void (Schritt für Schritt)\" zeigt alles)\n",
@@ -321,6 +324,10 @@ __attribute__((noreturn)) void kmain(void) {
     if (boot_cmdline_get("run", opt, sizeof opt)) {
         vmboot_run_interactive(opt);
     }
-    kprintf("\n" ANSI_GREEN "Etappe 8 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
+    kprintf("\n" ANSI_GREEN "Etappe 9 ok." ANSI_RESET " Alle Etappen laufen.\n");
+
+    // --- Etappe 9: die Shell — ab hier gehört der Rechner ihr ----------------
+    run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+    kprintf(ANSI_GRAY "(Shell beendet — zurück zur einfachen Eingabe)" ANSI_RESET "\n");
     echo_loop();
 }

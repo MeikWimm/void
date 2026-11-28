@@ -83,7 +83,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 6.5 | VL: kleine, streng statische Sprache ([docs/vl.md](docs/vl.md)), Compiler `tools/vlc.py`, Standardbibliothek | ✅ |
 | 7 | Tasks ohne `fork` (`task.spawn` mit genau den übergebenen Handles), präemptiver Round-Robin-Scheduler, Warten auf Taste/Zeit/Task | ✅ |
 | 8 | Kanäle: Nachrichten mit bis zu 256 Bytes und 4 Handles, Empfangs- und Sendeenden, Warten bei voll/leer, Ende-Erkennung | ✅ |
-| 9 | Shell als erstes VM-Programm | |
+| 9 | Shell als VL-Programm (`programs/shell.vl`): `ls`, `run NAME [+lesen] [+katalog]`, `rechte`, `zeit`, `echo` — gibt gestarteten Programmen nur die genannten Rechte | ✅ |
 
 ## Aufbau
 
@@ -128,6 +128,8 @@ nachvollziehen oder ändern kann.
 | 7 | Präemption über ein Flag, das der Interpreter vor jedem Befehl prüft | Programme können nicht verhindern, abgelöst zu werden; kein Wechsel mitten in einem Befehl |
 | 7 | Blockierende Operationen wiederholen die Anweisung nach dem Aufwachen | der Stapel bleibt unverändert, kein "halb ausgeführter" Befehl |
 | 7 | Tasks bekommen Programme nur über ein Katalog-Handle | wer keinen Katalog bekommt, kann nichts starten |
+| 9 | Shell ohne Sonderrechte; Rechte für gestartete Programme stehen im Befehl | macht sichtbar, was ein Programm darf — Standard ist "nur schreiben + Uhr" |
+| 9 | Ausgaben mehrerer Tasks dürfen sich mischen | keine Konsolen-Sperre; zeigt die Präemption ehrlich |
 | 8 | Kanal = zwei Objekte (Empfangs- und Sendeende) | "keine Sender mehr" ist dann einfach "Sendeende hat keine Verweise mehr" |
 | 8 | mitgeschickte Handles werden kopiert, nicht verschoben | einfacher; wer sein eigenes nicht mehr braucht, schließt es (drop) |
 | 8 | Handles einer empfangenen Nachricht holt man mit take(i) | `recv` liefert nur eine Zahl; so bleibt der Verifier-Typ "Handle" erhalten |

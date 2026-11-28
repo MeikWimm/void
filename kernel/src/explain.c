@@ -48,6 +48,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_CAPS]     = "Capabilities: was ein Programm darf",
     [PH_TASKS]    = "Tasks ohne fork: der Scheduler",
     [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
+    [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
     [PH_DONE]     = "Zusammenfassung",
 };
 
@@ -56,7 +57,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -182,10 +183,17 @@ static const char *const intros[PH_COUNT] = {
         "und der Dienst antwortet genau dorthin. Es gibt keine globalen Namen, keine Prozess-IDs zum\n"
         "Adressieren: wer kein Handle bekommen hat, kann niemanden erreichen. Ist die Schlange voll,\n"
         "wartet der Sender; ist sie leer, der Empfänger; gibt es keinen Sender mehr, liefert recv -1.\n",
+    [PH_SHELL] =
+        "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
+        "Sie bekommt vom Kernel drei Handles: Konsole (lesen, schreiben, weitergeben), Uhr und Katalog.\n"
+        "Startet sie ein Programm, gibt sie ihm nur, was im Befehl steht:\n"
+        "    run hello                Konsole nur zum Schreiben + Uhr\n"
+        "    run echo +lesen          ... und die Tastatur\n"
+        "    run tasks +katalog       ... und den Katalog: das Programm darf selbst Programme starten\n"
+        "Fehlt ein Recht, scheitert das Programm — nicht der Kernel und nicht die Shell. \"hilfe\" zeigt alles.\n",
     [PH_DONE] =
-        "Das war der Weg von der Firmware bis hierher: CPU, Speicher, Interrupts, Zeit und Eingabe stehen.\n"
-        "Die nächsten Etappen hängen hier ihre Schritte an: die VM, Capabilities, Tasks und Nachrichten —\n"
-        "bis zum ersten Programm.\n",
+        "Das war der Weg von der Firmware bis zur Shell: CPU, Speicher, Interrupts, Zeit, Eingabe, die VM\n"
+        "mit Verifier, Capabilities, Tasks ohne fork und Nachrichten. Ab hier gehört der Rechner der Shell.\n",
 };
 
 static void header(enum phase p) {

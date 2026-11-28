@@ -97,6 +97,16 @@ Kommentare `// ...`.
 | `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
 | `size(puffer) -> int` | Größe eines Puffers |
 | `abort()` | Programm mit Fehler beenden |
+| `open(katalog, name) -> handle` | Programm aus dem Katalog öffnen (wird dabei geprüft) |
+| `spawn(programm, h1, …, h8) -> handle` | neuer Task mit genau diesen Handles (jedes braucht `R_TRANSFER`) |
+| `wait(task) -> int` | auf das Ende warten, Exit-Code (-1 bei Abbruch) |
+| `status(task) -> int`, `kill(task)` | 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet |
+| `sleep(uhr, ms)` | Millisekunden schlafen (andere Tasks laufen weiter) |
+| `programs(katalog) -> int`, `program_name(katalog, i, puffer, max) -> int` | Programme auflisten |
+| `channel() -> handle`, `sender(empfang) -> handle` | Kanal anlegen (Empfangsende), Sendeende dazu |
+| `send(sendeende, text, h1, …, h4)` | Nachricht mit Text und bis zu 4 Handles |
+| `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr |
+| `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
 
 Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) bringt `print`,
 `print_int`, `str_eq` und `starts_with` mit — in VL geschrieben.

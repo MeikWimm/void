@@ -76,7 +76,10 @@ def parse_string(s):
                 out.append(int(body[i + 1:i + 3], 16))
                 i += 2
             else:
-                out += {"n": b"\n", "t": b"\t", "\\": b"\\", '"': b'"', "0": b"\0"}[e]
+                esc = {"n": b"\n", "t": b"\t", "r": b"\r", "b": b"\b", "\\": b"\\", '"': b'"', "'": b"'", "0": b"\0"}
+                if e not in esc:
+                    raise AsmError("unbekanntes Escape \\%s" % e)
+                out += esc[e]
         else:
             out += c.encode("utf-8")
         i += 1

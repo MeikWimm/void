@@ -66,10 +66,18 @@ def lex(src, file):
             toks.append(Tok("kw", val, line, file))
         elif kind == "num":
             toks.append(Tok("num", int(val, 0), line, file))
-        elif kind == "char":
-            toks.append(Tok("num", ord(vasm.parse_string('"' + val[1:-1] + '"').decode("utf-8")), line, file))
-        elif kind == "str":
-            toks.append(Tok("str", vasm.parse_string(val), line, file))
+        elif kind in ("char", "str"):
+            try:
+                b = vasm.parse_string('"' + val[1:-1] + '"')
+                if kind == "char":
+                    chars = b.decode("utf-8")
+                    if len(chars) != 1:
+                        raise vasm.AsmError("genau ein Zeichen zwischen ' ' erwartet")
+                    toks.append(Tok("num", ord(chars), line, file))
+                else:
+                    toks.append(Tok("str", b, line, file))
+            except vasm.AsmError as e:
+                raise VLError("%s:%d: %s" % (file, line, e))
         else:
             toks.append(Tok(kind, val, line, file))
         pos = m.end()

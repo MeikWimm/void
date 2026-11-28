@@ -1,0 +1,261 @@
+// shell — die Kommandozeile von void, ein ganz normales VL-Programm.
+//
+// Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog.
+// Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
+// beim Befehl steht:   run NAME [+lesen] [+katalog]
+//   immer:      Konsole (nur schreiben) und Uhr
+//   +lesen      die Konsole zusätzlich mit Leserecht (Tastatur)
+//   +katalog    den Katalog — damit darf das Programm selbst Programme starten
+
+import "std.vl";
+
+buf zeile[160];
+buf name[48];
+
+// ---------------------------------------------------------------- Eingabe
+
+// Unicode-Zeichen c als UTF-8 an zeile[n] schreiben (falls Platz), Rückgabe: neue Länge
+fn put_utf8(n: int, c: int) -> int {
+    if c < 0x80 {
+        if n + 1 > size(zeile) {
+            return n;
+        }
+        zeile[n] = c;
+        return n + 1;
+    }
+    if c < 0x800 {
+        if n + 2 > size(zeile) {
+            return n;
+        }
+        zeile[n] = 0xC0 | (c >> 6);
+        zeile[n + 1] = 0x80 | (c & 0x3F);
+        return n + 2;
+    }
+    if n + 3 > size(zeile) {
+        return n;
+    }
+    zeile[n] = 0xE0 | (c >> 12);
+    zeile[n + 1] = 0x80 | ((c >> 6) & 0x3F);
+    zeile[n + 2] = 0x80 | (c & 0x3F);
+    return n + 3;
+}
+
+// Eine Zeile lesen (mit Rücktaste), Rückgabe: Länge in Bytes
+fn read_line(con: handle) -> int {
+    let n: int = 0;
+    while true {
+        let c: int = getc(con);
+        if c == '\n' {
+            print(con, "\n");
+            return n;
+        }
+        if c == '\b' {
+            if n > 0 {
+                // ein ganzes Zeichen entfernen, auch wenn es aus mehreren UTF-8-Bytes besteht
+                n = n - 1;
+                while n > 0 && (zeile[n] & 0xC0) == 0x80 {
+                    n = n - 1;
+                }
+                print(con, "\b \b");
+            }
+        } else if c >= 32 && c < 0x10000 {
+            let neu: int = put_utf8(n, c);
+            write_bytes(con, zeile + n, neu - n);
+            n = neu;
+        }
+    }
+    return n;
+}
+
+// ---------------------------------------------------------------- Zerlegen
+
+fn skip_spaces(pos: int, n: int) -> int {
+    let p: int = pos;
+    while p < n && zeile[p] == ' ' {
+        p = p + 1;
+    }
+    return p;
+}
+
+fn word_end(pos: int, n: int) -> int {
+    let p: int = pos;
+    while p < n && zeile[p] != ' ' {
+        p = p + 1;
+    }
+    return p;
+}
+
+// ---------------------------------------------------------------- Befehle
+
+fn hilfe(con: handle) {
+    print(con, "  hilfe                      diese Übersicht\n");
+    print(con, "  ls                         Programme im Katalog\n");
+    print(con, "  run NAME [+lesen] [+katalog]  Programm starten und warten; es bekommt nur:\n");
+    print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten\n");
+    print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
+    print(con, "  zeit                       Zeit seit dem Start\n");
+    print(con, "  echo TEXT                  Text ausgeben\n");
+    print(con, "  ende                       Shell beenden\n");
+}
+
+fn ls(con: handle, kat: handle) {
+    let i: int = 0;
+    let anzahl: int = programs(kat);
+    while i < anzahl {
+        let n: int = program_name(kat, i, name, size(name));
+        print(con, "  ");
+        write_bytes(con, name, n);
+        print(con, "\n");
+        i = i + 1;
+    }
+}
+
+// Gibt es ein Programm mit diesem Namen? (open() würde sonst die Shell abbrechen)
+fn gibt_es(kat: handle, s: str) -> bool {
+    let i: int = 0;
+    let anzahl: int = programs(kat);
+    while i < anzahl {
+        let n: int = program_name(kat, i, name, size(name));
+        if str_eq(text(name, n), s) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn zeige_rechte(con: handle, h: handle, was: str) {
+    print(con, "  ");
+    print(con, was);
+    print(con, ": ");
+    let r: int = rights(h);
+    if (r & R_READ) != 0 {
+        print(con, "lesen ");
+    }
+    if (r & R_WRITE) != 0 {
+        print(con, "schreiben ");
+    }
+    if (r & R_TRANSFER) != 0 {
+        print(con, "weitergeben");
+    }
+    print(con, "\n");
+}
+
+fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
+    let a: int = skip_spaces(pos, n);
+    let b: int = word_end(a, n);
+    if a == b {
+        print(con, "  run NAME [+lesen] [+katalog]\n");
+        return;
+    }
+    let prog: str = text(zeile + a, b - a);
+    if !gibt_es(kat, prog) {
+        print(con, "  gibt es nicht: ");
+        print(con, prog);
+        print(con, " (ls zeigt alle)\n");
+        return;
+    }
+    // Optionen lesen
+    let lesen: bool = false;
+    let katalog: bool = false;
+    let p: int = skip_spaces(b, n);
+    while p < n {
+        let e: int = word_end(p, n);
+        if str_eq(text(zeile + p, e - p), "+lesen") {
+            lesen = true;
+        } else if str_eq(text(zeile + p, e - p), "+katalog") {
+            katalog = true;
+        } else {
+            print(con, "  unbekannte Option: ");
+            print(con, text(zeile + p, e - p));
+            print(con, "\n");
+            return;
+        }
+        p = skip_spaces(e, n);
+    }
+    // Nur die Rechte geben, die der Befehl verlangt
+    let maske: int = R_WRITE | R_TRANSFER;
+    if lesen {
+        maske = maske | R_READ;
+    }
+    let konsole: handle = restrict(con, maske);
+    let programm: handle = open(kat, prog);
+    let start: int = now(uhr);
+    let task: handle = konsole;     // wird gleich überschrieben (VL verlangt einen Anfangswert)
+    if katalog {
+        task = spawn(programm, konsole, uhr, kat);
+    } else {
+        task = spawn(programm, konsole, uhr);
+    }
+    drop(konsole);
+    drop(programm);
+    let code: int = wait(task);
+    let st: int = status(task);
+    drop(task);
+    print(con, "  [");
+    print(con, prog);
+    if st == 1 {
+        print(con, " beendet, Exit-Code ");
+        print_int(con, code);
+    } else {
+        print(con, " abgebrochen");
+    }
+    print(con, ", ");
+    print_int(con, (now(uhr) - start) / 1000);
+    print(con, " ms]\n");
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap(2);
+
+    print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
+    while true {
+        print(con, "void> ");
+        let n: int = read_line(con);
+        let a: int = skip_spaces(0, n);
+        let b: int = word_end(a, n);
+        let befehl: str = text(zeile + a, b - a);
+        if a == b {
+            continue;
+        }
+        if str_eq(befehl, "ende") {
+            print(con, "Shell beendet.\n");
+            return 0;
+        }
+        if str_eq(befehl, "hilfe") || str_eq(befehl, "help") {
+            hilfe(con);
+        } else if str_eq(befehl, "ls") {
+            ls(con, kat);
+        } else if str_eq(befehl, "run") {
+            run(con, uhr, kat, n, b);
+        } else if str_eq(befehl, "rechte") {
+            zeige_rechte(con, con, "Konsole");
+            zeige_rechte(con, uhr, "Uhr");
+            zeige_rechte(con, kat, "Katalog");
+        } else if str_eq(befehl, "zeit") {
+            let ms: int = now(uhr) / 1000;
+            print(con, "  ");
+            print_int(con, ms / 1000);
+            print(con, ",");
+            if ms % 1000 < 100 {
+                print(con, "0");
+            }
+            if ms % 1000 < 10 {
+                print(con, "0");
+            }
+            print_int(con, ms % 1000);
+            print(con, " s seit dem Start\n");
+        } else if str_eq(befehl, "echo") {
+            let rest: int = skip_spaces(b, n);
+            write_bytes(con, zeile + rest, n - rest);
+            print(con, "\n");
+        } else {
+            print(con, "  unbekannter Befehl: ");
+            print(con, befehl);
+            print(con, " (hilfe zeigt alle)\n");
+        }
+    }
+    return 0;
+}
