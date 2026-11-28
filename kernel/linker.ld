@@ -36,7 +36,9 @@ SECTIONS
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 
     .text : {
+        text_start = .;
         *(.text .text.*)
+        text_end = .;
     } :text
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));

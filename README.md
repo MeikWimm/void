@@ -30,12 +30,19 @@ make debug        # QEMU wartet auf GDB an :1234
 
 Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
 
+Im Boot-Menü gibt es den Eintrag **void (panic test)**, der absichtlich eine Kernel-Panic auslöst.
+Adressen aus dem Stack-Trace löst man so auf:
+
+```sh
+addr2line -f -e build/void.elf 0xffffffff8000245c
+```
+
 ## Fahrplan
 
 | # | Etappe | Status |
 |---|---|---|
 | 0 | Toolchain, Build, Boot in QEMU (BIOS + UEFI) | ✅ |
-| 1 | Ausgabe: Text auf dem Framebuffer, `kprintf`, `panic` | |
+| 1 | Ausgabe: Text auf dem Framebuffer, `kprintf`, `panic`, Speicherkarte | ✅ |
 | 2 | CPU: GDT, IDT, Exceptions | |
 | 3 | Speicher: physischer Allocator, Paging, Kernel-Heap | |
 | 4 | Interrupts, Timer, Tastatur | |
@@ -53,4 +60,10 @@ limine.conf         Boot-Menü
 kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
 kernel/src/         Kernel-Quellcode
+tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 ```
+
+## Lizenzen von Drittanteilen
+
+- `kernel/include/limine.h` — Limine Boot Protocol, 0BSD
+- `kernel/src/font.c` — Terminus Font 8x16 © Dimitar Toshkov Zhekov, SIL Open Font License 1.1
