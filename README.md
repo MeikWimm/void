@@ -78,7 +78,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 3.5 | Erklär-Werkzeug: Ereignis-Rekorder ab `_start`, Boot-Eintrag „Schritt für Schritt“, HTML-Viewer (`make trace`) | ✅ |
 | 4 | ACPI (MADT), PIC aus / Local + I/O APIC an, Timer (gegen PIT kalibriert, 100 Hz), PS/2-Tastatur mit deutschem Layout, interrupt-feste Sperren | ✅ |
 | 5 | Bytecode-VM: eigenes Format ([docs/vbc.md](docs/vbc.md)), Assembler `tools/vasm.py`, Verifier, Interpreter, Programme als Limine-Modul | ✅ |
-| 6 | Capability-System (Handles, Rechte, Weitergabe) | |
+| 6 | Capabilities: Handle-Tabelle mit Rechten und Generationen, `cap.restrict`/`drop`/`rights`/`type` | ✅ |
 | 7 | Tasks ohne `fork`: explizit aufgebaut, Scheduler | |
 | 8 | Nachrichten zwischen Tasks | |
 | 9 | Shell als erstes VM-Programm | |
@@ -103,3 +103,18 @@ docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 
 - `kernel/include/limine.h` — Limine Boot Protocol, 0BSD
 - `kernel/src/font.c` — Terminus Font 8x16 © Dimitar Toshkov Zhekov, SIL Open Font License 1.1
+
+## Entscheidungen
+
+Design-Entscheidungen, die unterwegs getroffen wurden (mit Begründung), damit man sie später
+nachvollziehen oder ändern kann.
+
+| Etappe | Entscheidung | Warum |
+|---|---|---|
+| 5 | Eigener Bytecode statt WebAssembly | kleiner, auf void zugeschnitten, Handles als eigener Typ im Verifier |
+| 5 | Kein toter Code nach `br`/`return` | vereinfacht den Verifier deutlich (kein "polymorpher Stapel" wie bei Wasm) |
+| 5 | Programme beim Start nur mit Schreibrecht auf die Konsole | ein Programm, das auf eine Taste wartet, würde sonst den Boot anhalten |
+| 5 | Programm-Ausgaben werden gefiltert (Steuerzeichen → `?`) | Programme dürfen Kernel-Meldungen nicht fälschen oder die Konsole umstellen |
+| 6 | Handle = Platz + Generation (24 Bit) | alte Kopien eines geschlossenen Handles zeigen nie auf ein neues Objekt |
+| 6 | Rechte nur abgeben, nie dazubekommen; kein Zurückziehen bereits vergebener Handles | einfach und sicher; Widerruf ist ein eigenes, späteres Thema |
+| 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

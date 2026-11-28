@@ -49,8 +49,10 @@ OPS = {
     "br": (0x65, "depth"), "br_if": (0x66, "depth"), "return": (0x67, ""),
     "call": (0x68, "func"),
     "cap.get": (0x70, "u8"), "cap.call": (0x71, "capcall"),
+    "cap.restrict": (0x72, ""), "cap.drop": (0x73, ""), "cap.rights": (0x74, ""), "cap.type": (0x75, ""),
 }
 CAP_OPS = {"write": 0, "getc": 1, "now": 0}
+CONSTS_BUILTIN = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_CONSOLE": 1, "T_CLOCK": 2}
 
 
 class AsmError(Exception):
@@ -111,7 +113,7 @@ def parse_signature(rest, lineno):
 
 
 def assemble(src):
-    memory, data, consts, funcs = 0, [], {}, []
+    memory, data, consts, funcs = 0, [], dict(CONSTS_BUILTIN), []
     data_pos = 16           # Adresse 0–15 frei lassen: eine 0 ist nie eine gültige Datenadresse
     symbols = {}
     cur = None

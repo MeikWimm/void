@@ -20,7 +20,8 @@ enum {
     OP_EQ = 0x40, OP_NE, OP_LTS, OP_GTS, OP_LES, OP_GES, OP_LTU, OP_GTU, OP_EQZ,
     OP_LOAD8 = 0x50, OP_LOAD64, OP_STORE8, OP_STORE64, OP_MEMSIZE,
     OP_BLOCK = 0x60, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BRIF, OP_RETURN, OP_CALL,
-    OP_CAPGET = 0x70, OP_CAPCALL = 0x71,
+    OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
+    OP_CAPTYPE = 0x75,
 };
 
 const char *vm_op_name(uint8_t op) {
@@ -39,6 +40,10 @@ const char *vm_op_name(uint8_t op) {
     if (op >= 0x60 && op <= 0x68) return n6[op - 0x60];
     if (op == OP_CAPGET)          return "cap.get";
     if (op == OP_CAPCALL)         return "cap.call";
+    if (op == OP_CAPRESTRICT)     return "cap.restrict";
+    if (op == OP_CAPDROP)         return "cap.drop";
+    if (op == OP_CAPRIGHTS)       return "cap.rights";
+    if (op == OP_CAPTYPE)         return "cap.type";
     return NULL;
 }
 
@@ -279,6 +284,9 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
             break;
         }
         case OP_CAPGET: PUSH(VM_TYPE_H); break;
+        case OP_CAPRESTRICT: POP(VM_TYPE_I); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;   // [h, Maske] -> [h']
+        case OP_CAPDROP: POP(VM_TYPE_H); break;
+        case OP_CAPRIGHTS: case OP_CAPTYPE: POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;
         case OP_CAPCALL: {
             if (im[1] > 8) VERR("höchstens 8 Argumente");
             for (int i = 0; i < im[1]; i++) POP(VM_TYPE_I);
@@ -425,7 +433,7 @@ void vm_module_free(struct vm_module *m) {
 
 /* ===== Task ================================================================ */
 
-#define HANDLE_EMPTY UINT64_MAX     // ungesetzter Handle-Local
+#define HANDLE_EMPTY CAP_HANDLE_NONE    // ungesetzter Handle-Local
 
 struct vm_task *vm_task_new(struct vm_module *m) {
     struct vm_task *t = kzalloc(sizeof *t);
@@ -459,6 +467,7 @@ struct vm_task *vm_task_new(struct vm_module *m) {
 
 void vm_task_free(struct vm_task *t) {
     if (t == NULL) return;
+    cap_table_clear(&t->caps);      // alle Handles des Programms schließen
     kfree(t->mem);
     kfree(t->stack);
     kfree(t->frames);
@@ -494,13 +503,26 @@ static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
     return adr <= t->mod->mem_size && len <= t->mod->mem_size - adr;
 }
 
-static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uint64_t *a, uint8_t n, uint64_t *out) {
-    if (h >= VM_HANDLES || t->handles[h] == CAP_NONE) {
-        return "leerer Handle-Platz";
+/* Welche Rechte braucht Operation op auf einem Objekt dieses Typs? */
+static uint32_t rights_needed(enum kobj_type type, uint8_t op) {
+    switch (type) {
+    case KOBJ_CONSOLE: return op == 0 ? CAP_R_WRITE : CAP_R_READ;     // write / getc
+    case KOBJ_CLOCK:   return CAP_R_READ;
+    default:           return 0;
     }
-    switch (t->handles[h]) {
-    case CAP_CONSOLE:
-    case CAP_CONSOLE_OUT:
+}
+
+static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uint64_t *a, uint8_t n, uint64_t *out) {
+    struct cap_entry *e;
+    const char *err = cap_lookup(&t->caps, h, 0, &e);
+    if (err == NULL) {
+        err = cap_lookup(&t->caps, h, rights_needed(e->obj->type, op), &e);
+    }
+    if (err != NULL) {
+        return err;
+    }
+    switch (e->obj->type) {
+    case KOBJ_CONSOLE:
         if (op == 0 && n == 2) {            // write(adr, len)
             if (!mem_range(t, a[0], a[1])) return "write: Text liegt außerhalb des Programmspeichers";
             uint64_t len = a[1] < VM_WRITE_MAX ? a[1] : VM_WRITE_MAX;   // Rest: nächster Aufruf
@@ -509,7 +531,6 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
             return NULL;
         }
         if (op == 1 && n == 0) {            // getc() — wartet auf eine Taste
-            if (t->handles[h] == CAP_CONSOLE_OUT) return "getc: dieses Konsolen-Handle darf nur schreiben";
             if (!irq_enabled()) return "getc: Interrupts sind aus — es käme nie eine Taste";
             for (;;) {
                 int32_t c = keyboard_getc();
@@ -525,7 +546,7 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
             }
         }
         return "Konsole kennt diese Operation nicht";
-    case CAP_CLOCK:
+    case KOBJ_CLOCK:
         if (op == 0 && n == 0) {
             *out = timer_now_us();
             return NULL;
@@ -723,12 +744,40 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             if (t->nframes > t->max_frames_seen) t->max_frames_seen = t->nframes;
             continue;
         }
-        case OP_CAPGET:
-            if (im[0] >= VM_HANDLES || t->handles[im[0]] == CAP_NONE) {
+        case OP_CAPGET: {
+            cap_handle h = cap_from_slot(&t->caps, im[0]);
+            if (h == CAP_HANDLE_NONE) {
                 return trap(t, "cap.get: Handle-Platz ist leer", fr->func, pc);
             }
-            S[t->sp++] = im[0];
+            S[t->sp++] = h;
             break;
+        }
+        case OP_CAPRESTRICT: {
+            uint64_t mask = S[--t->sp];
+            const char *err;
+            cap_handle n = cap_restrict(&t->caps, S[t->sp - 1], (uint32_t)(mask & CAP_R_ALL), &err);
+            if (n == CAP_HANDLE_NONE) {
+                return trap(t, err, fr->func, pc);
+            }
+            S[t->sp - 1] = n;
+            break;
+        }
+        case OP_CAPDROP: {
+            const char *err = cap_drop(&t->caps, S[--t->sp]);
+            if (err != NULL) {
+                return trap(t, err, fr->func, pc);
+            }
+            break;
+        }
+        case OP_CAPRIGHTS: case OP_CAPTYPE: {
+            struct cap_entry *e;
+            const char *err = cap_lookup(&t->caps, S[t->sp - 1], 0, &e);
+            if (err != NULL) {
+                return trap(t, err, fr->func, pc);
+            }
+            S[t->sp - 1] = op == OP_CAPRIGHTS ? e->rights : (uint64_t)e->obj->type;
+            break;
+        }
         case OP_CAPCALL: {
             uint8_t n = im[1];
             uint64_t args[8];

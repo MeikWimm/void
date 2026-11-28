@@ -1,0 +1,9 @@
+; Laufzeitfehler: versucht, sich mehr Rechte zu verschaffen. Das Konsolen-Handle hat beim
+; Start nur "schreiben"; cap.restrict mit allen Bits liefert trotzdem nur "schreiben"
+; (alt UND Maske) — getc braucht "lesen" und scheitert.
+func main () -> i
+  cap.get 0
+  push 7                ; lesen + schreiben + weitergeben "verlangen"
+  cap.restrict
+  cap.call getc 0
+endfunc

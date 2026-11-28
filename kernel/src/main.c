@@ -21,6 +21,7 @@
 #include "timer.h"
 #include "trace.h"
 #include "vmboot.h"
+#include "cap.h"
 #include "vmm.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
@@ -258,6 +259,12 @@ __attribute__((noreturn)) void kmain(void) {
     vmboot_run_all();
     explain_step(PH_VM);
 
+    // --- Etappe 6: Capabilities (die Programme oben haben sie schon benutzt) ---
+    trace_phase(PH_CAPS);
+    TRACE(TC_VM, "Kernel-Objekte: Konsole (%lu Verweise), Uhr (%lu Verweise)",
+          (uint64_t)kobj_console()->refs, (uint64_t)kobj_clock()->refs);
+    explain_step(PH_CAPS);
+
     trace_phase(PH_DONE);
     explain_step(PH_DONE);
     kprintf("  Trace        %lu Ereignisse aufgezeichnet (Boot-Eintrag \"void (Schritt für Schritt)\" zeigt alles)\n",
@@ -276,6 +283,6 @@ __attribute__((noreturn)) void kmain(void) {
     if (boot_cmdline_get("run", opt, sizeof opt)) {
         vmboot_run_interactive(opt);
     }
-    kprintf("\n" ANSI_GREEN "Etappe 5 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
+    kprintf("\n" ANSI_GREEN "Etappe 6 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
     echo_loop();
 }

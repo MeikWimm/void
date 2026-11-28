@@ -13,6 +13,7 @@
 #include "timer.h"
 #include "vm.h"
 #include "vmboot.h"
+#include "cap.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -43,6 +44,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_TIMER]    = "Timer: drei Uhren und eine Messung",
     [PH_KEYBOARD] = "Tastatur: vom Tastendruck zum Zeichen",
     [PH_VM]       = "VM: Programme prüfen und ausführen",
+    [PH_CAPS]     = "Capabilities: was ein Programm darf",
     [PH_DONE]     = "Zusammenfassung",
 };
 
@@ -51,7 +53,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -157,6 +159,12 @@ static const char *const intros[PH_COUNT] = {
         "Handles nie aus Zahlen gebaut. Was durchkommt, kann nur seinen eigenen Speicher anfassen und nur\n"
         "über die Handles nach draußen, die man ihm gegeben hat — ohne Ring 3 und ohne eigene Seitentabellen\n"
         "(die Idee stammt aus Singularity). Fehler zur Laufzeit beenden nur das Programm, nie den Kernel.\n",
+    [PH_CAPS] =
+        "In void gibt es keine Dateinamen wie /dev/console und keine Benutzer-IDs. Ein Programm kann nur\n"
+        "benutzen, wofür es ein Handle hat: einen Eintrag in SEINER Handle-Tabelle mit einem Kernel-Objekt\n"
+        "und Rechten (lesen, schreiben, weitergeben). Rechte kann man abgeben (cap.restrict), aber nie\n"
+        "dazubekommen. Ein Handle-Wert enthält Platz UND Generation: wird ein Platz geschlossen und neu\n"
+        "vergeben, passen alte Kopien nicht mehr. So entstehen keine Zugriffe \"aus Versehen\" auf fremde Objekte.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis hierher: CPU, Speicher, Interrupts, Zeit und Eingabe stehen.\n"
         "Die nächsten Etappen hängen hier ihre Schritte an: die VM, Capabilities, Tasks und Nachrichten —\n"
@@ -839,6 +847,57 @@ static void page_vm(void) {
     vm_module_free(m);
 }
 
+static void show_handle(const char *what, cap_handle h, const struct cap_table *t) {
+    if (h == CAP_HANDLE_NONE) {
+        kprintf("  %-34s (kein Handle)\n", what);
+        return;
+    }
+    struct cap_entry *e;
+    const char *err = cap_lookup(t, h, 0, &e);
+    kprintf("  %-34s Wert %#08lx = Platz %lu, Generation %lu  ", what, h, h & 0xFF, h >> 8);
+    if (err != NULL) {
+        kprintf(ANSI_YELLOW "%s" ANSI_RESET "\n", err);
+    } else {
+        kprintf("%s, Rechte %s%s%s\n", e->obj->name, (e->rights & CAP_R_READ) ? "R" : "-",
+                (e->rights & CAP_R_WRITE) ? "W" : "-", (e->rights & CAP_R_TRANSFER) ? "T" : "-");
+    }
+}
+
+static void page_caps(void) {
+    section("Live vorgeführt mit einer frischen Handle-Tabelle");
+    static struct cap_table t;
+    cap_table_clear(&t);
+    cap_grant(&t, 0, kobj_console(), CAP_R_ALL);
+    cap_handle orig = cap_from_slot(&t, 0);
+    show_handle("cap_grant: Konsole in Platz 0", orig, &t);
+    const char *err;
+    cap_handle copy = cap_restrict(&t, orig, CAP_R_WRITE, &err);
+    show_handle("cap.restrict(nur schreiben)", copy, &t);
+    cap_handle more = cap_restrict(&t, copy, CAP_R_ALL, &err);
+    show_handle("cap.restrict(alles) auf die Kopie", more, &t);
+    cap_drop(&t, orig);
+    show_handle("Original nach cap.drop", orig, &t);
+    cap_handle again = cap_install(&t, kobj_clock(), CAP_R_READ);
+    show_handle("Platz 0 neu vergeben (Uhr)", again, &t);
+    show_handle("der alte Wert des Originals", orig, &t);
+    cap_table_clear(&t);
+
+    section("Kernel-Objekte");
+    kprintf("  %-10s Typ %u, %u Verweise\n", kobj_console()->name, kobj_console()->type, kobj_console()->refs);
+    kprintf("  %-10s Typ %u, %u Verweise\n", kobj_clock()->name, kobj_clock()->type, kobj_clock()->refs);
+    kprintf("  (1 Verweis hält der Kernel selbst; die Programme oben haben ihre Handles beim Ende abgegeben)\n");
+
+    section("Die Programme dazu");
+    for (size_t i = 0; i < vmboot_count(); i++) {
+        const struct vmboot_result *r = vmboot_get(i);
+        if (strcmp(r->name, "caps.vbc") == 0 || strcmp(r->name, "tests/escalate.vbc") == 0
+            || strcmp(r->name, "tests/usedropped.vbc") == 0) {
+            kprintf("  %-22s %s%s\n", r->name, r->status == VM_DONE ? "beendet" : "abgebrochen: ",
+                    r->status == VM_DONE ? "" : r->error);
+        }
+    }
+}
+
 static void page_done(void) {
     bool us = trace_tsc_hz() != 0;
     section(us ? "Zeitleiste (Mikrosekunden)" : "Zeitleiste (CPU-Takte)");
@@ -912,6 +971,7 @@ void explain_step(enum phase p) {
     case PH_TIMER:    page_timer();    break;
     case PH_KEYBOARD: page_keyboard(); break;
     case PH_VM:       page_vm();       break;
+    case PH_CAPS:     page_caps();     break;
     case PH_DONE:     page_done();     break;
     default: break;
     }

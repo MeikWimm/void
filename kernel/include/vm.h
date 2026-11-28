@@ -2,6 +2,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include "cap.h"
 
 /*
  * Die void-VM: lädt, prüft und führt Programme im void-Bytecode aus
@@ -23,7 +24,6 @@
 #define VM_STACK_SLOTS 4096     // Werte + Locals aller aktiven Funktionen
 #define VM_MAX_FRAMES  256      // Aufruftiefe
 #define VM_MAX_CTL     1024     // offene Blöcke aller aktiven Funktionen
-#define VM_HANDLES     8        // Plätze in der Handle-Tabelle
 
 struct vm_func {
     uint8_t   nparams, nlocals, nresults, result_type;
@@ -52,9 +52,6 @@ struct vm_module {
     uint32_t        ninstr;     // Anweisungen im ganzen Modul (Statistik des Verifiers)
 };
 
-/* Objekte, auf die Handles zeigen können (Etappe 6 macht daraus mehr) */
-enum vm_cap_type { CAP_NONE = 0, CAP_CONSOLE, CAP_CONSOLE_OUT /* nur schreiben */, CAP_CLOCK };
-
 #define VM_WRITE_MAX 4096       // höchstens so viele Bytes pro Konsole.write
 
 enum vm_status { VM_RUNNING, VM_DONE, VM_TRAP };
@@ -82,7 +79,7 @@ struct vm_task {
     uint32_t          nframes;
     struct vm_ctl    *ctl;
     uint32_t          nctl;
-    enum vm_cap_type  handles[VM_HANDLES];
+    struct cap_table  caps;             // Handle-Tabelle (cap.h): was dieses Programm darf
     enum vm_status    status;
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs

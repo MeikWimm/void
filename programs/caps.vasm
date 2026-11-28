@@ -1,0 +1,91 @@
+; caps — was ein Programm über seine Handles herausfinden kann.
+; Platz 0: Konsole (beim Start nur mit Schreibrecht), Platz 1: Uhr.
+
+memory 4096
+data t_kons "Handle 0: "
+data t_uhr  "Handle 1: "
+data t_les  "lesen "
+data t_sch  "schreiben "
+data t_wei  "weitergeben "
+data t_kon  "(Konsole)\n"
+data t_zei  "(Uhr)\n"
+data t_kopie "Eingeschränkte Kopie der Konsole: "
+data t_zu   "Original geschlossen, die Kopie schreibt weiter.\n"
+
+func print (adr: i, len: i)
+  cap.get 0
+  local.get adr
+  local.get len
+  cap.call write 2
+  drop
+endfunc
+
+; Rechte und Typ eines Handles als Text ausgeben
+func describe (h: h)
+  local r: i
+  local.get h
+  cap.rights
+  local.set r
+  local.get r
+  push R_READ
+  and
+  if
+    push t_les
+    push t_les.len
+    call print
+  end
+  local.get r
+  push R_WRITE
+  and
+  if
+    push t_sch
+    push t_sch.len
+    call print
+  end
+  local.get r
+  push R_TRANSFER
+  and
+  if
+    push t_wei
+    push t_wei.len
+    call print
+  end
+  local.get h
+  cap.type
+  push T_CONSOLE
+  eq
+  if
+    push t_kon
+    push t_kon.len
+    call print
+  else
+    push t_zei
+    push t_zei.len
+    call print
+  end
+endfunc
+
+func main () -> i
+  local kopie: h
+  push t_kons
+  push t_kons.len
+  call print
+  cap.get 0
+  call describe
+  push t_uhr
+  push t_uhr.len
+  call print
+  cap.get 1
+  call describe
+  ; Kopie mit Maske "lesen + schreiben": Rechte können nur weniger werden, nie mehr
+  cap.get 0
+  push 3
+  cap.restrict
+  local.set kopie
+  push t_kopie
+  push t_kopie.len
+  call print
+  local.get kopie
+  call describe
+  push 0
+endfunc

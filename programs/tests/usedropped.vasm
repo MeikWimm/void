@@ -1,0 +1,12 @@
+; Laufzeitfehler: ein Handle nach cap.drop weiter benutzen. Der Platz hat dann eine neue
+; Generation — die alte Kopie auf dem Stapel passt nicht mehr.
+memory 4096
+data t "sollte nie erscheinen\n"
+func main () -> i
+  cap.get 0
+  dup
+  cap.drop          ; Original schließen
+  push t            ; ... die Kopie auf dem Stapel ist jetzt ungültig
+  push t.len
+  cap.call write 2
+endfunc

@@ -432,6 +432,16 @@ const VIEWS = {
       $("p", { class: "dim", style: "font-size:13px" },
         "Abgelehnte Programme hat der Verifier vor dem Start aufgehalten. Abgebrochene Programme haben zur Laufzeit einen Fehler gemacht — beendet wurde nur das Programm, der Kernel lief weiter.")];
   },
+  caps: () => {
+    const v = (TRACE.vm || []).filter(p => /caps|escalate|usedropped/.test(p.name));
+    return [$("h3", {}, "Rechte"),
+      $("table", {}, $("tr", {}, $("th", {}, "Bit"), $("th", {}, "Recht"), $("th", {}, "braucht man für")),
+        ...[["1", "lesen", "Konsole.getc, Uhr.now"], ["2", "schreiben", "Konsole.write"], ["4", "weitergeben", "Handles über Kanäle verschicken (Etappe 8)"]]
+          .map(([b, r, w]) => $("tr", {}, $("td", { class: "m" }, b), $("td", {}, r), $("td", {}, w)))),
+      $("h3", {}, "Die Programme dazu"),
+      $("table", {}, ...v.map(p => $("tr", {}, $("td", { class: "m" }, p.name),
+        $("td", {}, p.status === "done" ? $("span", { class: "ok" }, "beendet") : $("span", { style: "color:var(--yellow)" }, "abgebrochen: " + p.error)))))];
+  },
   done: () => {
     const durs = phaseDurations();
     return [$("h3", {}, "Zeitleiste"), $("table", {},

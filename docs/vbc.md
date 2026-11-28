@@ -84,6 +84,10 @@ Immediates folgen direkt dem Opcode.
 | `0x68` | `call` | u16 Funktion | Parameter → Ergebnis |
 | `0x70` | `cap.get` | u8 Platz | `[] → [h]` |
 | `0x71` | `cap.call` | u8 Operation, u8 n | `[h, i × n] → [i]` |
+| `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
+| `0x73` | `cap.drop` | | `[h] → []` Handle schließen |
+| `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (1 Konsole, 2 Uhr) |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -97,9 +101,9 @@ Anfang der Schleife. Der Funktionsrumpf ist der äußerste Block; `br` dorthin w
 **Arithmetik:** Überlauf rechnet modulo 2^64. Division oder Rest durch 0 sowie
 `INT64_MIN / -1` und `INT64_MIN % -1` sind Laufzeitfehler. Schiebeweiten werden modulo 64 genommen.
 
-## Handles und `cap.call`
+## Handles, Rechte und `cap.call`
 
-Jedes laufende Programm hat eine kleine **Handle-Tabelle**, die sein Erzeuger befüllt
+Jedes laufende Programm hat eine **Handle-Tabelle** mit 32 Plätzen, die sein Erzeuger befüllt
 (void kennt kein `fork`: ein Programm startet mit genau den Handles, die man ihm gibt).
 `cap.get n` legt das Handle aus Platz n auf den Stapel — ist der Platz leer, ist das ein
 Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Handle auf.
@@ -110,7 +114,13 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Konsole | 1 | `getc` | – | nächstes Zeichen (Unicode), wartet |
 | Uhr | 0 | `now` | – | Mikrosekunden seit dem Start |
 
-(Etappe 6 macht daraus ein richtiges Capability-System mit Rechten und Weitergabe.)
+Jedes Handle trägt **Rechte**: lesen (1), schreiben (2), weitergeben (4). `write` braucht
+Schreib-, `getc` und `now` brauchen Leserecht. `cap.restrict` erzeugt ein neues Handle auf
+dasselbe Objekt mit *weniger* Rechten (alt UND Maske) — mehr Rechte bekommt man nie.
+`cap.drop` schließt ein Handle. Ein Handle-Wert enthält Platz und **Generation**: wird ein
+Platz geschlossen und neu belegt, passen alte Kopien des Werts nicht mehr (Laufzeitfehler
+"Handle ist geschlossen"). Beim Start bekommen Programme die Konsole nur mit Schreibrecht;
+interaktiv gestartete (`run=NAME`) auch mit Leserecht.
 
 ## Was der Verifier prüft
 
