@@ -40,7 +40,7 @@ static const uint16_t map_altgr[0x59] = {
 #define SC_ALT    0x38      // mit 0xE0 davor: AltGr
 #define SC_CAPS   0x3A
 
-static bool shift_l, shift_r, ctrl, altgr, caps, extended;
+static bool shift_l, shift_r, ctrl, altgr, caps, caps_down, extended;
 
 /* ===== Ringpuffer: Handler schreibt, Hauptprogramm liest ==================== */
 
@@ -83,11 +83,14 @@ static void handle_scancode(uint8_t sc) {
     extended = false;
 
     switch (key) {
-    case SC_LSHIFT: shift_l = !release; return;
+    case SC_LSHIFT: if (!ext) shift_l = !release; return;    // E0 2A = "falsches" Shift der grauen Tasten
     case SC_RSHIFT: shift_r = !release; return;
     case SC_CTRL:   ctrl = !release; return;
     case SC_ALT:    if (ext) altgr = !release; return;     // linkes Alt ignorieren wir
-    case SC_CAPS:   if (!release) caps = !caps; return;
+    case SC_CAPS:   // nur beim Wechsel losgelassen -> gedrückt umschalten (gehaltene Taste wiederholt sich)
+        if (!release && !caps_down) caps = !caps;
+        caps_down = !release;
+        return;
     }
     if (release) {
         return;
@@ -154,6 +157,11 @@ static bool ctrl_wait_read(void) {
 }
 
 void keyboard_init(void) {
+    if (inb(PS2_STATUS) == 0xFF) {
+        // Kein Controller an dieser Adresse (z. B. reine USB-Rechner ohne Emulation)
+        TRACE(TC_INT, "kein PS/2-Controller (Status 0xff) — keine Tastatur");
+        return;
+    }
     // Controller vorbereiten: beide Ports aus, Ausgabepuffer leeren
     ctrl_wait_write(); outb(PS2_CMD, 0xAD);     // Port 1 (Tastatur) aus
     ctrl_wait_write(); outb(PS2_CMD, 0xA7);     // Port 2 (Maus) aus
@@ -171,14 +179,23 @@ void keyboard_init(void) {
     config = (config | 0x01 | 0x40) & ~0x02;
     ctrl_wait_write(); outb(PS2_CMD, 0x60);
     ctrl_wait_write(); outb(PS2_DATA, config);
-    ctrl_wait_write(); outb(PS2_CMD, 0xAE);     // Port 1 wieder an
 
+    // ERST die Leitung routen und freischalten, DANN den Port einschalten: Ein Byte,
+    // das genau beim Einschalten ankommt, löst sonst eine Flanke aus, während die
+    // Leitung noch maskiert ist. Echte I/O APICs vergessen solche Flanken — und weil
+    // IRQ 1 dann "oben" bleibt, käme nie wieder ein Interrupt.
     idt_set_handler(VEC_KEYBOARD, keyboard_irq);
     if (!ioapic_route_isa(1, VEC_KEYBOARD)) {
         TRACE(TC_INT, "IRQ 1 nicht routbar — keine Tastatur");
         return;
     }
     ready = true;
+    ctrl_wait_write(); outb(PS2_CMD, 0xAE);     // Port 1 wieder an
+    // Sicherheitshalber: was schon im Puffer liegt, selbst abholen (mit Interrupts aus)
+    uint64_t f = irq_save();
+    keyboard_irq(NULL);
+    irqs--;     // war kein echter Interrupt
+    irq_restore(f);
     TRACE(TC_INT, "PS/2-Tastatur bereit: Konfigurationsbyte %#lx, deutsches Layout", (uint64_t)config);
 }
 

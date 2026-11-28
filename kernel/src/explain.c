@@ -768,9 +768,9 @@ static void page_keyboard(void) {
                 kprintf("\n");
             }
         }
-        bool enter = (sc == 0x1C) && !e0;
+        bool enter = sc == 0x1C;    // Enter, auch das auf dem Ziffernblock (0xE0 0x1C)
         e0 = sc == 0xE0;
-        if (enter || (sc == 0x1C && e0)) {
+        if (enter) {
             break;
         }
     }
@@ -870,12 +870,18 @@ void explain_step(enum phase p) {
         skip_rest = true;
         kprintf("\x1b[2J\x1b[H");
     }
-    // Die Freigabe der Taste ("break code") nicht im Controller liegen lassen:
-    // ein voller Ausgabepuffer würde ab Etappe 4 weitere Tastatur-Interrupts blockieren.
-    for (int i = 0; i < 100000 && !(inb(PS2_STATUS) & 1); i++) {
-        __asm__ volatile ("pause");
+    if (keyboard_ready()) {
+        // Ab Etappe 4 gehört Port 0x60 dem Interrupt-Handler: nur seinen Puffer leeren
+        timer_sleep_ms(30);     // die Freigabe der Taste noch ankommen lassen
+        drain_keyboard();
+    } else {
+        // Die Freigabe der Taste ("break code") nicht im Controller liegen lassen:
+        // ein voller Ausgabepuffer würde später weitere Tastatur-Interrupts blockieren.
+        for (int i = 0; i < 100000 && !(inb(PS2_STATUS) & 1); i++) {
+            __asm__ volatile ("pause");
+        }
+        drain_input();
     }
-    drain_input();
     trace_add_pause(trace_now() - t0);
 }
 
