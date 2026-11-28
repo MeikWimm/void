@@ -100,7 +100,7 @@ void trace_add_pause(uint64_t cycles) {
 const char *trace_cat_name(uint8_t cat) {
     static const char *const names[TC_COUNT] = {
         [TC_BOOT] = "boot", [TC_CPU] = "cpu", [TC_MEM] = "mem",
-        [TC_INT] = "int", [TC_ERR] = "ERR", [TC_TEST] = "test",
+        [TC_INT] = "int", [TC_ERR] = "ERR", [TC_TEST] = "test", [TC_VM] = "vm",
     };
     return cat < TC_COUNT ? names[cat] : "?";
 }
@@ -111,7 +111,7 @@ void trace_print_event(const struct trace_event *e) {
     }
     static const char *const colors[TC_COUNT] = {
         [TC_BOOT] = ANSI_MAGENTA, [TC_CPU] = ANSI_CYAN, [TC_MEM] = ANSI_GREEN,
-        [TC_INT] = ANSI_BLUE, [TC_ERR] = ANSI_RED, [TC_TEST] = ANSI_YELLOW,
+        [TC_INT] = ANSI_BLUE, [TC_ERR] = ANSI_RED, [TC_TEST] = ANSI_YELLOW, [TC_VM] = ANSI_MAGENTA,
     };
     if (tsc_hz != 0) {
         // Frequenz bekannt (ab Etappe 4): auch frühere Ereignisse nachträglich in ms umrechnen

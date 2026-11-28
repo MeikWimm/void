@@ -16,6 +16,15 @@ void ist bewusst **kein** Unix-Klon. Es kombiniert drei Ideen aus der OS-Forschu
    Ein Programm startet „im Nichts“ (void) und bekommt vom Erzeuger explizit nur die Handles,
    die es braucht.
 
+## Programme
+
+void-Programme sind Bytecode für die VM im Kernel, geschrieben in einem kleinen Assembler
+(`programs/*.vasm`, Syntax in `tools/vasm.py`, Format in [docs/vbc.md](docs/vbc.md)). `make`
+übersetzt sie und packt sie in `programs.tar`, das Limine als Modul mitlädt. Beim Start prüft
+der Verifier jedes Programm; `hello` und `fib` laufen sofort, die Programme in `programs/tests/`
+zeigen, was der Verifier ablehnt und welche Fehler zur Laufzeit nur das Programm beenden.
+Der Boot-Eintrag **void: Programm echo starten** (`run=echo`) startet ein interaktives Programm.
+
 ## Bauen & Starten
 
 Voraussetzungen (Fedora): `gcc`, `binutils`, `make`, `git`, `xorriso`, `qemu-system-x86_64`, für UEFI zusätzlich `edk2-ovmf`.
@@ -68,7 +77,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 3 | Speicher: physischer Allocator (Bitmap), eigene Seitentabellen mit Guard-Seiten und W^X, Kernel-Heap | ✅ |
 | 3.5 | Erklär-Werkzeug: Ereignis-Rekorder ab `_start`, Boot-Eintrag „Schritt für Schritt“, HTML-Viewer (`make trace`) | ✅ |
 | 4 | ACPI (MADT), PIC aus / Local + I/O APIC an, Timer (gegen PIT kalibriert, 100 Hz), PS/2-Tastatur mit deutschem Layout, interrupt-feste Sperren | ✅ |
-| 5 | Bytecode-VM (Programmformat, Verifier, Interpreter) | |
+| 5 | Bytecode-VM: eigenes Format ([docs/vbc.md](docs/vbc.md)), Assembler `tools/vasm.py`, Verifier, Interpreter, Programme als Limine-Modul | ✅ |
 | 6 | Capability-System (Handles, Rechte, Weitergabe) | |
 | 7 | Tasks ohne `fork`: explizit aufgebaut, Scheduler | |
 | 8 | Nachrichten zwischen Tasks | |
@@ -85,6 +94,9 @@ kernel/src/         Kernel-Quellcode
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
+tools/vasm.py       Assembler für den void-Bytecode
+programs/           void-Programme (Bytecode-Assembler), tests/ = absichtlich fehlerhafte
+docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 ```
 
 ## Lizenzen von Drittanteilen

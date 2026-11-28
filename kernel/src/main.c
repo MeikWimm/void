@@ -20,6 +20,7 @@
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
+#include "vmboot.h"
 #include "vmm.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
@@ -251,6 +252,12 @@ __attribute__((noreturn)) void kmain(void) {
     kprintf("  Timer        TSC %lu MHz, %d Interrupts pro Sekunde\n", timer_tsc_hz() / 1000000, TIMER_HZ);
     kprintf("  Tastatur     %s\n", keyboard_ready() ? "PS/2, deutsches Layout" : "keine");
 
+    // --- Etappe 5: Programme in der VM ---------------------------------------
+    trace_phase(PH_VM);
+    kprintf("\n");
+    vmboot_run_all();
+    explain_step(PH_VM);
+
     trace_phase(PH_DONE);
     explain_step(PH_DONE);
     kprintf("  Trace        %lu Ereignisse aufgezeichnet (Boot-Eintrag \"void (Schritt für Schritt)\" zeigt alles)\n",
@@ -265,6 +272,10 @@ __attribute__((noreturn)) void kmain(void) {
     // Selbsttest oben noch selbst exportieren kann (mit "crashed": true).
     explain_export(false);
 
-    kprintf("\n" ANSI_GREEN "Etappe 4 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
+    // run=NAME: ein Programm interaktiv starten (z. B. run=echo)
+    if (boot_cmdline_get("run", opt, sizeof opt)) {
+        vmboot_run_interactive(opt);
+    }
+    kprintf("\n" ANSI_GREEN "Etappe 5 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
     echo_loop();
 }

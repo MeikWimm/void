@@ -11,6 +11,8 @@
 #include "idt.h"
 #include "keyboard.h"
 #include "timer.h"
+#include "vm.h"
+#include "vmboot.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -40,6 +42,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_APIC]     = "Interrupt-Controller: PIC aus, APIC an",
     [PH_TIMER]    = "Timer: drei Uhren und eine Messung",
     [PH_KEYBOARD] = "Tastatur: vom Tastendruck zum Zeichen",
+    [PH_VM]       = "VM: Programme prüfen und ausführen",
     [PH_DONE]     = "Zusammenfassung",
 };
 
@@ -48,7 +51,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -147,6 +150,13 @@ static const char *const intros[PH_COUNT] = {
         "vorher 0xE0. Der PS/2-Controller meldet jedes Byte über IRQ 1; der Handler in keyboard.c liest es\n"
         "von Port 0x60 und übersetzt es — je nachdem, ob Shift, AltGr oder Caps Lock gerade gedrückt sind —\n"
         "über Tabellen mit deutschem Layout in ein Zeichen (auch ä, ö, ü, ß).\n",
+    [PH_VM] =
+        "Jetzt das Herzstück von void: Programme laufen nicht direkt auf der CPU, sondern in einer kleinen\n"
+        "virtuellen Maschine im Kernel. Bevor eines startet, prüft der Verifier den GANZEN Code: jede\n"
+        "Anweisung bekannt, an jeder Stelle die richtigen Typen auf dem Stapel, Sprünge nur zu Blockgrenzen,\n"
+        "Handles nie aus Zahlen gebaut. Was durchkommt, kann nur seinen eigenen Speicher anfassen und nur\n"
+        "über die Handles nach draußen, die man ihm gegeben hat — ohne Ring 3 und ohne eigene Seitentabellen\n"
+        "(die Idee stammt aus Singularity). Fehler zur Laufzeit beenden nur das Programm, nie den Kernel.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis hierher: CPU, Speicher, Interrupts, Zeit und Eingabe stehen.\n"
         "Die nächsten Etappen hängen hier ihre Schritte an: die VM, Capabilities, Tasks und Nachrichten —\n"
@@ -779,6 +789,56 @@ static void page_keyboard(void) {
     drain_keyboard();
 }
 
+static void page_vm(void) {
+    section("Der Verifier über alle Programme in programs.tar");
+    for (size_t i = 0; i < vmboot_count(); i++) {
+        const struct vmboot_result *r = vmboot_get(i);
+        if (r->verified) {
+            kprintf("  %-20s " ANSI_GREEN "geprüft  " ANSI_RESET " %u Fkt., %u Anw.", r->name, r->nfuncs, r->ninstr);
+            if (!r->ran) {
+                kprintf("\n");
+            } else if (r->status == VM_DONE) {
+                kprintf(" -> beendet, Exit-Code %ld, %lu Anweisungen\n", r->exit_code, r->executed);
+            } else {
+                kprintf(" -> " ANSI_YELLOW "abgebrochen:" ANSI_RESET " %s\n", r->error);
+            }
+        } else {
+            kprintf("  %-20s " ANSI_RED "abgelehnt" ANSI_RESET " %s\n", r->name, r->error);
+        }
+    }
+
+    struct vm_task *t = vmboot_trace_hello();
+    if (t == NULL) {
+        return;
+    }
+    struct vm_module *m = t->mod;
+    struct vm_func *f = &m->funcs[m->entry];
+    section("hello.vbc, Funktion main — so sieht der Bytecode aus");
+    char buf[64];
+    for (uint32_t pc = 0; pc < f->code_len; ) {
+        uint32_t n = vm_disasm(m, f->code, f->code_len, pc, buf, sizeof buf);
+        kprintf("  %4u  ", pc);
+        for (uint32_t k = 0; k < 9; k++) {
+            kprintf(k < n ? "%02x " : "   ", k < n ? f->code[pc + k] : 0);
+        }
+        kprintf("%s\n", buf);
+        pc += n;
+    }
+    section("Ausführung, Anweisung für Anweisung (Stapeltiefe, oberster Wert)");
+    kprintf(ANSI_CYAN "  ");
+    vm_run(t, 1000);
+    kprintf(ANSI_RESET);
+    for (uint32_t i = 0; i < t->nlog; i++) {
+        vm_disasm(m, m->funcs[t->log[i].func].code, m->funcs[t->log[i].func].code_len, t->log[i].pc, buf,
+                  sizeof buf);
+        kprintf("  #%-2u %-6s %4u  %-26s Stapel %u, oben %#lx\n", i + 1, m->funcs[t->log[i].func].name,
+                t->log[i].pc, buf, t->log[i].depth, t->log[i].top);
+    }
+    kprintf("  -> %s, %lu Anweisungen\n", t->status == VM_DONE ? "beendet" : "abgebrochen", t->executed);
+    vm_task_free(t);
+    vm_module_free(m);
+}
+
 static void page_done(void) {
     bool us = trace_tsc_hz() != 0;
     section(us ? "Zeitleiste (Mikrosekunden)" : "Zeitleiste (CPU-Takte)");
@@ -851,10 +911,11 @@ void explain_step(enum phase p) {
     case PH_APIC:     page_apic();     break;
     case PH_TIMER:    page_timer();    break;
     case PH_KEYBOARD: page_keyboard(); break;
+    case PH_VM:       page_vm();       break;
     case PH_DONE:     page_done();     break;
     default: break;
     }
-    if (p != PH_DONE && p != PH_FIRMWARE) {
+    if (p != PH_DONE && p != PH_FIRMWARE && p != PH_VM) {   // VM-Seite: die Liste oben zeigt dasselbe
         events_of(p);
     }
     if (p == PH_DONE) {
@@ -1082,5 +1143,22 @@ void explain_export(bool crashed) {
        timer_tsc_hz(), timer_lapic_hz(), TIMER_HZ, timer_ticks(), timer_now_us());
     jf(",\"keyboard\":{\"ready\":%s,\"config\":%u,\"irqs\":%lu}", keyboard_ready() ? "true" : "false",
        keyboard_config(), keyboard_irqs());
+
+    // Etappe 5: Programme
+    jraw(",\"vm\":[");
+    for (size_t i = 0; i < vmboot_count(); i++) {
+        const struct vmboot_result *r = vmboot_get(i);
+        jf("%s{\"name\":", i ? "," : "");
+        jstr(r->name);
+        jf(",\"verified\":%s,\"funcs\":%u,\"instr\":%u,\"mem\":%u,\"ran\":%s,\"status\":\"%s\",",
+           r->verified ? "true" : "false", r->nfuncs, r->ninstr, r->mem_size, r->ran ? "true" : "false",
+           !r->ran ? "" : r->status == VM_DONE ? "done" : "trap");
+        jf("\"exit\":%ld,\"executed\":%lu,\"us\":%lu,\"error\":", r->exit_code, r->executed, r->us);
+        jstr(r->error);
+        jraw(",\"where\":");
+        jstr(r->where);
+        jraw("}");
+    }
+    jraw("]");
     jraw("}\n@@VOID-TRACE-END@@\n");
 }

@@ -1,0 +1,702 @@
+#include "vm.h"
+#include "cpu.h"
+#include "heap.h"
+#include "keyboard.h"
+#include "kprintf.h"
+#include "kstring.h"
+#include "serial.h"
+#include "timer.h"
+#include "trace.h"
+
+/* ===== Opcodes (docs/vbc.md) ============================================== */
+
+enum {
+    OP_UNREACHABLE = 0x00, OP_NOP = 0x01, OP_DROP = 0x02, OP_DUP = 0x03, OP_SWAP = 0x04,
+    OP_CONST = 0x10,
+    OP_LGET = 0x20, OP_LSET = 0x21, OP_LTEE = 0x22,
+    OP_ADD = 0x30, OP_SUB, OP_MUL, OP_DIVS, OP_REMS, OP_DIVU, OP_REMU, OP_AND, OP_OR, OP_XOR,
+    OP_SHL, OP_SHRS, OP_SHRU,
+    OP_EQ = 0x40, OP_NE, OP_LTS, OP_GTS, OP_LES, OP_GES, OP_LTU, OP_GTU, OP_EQZ,
+    OP_LOAD8 = 0x50, OP_LOAD64, OP_STORE8, OP_STORE64, OP_MEMSIZE,
+    OP_BLOCK = 0x60, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BRIF, OP_RETURN, OP_CALL,
+    OP_CAPGET = 0x70, OP_CAPCALL = 0x71,
+};
+
+const char *vm_op_name(uint8_t op) {
+    static const char *const n1[] = { "unreachable", "nop", "drop", "dup", "swap" };
+    static const char *const n3[] = { "add", "sub", "mul", "div_s", "rem_s", "div_u", "rem_u", "and", "or",
+                                      "xor", "shl", "shr_s", "shr_u" };
+    static const char *const n4[] = { "eq", "ne", "lt_s", "gt_s", "le_s", "ge_s", "lt_u", "gt_u", "eqz" };
+    static const char *const n5[] = { "load8_u", "load64", "store8", "store64", "mem.size" };
+    static const char *const n6[] = { "block", "loop", "if", "else", "end", "br", "br_if", "return", "call" };
+    if (op <= 0x04)               return n1[op];
+    if (op == OP_CONST)           return "i64.const";
+    if (op >= 0x20 && op <= 0x22) return op == 0x20 ? "local.get" : op == 0x21 ? "local.set" : "local.tee";
+    if (op >= 0x30 && op <= 0x3C) return n3[op - 0x30];
+    if (op >= 0x40 && op <= 0x48) return n4[op - 0x40];
+    if (op >= 0x50 && op <= 0x54) return n5[op - 0x50];
+    if (op >= 0x60 && op <= 0x68) return n6[op - 0x60];
+    if (op == OP_CAPGET)          return "cap.get";
+    if (op == OP_CAPCALL)         return "cap.call";
+    return NULL;
+}
+
+/* Länge der Immediates je Opcode; -1 = unbekannter Opcode */
+static int imm_len(uint8_t op) {
+    switch (op) {
+    case OP_CONST:                                  return 8;
+    case OP_LGET: case OP_LSET: case OP_LTEE:       return 1;
+    case OP_LOAD8: case OP_LOAD64: case OP_STORE8: case OP_STORE64: return 4;
+    case OP_BLOCK: case OP_LOOP: case OP_IF:        return 1;
+    case OP_BR: case OP_BRIF:                       return 1;
+    case OP_CALL:                                   return 2;
+    case OP_CAPGET:                                 return 1;
+    case OP_CAPCALL:                                return 2;
+    default:                                        return vm_op_name(op) ? 0 : -1;
+    }
+}
+
+static inline uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
+static inline uint32_t rd32(const uint8_t *p) { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
+static inline uint64_t rd64(const uint8_t *p) { return rd32(p) | (uint64_t)rd32(p + 4) << 32; }
+
+uint32_t vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len, uint32_t pc, char *buf, size_t size) {
+    uint8_t op = code[pc];
+    const char *name = vm_op_name(op);
+    int il = imm_len(op);
+    if (name == NULL || pc + 1 + (uint32_t)il > len) {
+        ksnprintf(buf, size, ".byte %#x", op);
+        return 1;
+    }
+    const uint8_t *im = code + pc + 1;
+    switch (op) {
+    case OP_CONST:   ksnprintf(buf, size, "%s %ld", name, (int64_t)rd64(im)); break;
+    case OP_LGET: case OP_LSET: case OP_LTEE: case OP_BR: case OP_BRIF: case OP_CAPGET:
+                     ksnprintf(buf, size, "%s %u", name, im[0]); break;
+    case OP_LOAD8: case OP_LOAD64: case OP_STORE8: case OP_STORE64:
+                     ksnprintf(buf, size, rd32(im) ? "%s +%u" : "%s", name, rd32(im)); break;
+    case OP_BLOCK: case OP_LOOP: case OP_IF:
+                     ksnprintf(buf, size, "%s%s", name, im[0] == VM_TYPE_I ? " -> i" : im[0] == VM_TYPE_H ? " -> h" : ""); break;
+    case OP_CALL: {
+        uint16_t f = rd16(im);
+        ksnprintf(buf, size, "%s %s", name, m && f < m->nfuncs ? m->funcs[f].name : "?");
+        break;
+    }
+    case OP_CAPCALL: ksnprintf(buf, size, "%s op=%u n=%u", name, im[0], im[1]); break;
+    default:         ksnprintf(buf, size, "%s", name); break;
+    }
+    return 1 + (uint32_t)il;
+}
+
+/* ===== Laden ================================================================ */
+
+struct reader {
+    const uint8_t *p;
+    size_t         len, pos;
+    bool           ok;
+};
+
+static const uint8_t *take(struct reader *r, size_t n) {
+    if (!r->ok || n > r->len - r->pos) {
+        r->ok = false;
+        return NULL;
+    }
+    const uint8_t *p = r->p + r->pos;
+    r->pos += n;
+    return p;
+}
+static uint8_t  get8(struct reader *r)  { const uint8_t *p = take(r, 1); return p ? p[0] : 0; }
+static uint16_t get16(struct reader *r) { const uint8_t *p = take(r, 2); return p ? rd16(p) : 0; }
+static uint32_t get32(struct reader *r) { const uint8_t *p = take(r, 4); return p ? rd32(p) : 0; }
+
+#define FAIL(...) do { ksnprintf(err, errlen, __VA_ARGS__); goto fail; } while (0)
+
+/* ===== Verifier =============================================================
+ *
+ * Läuft einmal linear durch den Code und führt dabei Buch über die TYPEN auf
+ * dem Stapel (nicht über Werte). Für jeden offenen Block merkt er sich
+ * Art, Ergebnistyp und Stapelhöhe beim Eintritt.
+ *
+ * Nebenbei entsteht die Sprungtabelle `target` für den Interpreter:
+ *   bei block/if:  Position des zugehörigen end (if: des else, falls es eins gibt)
+ *   bei else:      Position des zugehörigen end
+ * So muss der Interpreter zur Laufzeit nie nach einem Blockende suchen.
+ */
+
+#define VSTACK 1024
+#define VCTL   256
+
+struct vblock {
+    uint8_t  kind, type;
+    uint32_t height;
+    uint32_t start;         // Position des block/loop/if-Opcodes (FUNC: 0)
+    bool     has_else;
+};
+
+#define KIND_FUNC 0xFF
+
+static bool verify_func(struct vm_module *m, struct vm_func *f, char *err, size_t errlen) {
+    static uint8_t       st[VSTACK];      // Typen auf dem Stapel
+    static struct vblock ctl[VCTL];
+    uint32_t h = 0, nctl = 0, max_h = 0, max_ctl = 0;
+    bool unreachable = false;
+    uint32_t nloc = (uint32_t)f->nparams + f->nlocals;
+
+    ctl[nctl++] = (struct vblock){ .kind = KIND_FUNC, .type = f->nresults ? f->result_type : VM_TYPE_NONE };
+
+#define VERR(...) do { char _m[96]; ksnprintf(_m, sizeof _m, __VA_ARGS__); \
+                       ksnprintf(err, errlen, "%s, Byte %u (%s): %s", f->name, pc, \
+                                 vm_op_name(op) ? vm_op_name(op) : "?", _m); return false; } while (0)
+#define POP(t) do { if (h <= ctl[nctl - 1].height) VERR("Stapel leer (braucht %s)", (t) == VM_TYPE_H ? "Handle" : "Zahl"); \
+                    if (st[h - 1] != (t)) VERR("erwartet %s, liegt %s", (t) == VM_TYPE_H ? "Handle" : "Zahl", \
+                                               st[h - 1] == VM_TYPE_H ? "Handle" : "Zahl"); h--; } while (0)
+#define PUSH(t) do { if (h >= VSTACK) VERR("Stapel zu tief"); st[h++] = (t); if (h > max_h) max_h = h; } while (0)
+
+    uint32_t pc = 0;
+    uint8_t op = 0;
+    while (pc < f->code_len) {
+        op = f->code[pc];
+        int il = imm_len(op);
+        if (il < 0) {
+            VERR("unbekannter Opcode %#x", op);
+        }
+        if (pc + 1 + (uint32_t)il > f->code_len) {
+            VERR("Anweisung ragt über das Codeende");
+        }
+        if (unreachable && op != OP_END && op != OP_ELSE) {
+            VERR("toter Code nach br/return/unreachable (nur end oder else erlaubt)");
+        }
+        const uint8_t *im = f->code + pc + 1;
+        m->ninstr++;
+
+        switch (op) {
+        case OP_UNREACHABLE: unreachable = true; break;
+        case OP_NOP: break;
+        case OP_DROP:
+            if (h <= ctl[nctl - 1].height) VERR("Stapel leer");
+            h--;
+            break;
+        case OP_DUP: {
+            if (h <= ctl[nctl - 1].height) VERR("Stapel leer");
+            uint8_t t = st[h - 1];
+            PUSH(t);
+            break;
+        }
+        case OP_SWAP: {
+            if (h < ctl[nctl - 1].height + 2) VERR("braucht zwei Werte");
+            uint8_t t = st[h - 1]; st[h - 1] = st[h - 2]; st[h - 2] = t;
+            break;
+        }
+        case OP_CONST: PUSH(VM_TYPE_I); break;
+        case OP_LGET: case OP_LSET: case OP_LTEE: {
+            if (im[0] >= nloc) VERR("Local %u gibt es nicht (nur %u)", im[0], nloc);
+            uint8_t t = f->types[im[0]];
+            if (op == OP_LGET) {
+                PUSH(t);
+            } else {
+                POP(t);
+                if (op == OP_LTEE) PUSH(t);
+            }
+            break;
+        }
+        case OP_EQZ: POP(VM_TYPE_I); PUSH(VM_TYPE_I); break;
+        case OP_LOAD8: case OP_LOAD64: POP(VM_TYPE_I); PUSH(VM_TYPE_I); break;
+        case OP_STORE8: case OP_STORE64: POP(VM_TYPE_I); POP(VM_TYPE_I); break;
+        case OP_MEMSIZE: PUSH(VM_TYPE_I); break;
+        case OP_BLOCK: case OP_LOOP: case OP_IF: {
+            uint8_t bt = im[0];
+            if (bt != VM_TYPE_NONE && bt != VM_TYPE_I && bt != VM_TYPE_H) VERR("ungültiger Blocktyp %#x", bt);
+            if (op == OP_IF) POP(VM_TYPE_I);
+            if (nctl >= VCTL) VERR("zu tief verschachtelt");
+            ctl[nctl++] = (struct vblock){ .kind = op, .type = bt, .height = h, .start = pc };
+            if (nctl > max_ctl) max_ctl = nctl;
+            break;
+        }
+        case OP_ELSE: {
+            struct vblock *b = &ctl[nctl - 1];
+            if (b->kind != OP_IF || b->has_else) VERR("else ohne passendes if");
+            if (!unreachable) {
+                if (b->type != VM_TYPE_NONE) POP(b->type);
+                if (h != b->height) VERR("if-Zweig hinterlässt %u Werte zu viel", h - b->height);
+            }
+            h = b->height;
+            unreachable = false;
+            b->has_else = true;
+            f->target[b->start] = pc;   // if springt bei "falsch" hierher
+            b->start = pc;              // end trägt sich gleich beim else ein
+            break;
+        }
+        case OP_END: {
+            struct vblock *b = &ctl[nctl - 1];
+            if (!unreachable) {
+                if (b->type != VM_TYPE_NONE) POP(b->type);
+                if (h != b->height) VERR("Block hinterlässt %u Werte zu viel", h - b->height);
+            }
+            if (b->kind == OP_IF && b->type != VM_TYPE_NONE && !b->has_else) VERR("if mit Ergebnis braucht else");
+            h = b->height;
+            unreachable = false;
+            if (b->kind == KIND_FUNC) {
+                if (pc + 1 != f->code_len) VERR("Code nach dem Ende der Funktion");
+                nctl--;
+                break;
+            }
+            f->target[b->start] = pc;
+            nctl--;
+            if (b->type != VM_TYPE_NONE) PUSH(b->type);
+            break;
+        }
+        case OP_BR: case OP_BRIF: {
+            if (op == OP_BRIF) POP(VM_TYPE_I);
+            if (im[0] >= nctl) VERR("Sprungtiefe %u, aber nur %u Blöcke offen", im[0], nctl);
+            struct vblock *b = &ctl[nctl - 1 - im[0]];
+            uint8_t lt = b->kind == OP_LOOP ? VM_TYPE_NONE : b->type;   // loop: Sprung an den Anfang, ohne Wert
+            if (lt != VM_TYPE_NONE) {
+                if (h <= ctl[nctl - 1].height || st[h - 1] != lt) VERR("Sprung braucht das Blockergebnis auf dem Stapel");
+            }
+            if (op == OP_BR) unreachable = true;
+            break;
+        }
+        case OP_RETURN:
+            if (f->nresults) {
+                if (h <= ctl[nctl - 1].height || st[h - 1] != f->result_type) VERR("return ohne passendes Ergebnis");
+            }
+            unreachable = true;
+            break;
+        case OP_CALL: {
+            uint16_t ci = rd16(im);
+            if (ci >= m->nfuncs) VERR("Funktion %u gibt es nicht", ci);
+            struct vm_func *c = &m->funcs[ci];
+            for (int i = c->nparams - 1; i >= 0; i--) POP(c->types[i]);
+            if (c->nresults) PUSH(c->result_type);
+            break;
+        }
+        case OP_CAPGET: PUSH(VM_TYPE_H); break;
+        case OP_CAPCALL: {
+            if (im[1] > 8) VERR("höchstens 8 Argumente");
+            for (int i = 0; i < im[1]; i++) POP(VM_TYPE_I);
+            POP(VM_TYPE_H);   // <- hier scheitert jeder Versuch, ein Handle aus einer Zahl zu machen
+            PUSH(VM_TYPE_I);
+            break;
+        }
+        default:
+            if (op >= OP_ADD && op <= OP_GTU) {     // alle zweistelligen Zahlenoperationen
+                POP(VM_TYPE_I); POP(VM_TYPE_I); PUSH(VM_TYPE_I);
+                break;
+            }
+            VERR("unbekannter Opcode");
+        }
+        pc += 1 + (uint32_t)il;
+        if (nctl == 0) {
+            break;
+        }
+    }
+    if (nctl != 0) {
+        ksnprintf(err, errlen, "%s: Funktion endet nicht mit end", f->name);
+        return false;
+    }
+    f->max_stack = (uint16_t)max_h;
+    f->max_ctl = (uint16_t)max_ctl;
+    return true;
+#undef VERR
+#undef POP
+#undef PUSH
+}
+
+struct vm_module *vm_load(const char *name, const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    struct vm_module *m = kzalloc(sizeof *m);
+    if (m == NULL) {
+        ksnprintf(err, errlen, "kein Speicher");
+        return NULL;
+    }
+    size_t nl = strlen(name) < sizeof m->name - 1 ? strlen(name) : sizeof m->name - 1;
+    memcpy(m->name, name, nl);
+    m->image = kmalloc(len ? len : 1);
+    if (m->image == NULL) FAIL("kein Speicher für %lu Byte", (uint64_t)len);
+    memcpy(m->image, bytes, len);
+    m->image_len = len;
+
+    struct reader r = { .p = m->image, .len = len, .ok = true };
+    const uint8_t *magic = take(&r, 4);
+    if (!magic || memcmp(magic, "VOID", 4) != 0) FAIL("keine void-Datei (Magie fehlt)");
+    if (get16(&r) != 1) FAIL("unbekannte Version");
+    m->nfuncs = get16(&r);
+    m->mem_size = get32(&r);
+    m->entry = get16(&r);
+    m->ndata = get16(&r);
+    if (!r.ok) FAIL("Kopf abgeschnitten");
+    if (m->nfuncs == 0 || m->nfuncs > VM_MAX_FUNCS) FAIL("%u Funktionen (erlaubt 1–%d)", m->nfuncs, VM_MAX_FUNCS);
+    if (m->mem_size > VM_MAX_MEMORY) FAIL("Speicher %u Byte (erlaubt bis %u)", m->mem_size, VM_MAX_MEMORY);
+    if (m->entry >= m->nfuncs) FAIL("Startfunktion %u gibt es nicht", m->entry);
+
+    m->data = kzalloc(sizeof(struct vm_data) * (m->ndata ? m->ndata : 1));
+    m->funcs = kzalloc(sizeof(struct vm_func) * m->nfuncs);
+    if (!m->data || !m->funcs) FAIL("kein Speicher");
+    for (uint16_t i = 0; i < m->ndata; i++) {
+        struct vm_data *d = &m->data[i];
+        d->offset = get32(&r);
+        d->len = get32(&r);
+        d->bytes = take(&r, d->len);
+        if (!r.ok) FAIL("Datensegment %u abgeschnitten", i);
+        if ((uint64_t)d->offset + d->len > m->mem_size) FAIL("Datensegment %u liegt außerhalb des Speichers", i);
+    }
+    for (uint16_t i = 0; i < m->nfuncs; i++) {
+        struct vm_func *f = &m->funcs[i];
+        ksnprintf(f->name, sizeof f->name, "f%u", i);
+        f->nparams = get8(&r);
+        const uint8_t *pt = take(&r, f->nparams);
+        f->nresults = get8(&r);
+        if (f->nresults > 1) FAIL("Funktion %u: höchstens ein Ergebnis", i);
+        if (f->nresults) f->result_type = get8(&r);
+        f->nlocals = get8(&r);
+        const uint8_t *lt = take(&r, f->nlocals);
+        f->code_len = get32(&r);
+        f->code = take(&r, f->code_len);
+        if (!r.ok) FAIL("Funktion %u abgeschnitten", i);
+        if (f->nresults && f->result_type != VM_TYPE_I && f->result_type != VM_TYPE_H) FAIL("Funktion %u: Ergebnistyp", i);
+        f->types = kmalloc((size_t)f->nparams + f->nlocals + 1);
+        f->target = kzalloc(sizeof(uint32_t) * (f->code_len ? f->code_len : 1));
+        if (!f->types || !f->target) FAIL("kein Speicher");
+        memcpy(f->types, pt, f->nparams);
+        memcpy(f->types + f->nparams, lt, f->nlocals);
+        for (int k = 0; k < f->nparams + f->nlocals; k++) {
+            if (f->types[k] != VM_TYPE_I && f->types[k] != VM_TYPE_H) FAIL("Funktion %u: Typ von Local %d", i, k);
+        }
+    }
+    // optionale Namen — wenn da, dann vollständig
+    if (r.pos < r.len) {
+        for (uint16_t i = 0; i < m->nfuncs; i++) {
+            uint8_t n = get8(&r);
+            const uint8_t *s = take(&r, n);
+            if (!r.ok) FAIL("Namensteil abgeschnitten");
+            size_t k = n < sizeof m->funcs[i].name - 1 ? n : sizeof m->funcs[i].name - 1;
+            memcpy(m->funcs[i].name, s, k);
+            m->funcs[i].name[k] = '\0';
+        }
+    }
+    if (r.pos != r.len) FAIL("%lu unerklärte Byte am Ende", (uint64_t)(r.len - r.pos));
+
+    struct vm_func *e = &m->funcs[m->entry];
+    if (e->nparams != 0 || e->nresults != 1 || e->result_type != VM_TYPE_I) FAIL("%s muss () -> i sein", e->name);
+    for (uint16_t i = 0; i < m->nfuncs; i++) {
+        if (!verify_func(m, &m->funcs[i], err, errlen)) goto fail;
+    }
+    TRACE(TC_VM, "Verifier: Modul ok, %lu Funktionen, %lu Anweisungen, %lu Byte Speicher",
+          (uint64_t)m->nfuncs, (uint64_t)m->ninstr, (uint64_t)m->mem_size);
+    return m;
+
+fail:
+    TRACE(TC_VM, "Verifier: Modul abgelehnt");
+    vm_module_free(m);
+    return NULL;
+}
+
+void vm_module_free(struct vm_module *m) {
+    if (m == NULL) return;
+    if (m->funcs) {
+        for (uint16_t i = 0; i < m->nfuncs; i++) {
+            kfree(m->funcs[i].types);
+            kfree(m->funcs[i].target);
+        }
+    }
+    kfree(m->funcs);
+    kfree(m->data);
+    kfree(m->image);
+    kfree(m);
+}
+
+/* ===== Task ================================================================ */
+
+#define HANDLE_EMPTY UINT64_MAX     // ungesetzter Handle-Local
+
+struct vm_task *vm_task_new(struct vm_module *m) {
+    struct vm_task *t = kzalloc(sizeof *t);
+    if (t == NULL) return NULL;
+    t->mod = m;
+    t->mem = kzalloc(m->mem_size ? m->mem_size : 1);
+    t->stack = kmalloc(sizeof(uint64_t) * VM_STACK_SLOTS);
+    t->frames = kmalloc(sizeof(struct vm_frame) * VM_MAX_FRAMES);
+    t->ctl = kmalloc(sizeof(struct vm_ctl) * VM_MAX_CTL);
+    if (!t->mem || !t->stack || !t->frames || !t->ctl) {
+        vm_task_free(t);
+        return NULL;
+    }
+    for (uint16_t i = 0; i < m->ndata; i++) {
+        memcpy(t->mem + m->data[i].offset, m->data[i].bytes, m->data[i].len);
+    }
+    // Start: ein Rahmen für main, Locals mit 0 (Handles: leer)
+    struct vm_func *f = &m->funcs[m->entry];
+    t->frames[0] = (struct vm_frame){ .func = m->entry, .pc = 0, .locals = 0, .ctl_base = 0 };
+    t->nframes = 1;
+    for (uint32_t i = 0; i < f->nlocals; i++) {
+        t->stack[t->sp++] = f->types[i] == VM_TYPE_H ? HANDLE_EMPTY : 0;
+    }
+    t->status = VM_RUNNING;
+    return t;
+}
+
+void vm_task_free(struct vm_task *t) {
+    if (t == NULL) return;
+    kfree(t->mem);
+    kfree(t->stack);
+    kfree(t->frames);
+    kfree(t->ctl);
+    kfree(t);
+}
+
+/* ===== Handles: was ein Programm "draußen" tun kann ========================= */
+
+static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
+    return adr <= t->mod->mem_size && len <= t->mod->mem_size - adr;
+}
+
+static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uint64_t *a, uint8_t n, uint64_t *out) {
+    if (h >= VM_HANDLES || t->handles[h] == CAP_NONE) {
+        return "leerer Handle-Platz";
+    }
+    switch (t->handles[h]) {
+    case CAP_CONSOLE:
+        if (op == 0 && n == 2) {            // write(adr, len)
+            if (!mem_range(t, a[0], a[1])) return "write: Text liegt außerhalb des Programmspeichers";
+            kwrite((const char *)t->mem + a[0], a[1]);
+            *out = a[1];
+            return NULL;
+        }
+        if (op == 1 && n == 0) {            // getc() — wartet auf eine Taste
+            for (;;) {
+                int32_t c = keyboard_getc();
+                if (c < 0) {
+                    int s = serial_poll();
+                    c = s == '\r' ? '\n' : s;
+                }
+                if (c >= 0) {
+                    *out = (uint64_t)c;
+                    return NULL;
+                }
+                __asm__ volatile ("hlt");
+            }
+        }
+        return "Konsole kennt diese Operation nicht";
+    case CAP_CLOCK:
+        if (op == 0 && n == 0) {
+            *out = timer_now_us();
+            return NULL;
+        }
+        return "Uhr kennt diese Operation nicht";
+    default:
+        return "unbekannter Objekttyp";
+    }
+}
+
+/* ===== Interpreter ========================================================== */
+
+static enum vm_status trap(struct vm_task *t, const char *why, uint16_t func, uint32_t pc) {
+    t->status = VM_TRAP;
+    t->trap = why;
+    t->trap_func = func;
+    t->trap_pc = pc;
+    TRACE(TC_VM, "Programm abgebrochen nach %lu Anweisungen (Funktion %lu, Byte %lu)", t->executed,
+          (uint64_t)func, (uint64_t)pc);
+    return VM_TRAP;
+}
+
+enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
+    struct vm_module *m = t->mod;
+    uint64_t *S = t->stack;
+
+    while (t->status == VM_RUNNING) {
+        struct vm_frame *fr = &t->frames[t->nframes - 1];
+        struct vm_func *f = &m->funcs[fr->func];
+        uint32_t pc = fr->pc;
+        uint8_t op = f->code[pc];
+        const uint8_t *im = f->code + pc + 1;
+        uint32_t next = pc + 1 + (uint32_t)imm_len(op);   // Verifier garantiert: liegt im Code
+
+        if (budget-- == 0) {
+            return trap(t, "Zeitbudget aufgebraucht (Endlosschleife?)", fr->func, pc);
+        }
+        t->executed++;
+        if (t->logging && t->nlog < sizeof t->log / sizeof t->log[0]) {
+            t->log[t->nlog++] = (typeof(t->log[0])){ fr->func, pc, op,
+                t->sp > fr->locals + f->nlocals + f->nparams ? S[t->sp - 1] : 0,
+                t->sp - fr->locals - f->nparams - f->nlocals };
+        }
+
+        uint64_t a, b;
+        switch (op) {
+        case OP_UNREACHABLE: return trap(t, "unreachable erreicht", fr->func, pc);
+        case OP_NOP: break;
+        case OP_DROP: t->sp--; break;
+        case OP_DUP: S[t->sp] = S[t->sp - 1]; t->sp++; break;
+        case OP_SWAP: a = S[t->sp - 1]; S[t->sp - 1] = S[t->sp - 2]; S[t->sp - 2] = a; break;
+        case OP_CONST: S[t->sp++] = rd64(im); break;
+        case OP_LGET: S[t->sp++] = S[fr->locals + im[0]]; break;
+        case OP_LSET: S[fr->locals + im[0]] = S[--t->sp]; break;
+        case OP_LTEE: S[fr->locals + im[0]] = S[t->sp - 1]; break;
+
+#define BIN(expr) b = S[--t->sp]; a = S[t->sp - 1]; S[t->sp - 1] = (expr); break
+        case OP_ADD:  BIN(a + b);
+        case OP_SUB:  BIN(a - b);
+        case OP_MUL:  BIN(a * b);
+        case OP_AND:  BIN(a & b);
+        case OP_OR:   BIN(a | b);
+        case OP_XOR:  BIN(a ^ b);
+        case OP_SHL:  BIN(a << (b & 63));
+        case OP_SHRS: BIN((uint64_t)((int64_t)a >> (b & 63)));
+        case OP_SHRU: BIN(a >> (b & 63));
+        case OP_EQ:   BIN(a == b);
+        case OP_NE:   BIN(a != b);
+        case OP_LTS:  BIN((int64_t)a < (int64_t)b);
+        case OP_GTS:  BIN((int64_t)a > (int64_t)b);
+        case OP_LES:  BIN((int64_t)a <= (int64_t)b);
+        case OP_GES:  BIN((int64_t)a >= (int64_t)b);
+        case OP_LTU:  BIN(a < b);
+        case OP_GTU:  BIN(a > b);
+#undef BIN
+        case OP_DIVS: case OP_REMS: case OP_DIVU: case OP_REMU:
+            b = S[t->sp - 1]; a = S[t->sp - 2];
+            if (b == 0) return trap(t, "Division durch 0", fr->func, pc);
+            if ((op == OP_DIVS || op == OP_REMS) && (int64_t)a == INT64_MIN && (int64_t)b == -1) {
+                return trap(t, "Überlauf bei Division (INT64_MIN / -1)", fr->func, pc);
+            }
+            t->sp--;
+            S[t->sp - 1] = op == OP_DIVS ? (uint64_t)((int64_t)a / (int64_t)b)
+                         : op == OP_REMS ? (uint64_t)((int64_t)a % (int64_t)b)
+                         : op == OP_DIVU ? a / b : a % b;
+            break;
+        case OP_EQZ: S[t->sp - 1] = S[t->sp - 1] == 0; break;
+
+        case OP_LOAD8: case OP_LOAD64: case OP_STORE8: case OP_STORE64: {
+            bool store = op == OP_STORE8 || op == OP_STORE64;
+            uint64_t size = (op == OP_LOAD8 || op == OP_STORE8) ? 1 : 8;
+            uint64_t val = store ? S[--t->sp] : 0;
+            uint64_t adr = S[--t->sp] + rd32(im);
+            if (adr < rd32(im) || !mem_range(t, adr, size)) {      // auch Überlauf der Addition abfangen
+                return trap(t, "Speicherzugriff außerhalb des Programmspeichers", fr->func, pc);
+            }
+            if (store) {
+                memcpy(t->mem + adr, &val, size);
+            } else {
+                uint64_t v = 0;
+                memcpy(&v, t->mem + adr, size);
+                S[t->sp++] = v;
+            }
+            break;
+        }
+        case OP_MEMSIZE: S[t->sp++] = m->mem_size; break;
+
+        case OP_BLOCK: case OP_LOOP: case OP_IF: {
+            if (op == OP_IF && S[--t->sp] == 0) {
+                // falsch: zum else (dahinter weiter) oder zum end (dort wird der Block geschlossen)
+                uint32_t to = f->target[pc];
+                if (f->code[to] == OP_ELSE) {
+                    t->ctl[t->nctl++] = (struct vm_ctl){ OP_IF, im[0] != VM_TYPE_NONE, t->sp, f->target[to] };
+                    fr->pc = to + 1;
+                } else {
+                    fr->pc = to + 1;    // if ohne else und ohne Ergebnis: einfach dahinter
+                }
+                continue;
+            }
+            uint32_t end = f->target[pc];
+            if (op == OP_IF && f->code[end] == OP_ELSE) {
+                end = f->target[end];
+            }
+            t->ctl[t->nctl++] = (struct vm_ctl){ op, op != OP_LOOP && im[0] != VM_TYPE_NONE, t->sp,
+                                                 op == OP_LOOP ? next : end };
+            break;
+        }
+        case OP_ELSE:
+            // Ende des then-Zweigs: hinter das end springen und den Block schließen
+            fr->pc = t->ctl[t->nctl - 1].target + 1;
+            t->nctl--;
+            continue;
+        case OP_END:
+            if (t->nctl > fr->ctl_base) {
+                t->nctl--;          // Block regulär verlassen: Ergebnis liegt schon richtig
+                break;
+            }
+            goto do_return;         // end der Funktion
+        case OP_BR: case OP_BRIF: {
+            if (op == OP_BRIF && S[--t->sp] == 0) {
+                break;
+            }
+            uint32_t depth = im[0];
+            if (depth >= t->nctl - fr->ctl_base) {
+                goto do_return;     // Sprung auf den Funktionsrumpf = return
+            }
+            struct vm_ctl *c = &t->ctl[t->nctl - 1 - depth];
+            if (c->kind == OP_LOOP) {
+                t->sp = c->height;
+                t->nctl -= depth;   // die Schleife selbst bleibt offen
+                fr->pc = c->target;
+            } else {
+                if (c->arity) {
+                    S[c->height] = S[t->sp - 1];
+                }
+                t->sp = c->height + c->arity;
+                fr->pc = c->target + 1;
+                t->nctl -= depth + 1;
+            }
+            continue;
+        }
+        case OP_RETURN:
+        do_return: {
+            uint64_t result = f->nresults ? S[t->sp - 1] : 0;
+            t->sp = fr->locals;     // Locals und Parameter verwerfen
+            t->nctl = fr->ctl_base;
+            t->nframes--;
+            if (f->nresults) {
+                S[t->sp++] = result;
+            }
+            if (t->nframes == 0) {
+                t->status = VM_DONE;
+                t->exit_code = (int64_t)result;
+                TRACE(TC_VM, "Programm beendet nach %lu Anweisungen, Exit-Code %lu", t->executed, result);
+                return VM_DONE;
+            }
+            continue;               // weiter beim Aufrufer (dessen pc zeigt schon hinter das call)
+        }
+        case OP_CALL: {
+            uint16_t ci = rd16(im);
+            struct vm_func *c = &m->funcs[ci];
+            uint32_t base = t->sp - c->nparams;
+            if (t->nframes >= VM_MAX_FRAMES) {
+                return trap(t, "Aufrufe zu tief verschachtelt (Rekursion ohne Ende?)", fr->func, pc);
+            }
+            if ((uint64_t)base + c->nparams + c->nlocals + c->max_stack > VM_STACK_SLOTS
+                || t->nctl + c->max_ctl > VM_MAX_CTL) {
+                return trap(t, "Stapel voll", fr->func, pc);
+            }
+            fr->pc = next;
+            for (uint32_t i = 0; i < c->nlocals; i++) {
+                S[t->sp++] = c->types[c->nparams + i] == VM_TYPE_H ? HANDLE_EMPTY : 0;
+            }
+            t->frames[t->nframes++] = (struct vm_frame){ ci, 0, base, t->nctl };
+            if (t->nframes > t->max_frames_seen) t->max_frames_seen = t->nframes;
+            continue;
+        }
+        case OP_CAPGET:
+            if (im[0] >= VM_HANDLES || t->handles[im[0]] == CAP_NONE) {
+                return trap(t, "cap.get: Handle-Platz ist leer", fr->func, pc);
+            }
+            S[t->sp++] = im[0];
+            break;
+        case OP_CAPCALL: {
+            uint8_t n = im[1];
+            uint64_t args[8];
+            for (int i = n - 1; i >= 0; i--) args[i] = S[--t->sp];
+            uint64_t h = S[--t->sp], out = 0;
+            fr->pc = next;          // falls der Aufruf wartet: danach geht es hier weiter
+            const char *why = cap_call(t, h, im[0], args, n, &out);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            S[t->sp++] = out;
+            continue;
+        }
+        default:
+            return trap(t, "unbekannter Opcode (Verifier-Fehler!)", fr->func, pc);
+        }
+        fr->pc = next;
+    }
+    return t->status;
+}

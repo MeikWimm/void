@@ -46,6 +46,11 @@ CSRCS := $(shell find kernel/src -name '*.c')
 ASRCS := $(shell find kernel/src -name '*.S')
 OBJS  := $(CSRCS:kernel/src/%.c=$(BUILD)/obj/%.o) $(ASRCS:kernel/src/%.S=$(BUILD)/obj/%.S.o)
 
+# void-Programme (Bytecode): programs/*.vasm -> build/programs/*.vbc -> build/programs.tar
+VASM_SRCS := $(shell find programs -name '*.vasm')
+VBC       := $(VASM_SRCS:programs/%.vasm=$(BUILD)/programs/%.vbc)
+PROGRAMS  := $(BUILD)/programs.tar
+
 QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown
 
 .PHONY: all run run-uefi run-headless debug trace clean distclean
@@ -69,6 +74,16 @@ $(KERNEL): $(OBJS) kernel/linker.ld
 
 -include $(OBJS:.o=.d)
 
+# --- Programme ----------------------------------------------------------------
+
+$(BUILD)/programs/%.vbc: programs/%.vasm tools/vasm.py
+	@mkdir -p $(dir $@)
+	python3 tools/vasm.py $< -o $@
+
+# ustar: das einfachste Tar-Format — das liest kernel/src/initrd.c
+$(PROGRAMS): $(VBC)
+	tar --format=ustar --owner=0 --group=0 --sort=name -cf $@ -C $(BUILD)/programs .
+
 # --- Limine (Bootloader-Binaries, nicht im Repo) ----------------------------
 
 limine/limine:
@@ -83,6 +98,7 @@ define build_iso
 	rm -rf $(2).root
 	mkdir -p $(2).root/boot/limine $(2).root/EFI/BOOT
 	cp $(KERNEL) $(2).root/boot/void.elf
+	cp $(PROGRAMS) $(2).root/boot/programs.tar
 	cp $(1) $(2).root/boot/limine/limine.conf
 	cp limine/limine-bios.sys limine/limine-bios-cd.bin \
 	   limine/limine-uefi-cd.bin $(2).root/boot/limine/
@@ -96,7 +112,7 @@ define build_iso
 	rm -rf $(2).root
 endef
 
-$(ISO): $(KERNEL) limine.conf limine/limine
+$(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 	$(call build_iso,limine.conf,$@)
 
 # --- Starten ----------------------------------------------------------------
@@ -117,8 +133,8 @@ debug: $(ISO)
 # Eigenes ISO ohne Menü (timeout 0), optional mit test=$(TEST); tools/trace.py
 # startet es, fängt den Trace von COM2 auf und baut daraus eine HTML-Seite.
 
-trace: $(KERNEL) limine/limine
-	printf 'timeout: 0\n\n/void\n    protocol: limine\n    path: boot():/boot/void.elf\n    cmdline: %s\n' \
+trace: $(KERNEL) $(PROGRAMS) limine/limine
+	printf 'timeout: 0\n\n/void\n    protocol: limine\n    path: boot():/boot/void.elf\n    module_path: boot():/boot/programs.tar\n    cmdline: %s\n' \
 		"$(if $(TEST),test=$(TEST))" > $(BUILD)/trace.conf
 	$(call build_iso,$(BUILD)/trace.conf,$(BUILD)/trace.iso)
 	python3 tools/trace.py --iso $(BUILD)/trace.iso --elf $(KERNEL) --out $(BUILD)/trace.html \

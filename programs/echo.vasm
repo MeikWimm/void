@@ -1,0 +1,100 @@
+; echo — liest eine Zeile von der Tastatur und begrüßt.
+; Zeigt: Warten auf Eingabe (Konsole.getc) und UTF-8 von Hand kodieren.
+; Start: Boot-Kommandozeile run=echo
+
+memory 4096
+data frage "Wie heißt du? "
+data hallo "Hallo, "
+data ende "! Schön, dass du da bist.\n"
+data name zero 128
+data zeichen zero 4
+data nl "\n"
+
+func print (adr: i, len: i)
+  cap.get 0
+  local.get adr
+  local.get len
+  cap.call write 2
+  drop
+endfunc
+
+; Unicode-Zeichen c als UTF-8 an Adresse adr schreiben, Rückgabe: Anzahl Bytes
+func utf8 (c: i, adr: i) -> i
+  local.get c
+  push 0x80
+  lt_u
+  if -> i
+    local.get adr
+    local.get c
+    store8
+    push 1
+  else                            ; bis U+07FF: 110xxxxx 10xxxxxx
+    local.get adr
+    local.get c
+    push 6
+    shr_u
+    push 0xC0
+    or
+    store8
+    local.get adr
+    local.get c
+    push 0x3F
+    and
+    push 0x80
+    or
+    store8 1
+    push 2
+  end
+endfunc
+
+func main () -> i
+  local c: i
+  local len: i
+  local n: i
+  push frage
+  push frage.len
+  call print
+  loop @lesen
+    cap.get 0
+    cap.call getc 0
+    local.tee c
+    push '\n'
+    ne
+    if
+      local.get c                 ; Zeichen kodieren und sofort anzeigen
+      push zeichen
+      call utf8
+      local.set n
+      push zeichen
+      local.get n
+      call print
+      local.get len               ; und an den Namen anhängen (wenn noch Platz ist)
+      push 120
+      lt_u
+      if
+        local.get c
+        push name
+        local.get len
+        add
+        call utf8
+        local.get len
+        add
+        local.set len
+      end
+      br @lesen
+    end
+  end
+  push nl                         ; Enter wurde nicht angezeigt: Zeilenumbruch nachholen
+  push nl.len
+  call print
+  push hallo
+  push hallo.len
+  call print
+  push name
+  local.get len
+  call print
+  push ende
+  push ende.len
+  call print
+  push 0
+endfunc

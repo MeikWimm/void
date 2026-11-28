@@ -1,0 +1,15 @@
+; hello — das erste void-Programm.
+; Es bekommt beim Start genau ein Handle: Platz 0 = die Konsole.
+; Ohne dieses Handle könnte es nichts ausgeben — es gibt keinen anderen Weg nach draußen.
+
+memory 4096
+data gruss "Hallo aus der VM! Ich bin ein geprüftes Programm und sehe nur meinen eigenen Speicher.\n"
+
+func main () -> i
+  cap.get 0              ; Handle der Konsole auf den Stapel
+  push gruss             ; Adresse des Textes (in MEINEM Speicher)
+  push gruss.len         ; Länge in Byte
+  cap.call write 2       ; Konsole.write(Adresse, Länge)
+  drop                   ; Ergebnis (geschriebene Bytes) brauchen wir nicht
+  push 0                 ; Exit-Code 0 = alles gut
+endfunc

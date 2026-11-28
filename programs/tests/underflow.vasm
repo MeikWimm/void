@@ -1,0 +1,5 @@
+; Vom Verifier abgelehnt: add braucht zwei Zahlen, auf dem Stapel liegt nur eine.
+func main () -> i
+  push 1
+  add
+endfunc

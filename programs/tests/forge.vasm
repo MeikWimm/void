@@ -1,0 +1,10 @@
+; Vom Verifier abgelehnt: versucht, aus einer Zahl ein Handle zu machen.
+; Handles gibt es nur über cap.get — eine Zahl an ihrer Stelle ist ein Typfehler.
+memory 4096
+data text "gefälscht!"
+func main () -> i
+  push 0                  ; eine ZAHL, kein Handle
+  push text
+  push text.len
+  cap.call write 2
+endfunc

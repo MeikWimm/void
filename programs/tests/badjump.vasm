@@ -1,0 +1,7 @@
+; Vom Verifier abgelehnt: Sprung zu einem Block, den es nicht gibt.
+func main () -> i
+  block
+    br 5
+  end
+  push 0
+endfunc

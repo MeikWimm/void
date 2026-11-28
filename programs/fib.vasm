@@ -1,0 +1,98 @@
+; fib — Fibonacci-Zahlen, rekursiv gerechnet und selbst in Text verwandelt.
+; Zeigt: Funktionen mit Parametern, Rekursion, Schleifen, Speicherzugriffe.
+
+memory 4096
+data ziffern zero 24        ; Puffer für eine Zahl in Dezimalschreibweise
+data t_fib "fib("
+data t_ist ") = "
+data t_nl "\n"
+
+; Text [adr, len] auf die Konsole (Handle in Platz 0)
+func print (adr: i, len: i)
+  cap.get 0
+  local.get adr
+  local.get len
+  cap.call write 2
+  drop
+endfunc
+
+; Zahl n dezimal ausgeben: Ziffern von hinten nach vorn in den Puffer schreiben
+func print_num (n: i)
+  local pos: i
+  push ziffern.len
+  local.set pos
+  loop @weiter
+    local.get pos
+    push 1
+    sub
+    local.set pos
+    push ziffern              ; Adresse: ziffern + pos ...
+    local.get pos
+    add
+    local.get n               ; ... Wert: '0' + n % 10
+    push 10
+    rem_u
+    push '0'
+    add
+    store8
+    local.get n
+    push 10
+    div_u
+    local.tee n
+    br_if @weiter             ; solange noch Ziffern übrig sind
+  end
+  push ziffern
+  local.get pos
+  add
+  push ziffern.len
+  local.get pos
+  sub
+  call print
+endfunc
+
+func fib (n: i) -> i
+  local.get n
+  push 2
+  lt_s
+  if -> i                     ; fib(0) = 0, fib(1) = 1
+    local.get n
+  else                        ; sonst fib(n-1) + fib(n-2)
+    local.get n
+    push 1
+    sub
+    call fib
+    local.get n
+    push 2
+    sub
+    call fib
+    add
+  end
+endfunc
+
+func main () -> i
+  local n: i
+  loop @naechste
+    push t_fib
+    push t_fib.len
+    call print
+    local.get n
+    call print_num
+    push t_ist
+    push t_ist.len
+    call print
+    local.get n
+    call fib
+    call print_num
+    push t_nl
+    push t_nl.len
+    call print
+    local.get n
+    push 1
+    add
+    local.tee n
+    push 21
+    lt_s
+    br_if @naechste
+  end
+  push 0
+endfunc

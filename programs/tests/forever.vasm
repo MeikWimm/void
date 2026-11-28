@@ -1,0 +1,7 @@
+; Laufzeitfehler: Endlosschleife. Das Zeitbudget (Anzahl Anweisungen) läuft ab.
+func main () -> i
+  loop @immer
+    br @immer
+  end
+  push 0
+endfunc

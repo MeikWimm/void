@@ -1,0 +1,6 @@
+; Laufzeitfehler: Lesen außerhalb des eigenen Speichers (4096 Byte).
+memory 4096
+func main () -> i
+  push 100000
+  load64
+endfunc

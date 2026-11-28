@@ -26,6 +26,7 @@ enum trace_cat {
     TC_INT,     // Interrupts (ab Etappe 4)
     TC_ERR,     // Exceptions, Panic
     TC_TEST,    // Selbsttests
+    TC_VM,      // Bytecode-VM: Verifier, Programme
     TC_COUNT
 };
 
@@ -46,6 +47,7 @@ enum phase {
     PH_APIC,        // Interrupt-Controller
     PH_TIMER,       // Zeit messen, Timer-Interrupt
     PH_KEYBOARD,    // Tastatur per Interrupt
+    PH_VM,          // Etappe 5: Programme prüfen und ausführen
     PH_DONE,
     PH_COUNT
 };

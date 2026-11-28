@@ -35,5 +35,15 @@ uint64_t                   boot_kernel_virt_base(void);
 const char                *boot_cmdline(void);       // aus limine.conf, "" wenn keine
 uint64_t                   boot_rsdp(void);          // ACPI-RSDP, virtuelle Adresse (0 = keiner)
 
+/* Von Limine mitgeladene Dateien (module_path in limine.conf), z. B. programs.tar */
+#define BOOT_MAX_MODULES 8
+struct boot_module {
+    const uint8_t *data;    // über die HHDM, nur lesbar
+    uint64_t       size;
+    char           path[64];
+};
+size_t                    boot_module_count(void);
+const struct boot_module *boot_module(size_t i);
+
 /* Wert von "key=wert" aus der Kommandozeile nach `out` kopieren; false, wenn nicht vorhanden. */
 bool boot_cmdline_get(const char *key, char *out, size_t size);

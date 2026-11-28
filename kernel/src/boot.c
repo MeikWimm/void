@@ -42,6 +42,9 @@ REQUEST struct limine_bootloader_info_request loader_req = {
 REQUEST struct limine_executable_address_request kaddr_req = {
     .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID, .revision = 0,
 };
+REQUEST struct limine_module_request module_req = {
+    .id = LIMINE_MODULE_REQUEST_ID, .revision = 0,
+};
 REQUEST struct limine_rsdp_request rsdp_req = {
     .id = LIMINE_RSDP_REQUEST_ID, .revision = 0,
 };
@@ -75,6 +78,8 @@ static char              loader_version[32] = "?";
 static uint64_t          kernel_phys, kernel_virt;
 static char              cmdline[256];
 static uint64_t          rsdp_addr;       // virtuell (HHDM), ab Base Revision 4 garantiert
+static struct boot_module modules[BOOT_MAX_MODULES];
+static size_t            nmodules;
 
 static void copy_string(char *dst, size_t size, const char *src) {
     size_t i = 0;
@@ -134,6 +139,18 @@ void boot_init(void) {
     if (rsdp_req.response != NULL) {
         rsdp_addr = (uint64_t)rsdp_req.response->address;
     }
+    // Module (z. B. programs.tar): Inhalt liegt in "Kernel und Module"-Speicher (bleibt),
+    // die Beschreibung (struct limine_file) aber in Bootloader-Speicher — also kopieren.
+    if (module_req.response != NULL) {
+        for (uint64_t i = 0; i < module_req.response->module_count && nmodules < BOOT_MAX_MODULES; i++) {
+            struct limine_file *f = module_req.response->modules[i];
+            modules[nmodules].data = f->address;
+            modules[nmodules].size = f->size;
+            copy_string(modules[nmodules].path, sizeof modules[nmodules].path, f->path);
+            nmodules++;
+            TRACE(TC_BOOT, "Modul %lu: %lu Byte bei %#lx", (uint64_t)i, f->size, (uint64_t)f->address);
+        }
+    }
     TRACE(TC_BOOT, "Limine-Antworten kopiert: %lu Speicherbereiche, HHDM %#lx", (uint64_t)nregions, hhdm_offset);
     TRACE(TC_BOOT, "Kernel geladen: virtuell %#lx = physisch %#lx", kernel_virt, kernel_phys);
 }
@@ -179,6 +196,14 @@ uint64_t boot_kernel_phys_base(void) {
 
 uint64_t boot_kernel_virt_base(void) {
     return kernel_virt;
+}
+
+size_t boot_module_count(void) {
+    return nmodules;
+}
+
+const struct boot_module *boot_module(size_t i) {
+    return i < nmodules ? &modules[i] : NULL;
 }
 
 uint64_t boot_rsdp(void) {

@@ -277,3 +277,11 @@ int ksnprintf(char *out, size_t size, const char *fmt, ...) {
     va_end(ap);
     return n;
 }
+
+void kwrite(const char *s, size_t n) {
+    uint64_t f = irq_save();
+    for (size_t i = 0; i < n; i++) {
+        emit_console(s[i], NULL);
+    }
+    irq_restore(f);
+}

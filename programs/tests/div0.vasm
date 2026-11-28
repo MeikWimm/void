@@ -1,0 +1,7 @@
+; Laufzeitfehler: Division durch 0. Der Verifier lässt das durch (der Divisor ist erst
+; zur Laufzeit bekannt) — die VM bricht das Programm ab, der Kernel läuft weiter.
+func main () -> i
+  push 1
+  push 0
+  div_s
+endfunc

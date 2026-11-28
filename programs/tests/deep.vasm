@@ -1,0 +1,11 @@
+; Laufzeitfehler: endlose Rekursion. Die VM begrenzt die Aufruftiefe.
+func tief (n: i) -> i
+  local.get n
+  push 1
+  add
+  call tief
+endfunc
+func main () -> i
+  push 0
+  call tief
+endfunc

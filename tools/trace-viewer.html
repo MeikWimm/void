@@ -61,6 +61,7 @@
   .cat { font-family: var(--mono); font-size: 12px; padding: 0 6px; border-radius: 4px; background: var(--panel2); }
   .cat-boot { color: var(--accent); } .cat-cpu { color: var(--cyan); } .cat-mem { color: var(--green); }
   .cat-int { color: var(--blue); } .cat-ERR { color: var(--red); } .cat-test { color: var(--yellow); }
+  .cat-vm { color: #e09cf5; }
   .sym { color: var(--yellow); font-size: 12px; }
   .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .filters input[type=search] { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 5px 9px; min-width: 220px; }
@@ -413,6 +414,23 @@ const VIEWS = {
       stats([["Weg", `ISA-IRQ ${a.kbd_irq} → GSI ${a.kbd_gsi} → Vektor 0x${a.kbd_vector.toString(16)}`],
              ["I/O-APIC-Eintrag", `${a.kbd_redirection}: ${(r >> 15n) & 1n ? "pegel" : "flanken"}gesteuert, aktiv-${(r >> 13n) & 1n ? "low" : "high"}, ${(r >> 16n) & 1n ? "MASKIERT" : "frei"}, an APIC-ID ${r >> 56n}`],
              ["Tastatur-Interrupts", fmt(k.irqs)]])];
+  },
+  vm: () => {
+    const v = TRACE.vm;
+    if (!v || !v.length) return [$("p", { class: "dim" }, "Keine Programme im Trace.")];
+    return [$("h3", {}, "Programme in programs.tar"),
+      $("table", {}, $("tr", {}, $("th", {}, "Programm"), $("th", {}, "Verifier"), $("th", {}, "Lauf"), $("th", {}, "Anweisungen"), $("th", {}, "Zeit")),
+        ...v.map(p => $("tr", {},
+          $("td", { class: "m" }, p.name),
+          $("td", {}, p.verified ? $("span", { class: "ok" }, `geprüft (${p.funcs} Fkt., ${p.instr} Anw.)`)
+                                 : $("span", { class: "wx" }, "abgelehnt: " + p.error)),
+          $("td", {}, !p.ran ? $("span", { class: "dim" }, p.verified ? "nicht gestartet" : "—")
+                    : p.status === "done" ? $("span", { class: "ok" }, `beendet, Exit-Code ${p.exit}`)
+                    : $("span", { style: "color:var(--yellow)" }, `abgebrochen: ${p.error} (${p.where})`)),
+          $("td", { class: "m" }, p.ran ? fmt(p.executed) : ""),
+          $("td", { class: "m" }, p.ran ? (p.us / 1000).toLocaleString("de-DE", { maximumFractionDigits: 2 }) + " ms" : "")))),
+      $("p", { class: "dim", style: "font-size:13px" },
+        "Abgelehnte Programme hat der Verifier vor dem Start aufgehalten. Abgebrochene Programme haben zur Laufzeit einen Fehler gemacht — beendet wurde nur das Programm, der Kernel lief weiter.")];
   },
   done: () => {
     const durs = phaseDurations();
