@@ -1,0 +1,9 @@
+// ohne_recht — versucht, die Konsole weiterzugeben, nachdem es sich das Weitergaberecht
+// selbst weggenommen hat. task.spawn lehnt das ab: dieser Task wird abgebrochen.
+fn main() -> int {
+    let con: handle = cap(0);
+    let kat: handle = cap(1);
+    let nur_schreiben: handle = restrict(con, R_WRITE);    // ohne R_TRANSFER
+    let kind: handle = spawn(open(kat, "ping"), nur_schreiben);
+    return wait(kind);
+}

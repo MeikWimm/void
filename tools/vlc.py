@@ -338,9 +338,19 @@ BUILTINS = {
     "text":     (["ptr", "int"], "str"),
     "size":     (["ptr"], "int"),               # size(puffer): Größe eines Puffers (nur Puffernamen)
     "abort":    ([], None),
+    # Etappe 7: Programme und Tasks
+    "open":     (["handle", "str"], "handle"),  # Katalog: Programm öffnen (wird dabei geprüft)
+    "spawn":    (None, "handle"),               # spawn(programm, h1, h2, ...): neuer Task mit genau diesen Handles
+    "wait":     (["handle"], "int"),            # Task: auf Ende warten -> Exit-Code (-1 = abgebrochen)
+    "status":   (["handle"], "int"),            # Task: 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet
+    "kill":     (["handle"], None),
+    "sleep":    (["handle", "int"], None),      # Uhr: so viele Millisekunden schlafen
+    "programs": (["handle"], "int"),            # Katalog: Anzahl Programme
+    "program_name": (["handle", "int", "ptr", "int"], "int"),
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
-BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_CONSOLE": 1, "T_CLOCK": 2}
+BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
+                  "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6}
 
 
 class Var:
@@ -690,6 +700,13 @@ class Compiler:
 
     def call(self, e):
         name = e.name
+        if name == "spawn":
+            if not 1 <= len(e.args) <= 9:
+                self.err(e.tok, "spawn(programm, h1, ..., h8): ein Programm und höchstens 8 Handles")
+            for a in e.args:
+                self.want(a, self.expr(a), "handle")
+            self.emit("task.spawn %d" % (len(e.args) - 1))
+            return "handle"
         if name in BUILTINS:
             ptys, ret = BUILTINS[name]
             if len(e.args) != len(ptys):
@@ -714,6 +731,9 @@ class Compiler:
                 "restrict": ["cap.restrict"], "drop": ["cap.drop"], "rights": ["cap.rights"], "kind": ["cap.type"],
                 "load8": ["load8_u"], "store8": ["store8"], "load64": ["load64"], "store64": ["store64"],
                 "len": ["swap", "drop"], "addr": ["drop"], "text": [], "abort": ["trap 2"],
+                "open": ["cap.callh 0 2"], "wait": ["cap.call 0 0"], "status": ["cap.call 1 0"],
+                "kill": ["cap.call 2 0", "drop"], "sleep": ["cap.call 1 1", "drop"],
+                "programs": ["cap.call 1 0"], "program_name": ["cap.call 2 3"],
             }[name]
             self.emit(*code)
             return ret

@@ -5,6 +5,19 @@
 static struct kobj console_obj = { .type = KOBJ_CONSOLE, .refs = 1, .name = "Konsole" };
 static struct kobj clock_obj   = { .type = KOBJ_CLOCK,   .refs = 1, .name = "Uhr" };
 
+void kobj_get(struct kobj *o) {
+    o->refs++;
+}
+
+void kobj_put(struct kobj *o) {
+    if (o->refs == 0) {
+        return;     // darf nicht passieren — lieber nichts tun als doppelt freigeben
+    }
+    if (--o->refs == 0 && o->release != NULL) {
+        o->release(o);
+    }
+}
+
 struct kobj *kobj_console(void) { return &console_obj; }
 struct kobj *kobj_clock(void)   { return &clock_obj; }
 
@@ -12,6 +25,10 @@ const char *kobj_type_name(enum kobj_type t) {
     switch (t) {
     case KOBJ_CONSOLE: return "Konsole";
     case KOBJ_CLOCK:   return "Uhr";
+    case KOBJ_CATALOG: return "Katalog";
+    case KOBJ_PROGRAM: return "Programm";
+    case KOBJ_TASK:    return "Task";
+    case KOBJ_CHANNEL: return "Kanal";
     default:           return "?";
     }
 }
@@ -26,7 +43,7 @@ bool cap_grant(struct cap_table *t, uint32_t slot, struct kobj *o, uint32_t righ
     }
     t->e[slot].obj = o;
     t->e[slot].rights = rights & CAP_R_ALL;
-    o->refs++;
+    kobj_get(o);
     return true;
 }
 
@@ -85,19 +102,21 @@ const char *cap_drop(struct cap_table *t, cap_handle h) {
     if (err != NULL) {
         return err;
     }
-    e->obj->refs--;
+    struct kobj *o = e->obj;
     e->obj = NULL;
     e->rights = 0;
     e->gen++;           // alte Kopien dieses Handle-Werts passen nicht mehr
+    kobj_put(o);        // zuletzt: kann das Objekt freigeben
     return NULL;
 }
 
 void cap_table_clear(struct cap_table *t) {
     for (uint32_t s = 0; s < CAP_SLOTS; s++) {
         if (t->e[s].obj != NULL) {
-            t->e[s].obj->refs--;
+            struct kobj *o = t->e[s].obj;
             t->e[s].obj = NULL;
             t->e[s].gen++;
+            kobj_put(o);
         }
     }
 }

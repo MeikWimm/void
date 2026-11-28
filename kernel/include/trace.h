@@ -49,6 +49,7 @@ enum phase {
     PH_KEYBOARD,    // Tastatur per Interrupt
     PH_VM,          // Etappe 5: Programme prüfen und ausführen
     PH_CAPS,        // Etappe 6: Capabilities
+    PH_TASKS,       // Etappe 7: Tasks ohne fork, Scheduler
     PH_DONE,
     PH_COUNT
 };

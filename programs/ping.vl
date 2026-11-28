@@ -1,0 +1,16 @@
+// ping — gibt fünfmal etwas aus und schläft dazwischen (die Uhr kann warten lassen).
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let i: int = 1;
+    while i <= 5 {
+        print(con, "  ping ");
+        print_int(con, i);
+        print(con, "\n");
+        sleep(uhr, 30);
+        i = i + 1;
+    }
+    return 1;
+}

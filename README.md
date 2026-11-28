@@ -81,7 +81,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 5 | Bytecode-VM: eigenes Format ([docs/vbc.md](docs/vbc.md)), Assembler `tools/vasm.py`, Verifier, Interpreter, Programme als Limine-Modul | ✅ |
 | 6 | Capabilities: Handle-Tabelle mit Rechten und Generationen, `cap.restrict`/`drop`/`rights`/`type` | ✅ |
 | 6.5 | VL: kleine, streng statische Sprache ([docs/vl.md](docs/vl.md)), Compiler `tools/vlc.py`, Standardbibliothek | ✅ |
-| 7 | Tasks ohne `fork`: explizit aufgebaut, Scheduler | |
+| 7 | Tasks ohne `fork` (`task.spawn` mit genau den übergebenen Handles), präemptiver Round-Robin-Scheduler, Warten auf Taste/Zeit/Task | ✅ |
 | 8 | Nachrichten zwischen Tasks | |
 | 9 | Shell als erstes VM-Programm | |
 
@@ -124,4 +124,8 @@ nachvollziehen oder ändern kann.
 | 6.5 | VL übersetzt nach vasm-Text statt direkt in Bytecode | ein Assembler weniger zu warten; `vlc.py -S` zeigt, was entsteht |
 | 6.5 | `str` ist zwei Werte (Adresse, Länge) und kann nicht zurückgegeben werden | die VM kennt nur ein Ergebnis pro Funktion |
 | 6.5 | Puffer-Grenzen prüft VL zur Laufzeit selbst (`trap 1`) | die VM prüft nur den ganzen Programmspeicher |
+| 7 | Scheduler im Kernel-Hauptpfad statt Kernel-Threads | VM-Tasks brauchen keinen eigenen Kernel-Stack; ein Wechsel ist nur "anderen vm_task weiterlaufen lassen" |
+| 7 | Präemption über ein Flag, das der Interpreter vor jedem Befehl prüft | Programme können nicht verhindern, abgelöst zu werden; kein Wechsel mitten in einem Befehl |
+| 7 | Blockierende Operationen wiederholen die Anweisung nach dem Aufwachen | der Stapel bleibt unverändert, kein "halb ausgeführter" Befehl |
+| 7 | Tasks bekommen Programme nur über ein Katalog-Handle | wer keinen Katalog bekommt, kann nichts starten |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

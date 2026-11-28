@@ -1,0 +1,35 @@
+// tasks — startet andere Programme als eigene Tasks.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr (lesen, weitergeben), 2 Katalog (lesen).
+// Kein fork: jeder neue Task bekommt GENAU die Handles, die hier bei spawn stehen.
+
+import "std.vl";
+
+fn bericht(con: handle, name: str, code: int) {
+    print(con, "  ");
+    print(con, name);
+    print(con, " ist fertig, Exit-Code ");
+    print_int(con, code);
+    print(con, "\n");
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap(2);
+
+    print(con, "tasks: starte ping, pong (mit Pausen) und rechner (ohne Pause).\n");
+    let ping: handle = spawn(open(kat, "ping"), con, uhr);
+    let pong: handle = spawn(open(kat, "pong"), con, uhr);
+    let rechner: handle = spawn(open(kat, "rechner"), con);
+
+    bericht(con, "ping", wait(ping));
+    bericht(con, "pong", wait(pong));
+    bericht(con, "rechner", wait(rechner));
+
+    print(con, "tasks: ohne_recht bekommt die Konsole und versucht, sie ohne Weitergaberecht weiterzugeben.\n");
+    let versuch: handle = spawn(open(kat, "ohne_recht"), con, kat);
+    if wait(versuch) == 0 - 1 {
+        print(con, "  ohne_recht wurde abgebrochen — wie erwartet.\n");
+    }
+    return 0;
+}

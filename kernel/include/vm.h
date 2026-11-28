@@ -54,7 +54,20 @@ struct vm_module {
 
 #define VM_WRITE_MAX 4096       // höchstens so viele Bytes pro Konsole.write
 
-enum vm_status { VM_RUNNING, VM_DONE, VM_TRAP };
+/*
+ * VM_RUNNING  nach vm_run(): Budget aufgebraucht oder vom Timer unterbrochen — einfach weitermachen
+ * VM_BLOCKED  wartet (Taste, Zeit, anderer Task, Nachricht); die blockierende Anweisung wird
+ *             beim nächsten vm_run() wiederholt — Stapel und pc sind unverändert
+ */
+enum vm_status { VM_RUNNING, VM_DONE, VM_TRAP, VM_BLOCKED };
+
+enum vm_block_reason { BLOCK_NONE = 0, BLOCK_KEY, BLOCK_TIME, BLOCK_WAIT, BLOCK_SEND, BLOCK_RECV };
+
+/* Wird vom Timer gesetzt: der laufende Task soll beim nächsten Befehl abgeben (präemptiv). */
+extern volatile bool vm_preempt;
+
+/* Rückgabe der Objekt-Operationen, wenn sie warten müssten (statt eines Fehlertexts). */
+extern const char VM_WOULD_BLOCK[];
 
 struct vm_frame {
     uint16_t func;
@@ -80,6 +93,10 @@ struct vm_task {
     struct vm_ctl    *ctl;
     uint32_t          nctl;
     struct cap_table  caps;             // Handle-Tabelle (cap.h): was dieses Programm darf
+    void             *owner;            // struct task (task.c), falls der Scheduler ihn verwaltet
+    enum vm_block_reason block;         // worauf er wartet (bei VM_BLOCKED)
+    uint64_t          block_until;      // BLOCK_TIME: Zeitpunkt in µs
+    struct kobj      *block_obj;        // BLOCK_WAIT/SEND/RECV: auf welches Objekt
     enum vm_status    status;
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs
@@ -101,6 +118,15 @@ void              vm_module_free(struct vm_module *m);
 struct vm_task *vm_task_new(struct vm_module *m);
 void            vm_task_free(struct vm_task *t);
 enum vm_status  vm_run(struct vm_task *t, uint64_t budget);
+
+/* Objekte jenseits von Konsole und Uhr (task.c, chan.c): */
+const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                      uint64_t *out);
+const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                       cap_handle *out);
+const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
+                          cap_handle *out);
+bool        vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len);
 
 /* Eine Anweisung als Text (für Schritt-Modus und Fehlermeldungen); Rückgabe: Länge in Byte. */
 uint32_t    vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len, uint32_t pc,

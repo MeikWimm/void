@@ -5,6 +5,7 @@
 #include "io.h"
 #include "trace.h"
 #include "panic.h"
+#include "vm.h"
 
 #define PIT_HZ        1193182
 #define CALIBRATE_MS  10
@@ -44,6 +45,7 @@ static bool pit_done(void) {
 static void timer_irq(struct interrupt_frame *f) {
     (void)f;
     ticks++;    // EOI schickt interrupt_dispatch nach dem Handler
+    vm_preempt = true;      // der laufende VM-Task soll beim nächsten Befehl abgeben
 }
 
 void timer_init(void) {

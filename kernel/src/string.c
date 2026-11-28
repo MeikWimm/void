@@ -96,3 +96,11 @@ int utf8_encode(uint32_t cp, char out[5]) {
     out[n] = '\0';
     return n;
 }
+
+size_t strchr_count(const char *s, char c) {
+    size_t n = 0;
+    for (; *s; s++) {
+        n += *s == c;
+    }
+    return n;
+}

@@ -2,6 +2,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "heap.h"
+#include "input.h"
 #include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -21,8 +22,11 @@ enum {
     OP_LOAD8 = 0x50, OP_LOAD64, OP_STORE8, OP_STORE64, OP_MEMSIZE,
     OP_BLOCK = 0x60, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BRIF, OP_RETURN, OP_CALL,
     OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
-    OP_CAPTYPE = 0x75,
+    OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77,
 };
+
+volatile bool vm_preempt;
+const char VM_WOULD_BLOCK[] = "(wartet)";
 
 const char *vm_op_name(uint8_t op) {
     static const char *const n1[] = { "unreachable", "nop", "drop", "dup", "swap", "trap" };
@@ -44,6 +48,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_CAPDROP)         return "cap.drop";
     if (op == OP_CAPRIGHTS)       return "cap.rights";
     if (op == OP_CAPTYPE)         return "cap.type";
+    if (op == OP_CAPCALLH)        return "cap.callh";
+    if (op == OP_SPAWN)           return "task.spawn";
     return NULL;
 }
 
@@ -58,7 +64,8 @@ static int imm_len(uint8_t op) {
     case OP_CALL:                                   return 2;
     case OP_CAPGET:                                 return 1;
     case OP_TRAP:                                   return 1;
-    case OP_CAPCALL:                                return 2;
+    case OP_CAPCALL: case OP_CAPCALLH:              return 2;
+    case OP_SPAWN:                                  return 1;
     default:                                        return vm_op_name(op) ? 0 : -1;
     }
 }
@@ -89,7 +96,8 @@ uint32_t vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len,
         ksnprintf(buf, size, "%s %s", name, m && f < m->nfuncs ? m->funcs[f].name : "?");
         break;
     }
-    case OP_CAPCALL: ksnprintf(buf, size, "%s op=%u n=%u", name, im[0], im[1]); break;
+    case OP_CAPCALL: case OP_CAPCALLH: ksnprintf(buf, size, "%s op=%u n=%u", name, im[0], im[1]); break;
+    case OP_SPAWN:   ksnprintf(buf, size, "%s %u", name, im[0]); break;
     default:         ksnprintf(buf, size, "%s", name); break;
     }
     return 1 + (uint32_t)il;
@@ -288,11 +296,18 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_CAPRESTRICT: POP(VM_TYPE_I); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;   // [h, Maske] -> [h']
         case OP_CAPDROP: POP(VM_TYPE_H); break;
         case OP_CAPRIGHTS: case OP_CAPTYPE: POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;
-        case OP_CAPCALL: {
+        case OP_CAPCALL: case OP_CAPCALLH: {
             if (im[1] > 8) VERR("höchstens 8 Argumente");
             for (int i = 0; i < im[1]; i++) POP(VM_TYPE_I);
             POP(VM_TYPE_H);   // <- hier scheitert jeder Versuch, ein Handle aus einer Zahl zu machen
-            PUSH(VM_TYPE_I);
+            PUSH(op == OP_CAPCALL ? VM_TYPE_I : VM_TYPE_H);     // callh liefert ein (neues) Handle
+            break;
+        }
+        case OP_SPAWN: {      // [Programm, h1 .. hn] -> [Task]
+            if (im[0] > 8) VERR("höchstens 8 Handles für den neuen Task");
+            for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
+            POP(VM_TYPE_H);
+            PUSH(VM_TYPE_H);
             break;
         }
         default:
@@ -504,10 +519,16 @@ static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
     return adr <= t->mod->mem_size && len <= t->mod->mem_size - adr;
 }
 
+bool vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
+    return mem_range(t, adr, len);
+}
+
 /* Welche Rechte braucht Operation op auf einem Objekt dieses Typs? */
 static uint32_t rights_needed(enum kobj_type type, uint8_t op) {
     switch (type) {
     case KOBJ_CONSOLE: return op == 0 ? CAP_R_WRITE : CAP_R_READ;     // write / getc
+    case KOBJ_TASK:    return op == 2 ? CAP_R_WRITE : CAP_R_READ;     // kill / wait, status
+    case KOBJ_CHANNEL: return op == 0 ? CAP_R_WRITE : CAP_R_READ;     // send / recv
     case KOBJ_CLOCK:   return CAP_R_READ;
     default:           return 0;
     }
@@ -533,18 +554,14 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         }
         if (op == 1 && n == 0) {            // getc() — wartet auf eine Taste
             if (!irq_enabled()) return "getc: Interrupts sind aus — es käme nie eine Taste";
-            for (;;) {
-                int32_t c = keyboard_getc();
-                if (c < 0) {
-                    int s = serial_poll();
-                    c = s == '\r' ? '\n' : s;
-                }
-                if (c >= 0) {
-                    *out = (uint64_t)c;
-                    return NULL;
-                }
-                __asm__ volatile ("hlt");
+            int32_t c = input_getc();
+            if (c < 0) {
+                t->block = BLOCK_KEY;       // schlafen legen; der Scheduler weckt bei einer Taste
+                return VM_WOULD_BLOCK;
             }
+            t->block = BLOCK_NONE;
+            *out = (uint64_t)c;
+            return NULL;
         }
         return "Konsole kennt diese Operation nicht";
     case KOBJ_CLOCK:
@@ -552,9 +569,23 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
             *out = timer_now_us();
             return NULL;
         }
+        if (op == 1 && n == 1) {            // sleep(ms)
+            // Wiederholt nach dem Aufwachen: dann steht der Zeitpunkt schon fest
+            if (t->block != BLOCK_TIME) {
+                t->block = BLOCK_TIME;
+                t->block_until = timer_now_us() + a[0] * 1000;
+                return VM_WOULD_BLOCK;
+            }
+            if (timer_now_us() < t->block_until) {
+                return VM_WOULD_BLOCK;
+            }
+            t->block = BLOCK_NONE;
+            *out = 0;
+            return NULL;
+        }
         return "Uhr kennt diese Operation nicht";
     default:
-        return "unbekannter Objekttyp";
+        return kobj_call(t, e, op, a, n, out);
     }
 }
 
@@ -574,6 +605,10 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
     struct vm_module *m = t->mod;
     uint64_t *S = t->stack;
 
+    if (t->status == VM_BLOCKED) {
+        t->status = VM_RUNNING;     // die blockierte Anweisung wird jetzt wiederholt
+    }
+
     while (t->status == VM_RUNNING) {
         struct vm_frame *fr = &t->frames[t->nframes - 1];
         struct vm_func *f = &m->funcs[fr->func];
@@ -583,7 +618,11 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         uint32_t next = pc + 1 + (uint32_t)imm_len(op);   // Verifier garantiert: liegt im Code
 
         if (budget-- == 0) {
-            return trap(t, "Zeitbudget aufgebraucht (Endlosschleife?)", fr->func, pc);
+            return VM_RUNNING;      // Budget für diesen Lauf verbraucht — der Aufrufer entscheidet
+        }
+        if (vm_preempt) {
+            vm_preempt = false;     // der Timer hat getickt: abgeben, andere Tasks sind dran
+            return VM_RUNNING;
         }
         t->executed++;
         if (t->logging && t->nlog < sizeof t->log / sizeof t->log[0]) {
@@ -785,18 +824,43 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             S[t->sp - 1] = op == OP_CAPRIGHTS ? e->rights : (uint64_t)e->obj->type;
             break;
         }
-        case OP_CAPCALL: {
+        case OP_CAPCALL: case OP_CAPCALLH: {
+            // Argumente lesen, aber erst bei Erfolg vom Stapel nehmen: muss der Aufruf warten,
+            // bleibt alles, wie es war, und die Anweisung läuft nach dem Aufwachen noch einmal.
             uint8_t n = im[1];
-            uint64_t args[8];
-            for (int i = n - 1; i >= 0; i--) args[i] = S[--t->sp];
-            uint64_t h = S[--t->sp], out = 0;
-            fr->pc = next;          // falls der Aufruf wartet: danach geht es hier weiter
-            const char *why = cap_call(t, h, im[0], args, n, &out);
+            const uint64_t *args = &S[t->sp - n];
+            uint64_t h = S[t->sp - n - 1], out = 0;
+            const char *why;
+            if (op == OP_CAPCALL) {
+                why = cap_call(t, h, im[0], args, n, &out);
+            } else {
+                struct cap_entry *e;
+                why = cap_lookup(&t->caps, h, 0, &e);
+                if (why == NULL) {
+                    why = kobj_callh(t, e, im[0], args, n, &out);
+                }
+            }
+            if (why == VM_WOULD_BLOCK) {
+                t->status = VM_BLOCKED;
+                return VM_BLOCKED;
+            }
             if (why != NULL) {
                 return trap(t, why, fr->func, pc);
             }
+            t->sp -= n + 1;
             S[t->sp++] = out;
-            continue;
+            break;
+        }
+        case OP_SPAWN: {
+            uint8_t n = im[0];
+            cap_handle out;
+            const char *why = task_spawn_vm(t, S[t->sp - n - 1], &S[t->sp - n], n, &out);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp -= n + 1;
+            S[t->sp++] = out;
+            break;
         }
         default:
             return trap(t, "unbekannter Opcode (Verifier-Fehler!)", fr->func, pc);

@@ -1,0 +1,33 @@
+// rechner — rechnet lange, ohne je zu warten. Trotzdem kommen ping und pong dazwischen dran:
+// der Timer unterbricht ihn 100-mal pro Sekunde (präemptives Scheduling).
+import "std.vl";
+
+fn ist_prim(n: int) -> bool {
+    if n < 2 {
+        return false;
+    }
+    let t: int = 2;
+    while t * t <= n {
+        if n % t == 0 {
+            return false;
+        }
+        t = t + 1;
+    }
+    return true;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let n: int = 0;
+    let anzahl: int = 0;
+    while n < 20000 {
+        if ist_prim(n) {
+            anzahl = anzahl + 1;
+        }
+        n = n + 1;
+    }
+    print(con, "        rechner: ");
+    print_int(con, anzahl);
+    print(con, " Primzahlen unter 20000\n");
+    return 3;
+}

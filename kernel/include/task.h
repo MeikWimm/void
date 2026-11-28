@@ -1,0 +1,66 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "cap.h"
+#include "vm.h"
+
+/*
+ * Tasks und Scheduler.
+ *
+ * Ein Task ist ein laufendes VM-Programm mit eigenem Speicher, Stapel und
+ * eigener Handle-Tabelle. Neue Tasks entstehen NICHT durch fork (Kopie des
+ * Erzeugers), sondern leer: task.spawn bekommt ein Programm-Handle und die
+ * Handles, die der neue Task haben soll — sonst nichts. Jedes weitergegebene
+ * Handle braucht das Recht "weitergeben".
+ *
+ * Der Scheduler wechselt reihum (round robin). Der Timer setzt 100-mal pro
+ * Sekunde vm_preempt, der Interpreter gibt dann beim nächsten Befehl ab —
+ * ein Programm kann das nicht verhindern. Ein Wechsel kostet keinen
+ * Hardware-Kontextwechsel: der ganze Zustand eines Tasks steckt in seiner
+ * struct vm_task.
+ */
+
+#define MAX_TASKS 16
+
+enum task_state { TASK_FREE = 0, TASK_READY, TASK_BLOCKED, TASK_DONE, TASK_TRAPPED, TASK_KILLED };
+
+struct task {
+    enum task_state state;
+    int             id;
+    char            name[40];
+    struct vm_task *vm;
+    struct kobj     obj;            // das Objekt hinter Task-Handles (wait, status, kill)
+    struct kobj    *prog;           // Programm, aus dem der Task stammt
+    int             parent;         // id des Erzeugers (0 = Kernel)
+    int64_t         exit_code;
+    char            trap[96];
+    uint64_t        slices, preempted, blocked, executed;
+    uint64_t        started_us, ended_us;
+};
+
+void        task_init(void);
+struct kobj *kobj_catalog(void);
+
+/* Ein Programm aus programs.tar als Programm-Objekt öffnen (prüft es dabei). */
+struct kobj *program_open(const char *name, char *err, size_t errlen);
+
+/* Task aus einem Programm-Objekt starten; die Handles legt der Aufrufer danach mit cap_grant an. */
+struct task *task_create(struct kobj *prog, int parent);
+
+/* Scheduler: läuft, bis kein Task mehr bereit oder blockiert ist. */
+void        sched_run(void);
+void        sched_tick(void);       // vom Timer-Interrupt
+
+/* Für Schritt-Modus und Viewer: Verlauf aller Tasks seit dem Start */
+#define TASK_HISTORY 32
+struct task_record {
+    int      id, parent;
+    char     name[40];
+    enum task_state state;
+    int64_t  exit_code;
+    char     trap[96];
+    uint64_t slices, preempted, blocked, executed, us;
+};
+size_t                    task_history_count(void);
+const struct task_record *task_history(size_t i);
+uint64_t                  sched_switches(void);

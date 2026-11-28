@@ -30,14 +30,23 @@ enum kobj_type {
     KOBJ_NONE = 0,
     KOBJ_CONSOLE,
     KOBJ_CLOCK,
+    KOBJ_CATALOG,       // Etappe 7: Liste der Programme in programs.tar
+    KOBJ_PROGRAM,       // ein geprüftes Programm, aus dem man Tasks starten kann
+    KOBJ_TASK,          // ein laufender (oder beendeter) Task
+    KOBJ_CHANNEL,       // Etappe 8: Nachrichtenkanal
     KOBJ_TYPE_COUNT,
 };
 
 struct kobj {
     enum kobj_type type;
-    uint32_t       refs;        // Handles, die darauf zeigen (Singletons: nie 0)
+    uint32_t       refs;        // Verweise (Handles, Tasks, Kernel); Singletons: nie 0
     const char    *name;
+    void         (*release)(struct kobj *o);    // aufgerufen, wenn refs auf 0 fällt
+    void          *data;        // gehört zum Objekttyp (Task, Modul, Kanal ...)
 };
+
+void kobj_get(struct kobj *o);
+void kobj_put(struct kobj *o);
 
 #define CAP_SLOTS 32
 

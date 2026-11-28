@@ -27,7 +27,26 @@ static void run(struct vm_module *m, struct vmboot_result *r, uint64_t budget, u
     cap_grant(&t->caps, 0, kobj_console(), console_rights);
     cap_grant(&t->caps, 1, kobj_clock(), CAP_R_READ);
     uint64_t t0 = timer_now_us();
-    vm_run(t, budget);
+    // vm_run gibt beim Timer-Tick ab (Etappe 7) — hier ohne Scheduler einfach weitermachen
+    while (t->executed < budget) {
+        enum vm_status st = vm_run(t, budget - t->executed);
+        if (st == VM_BLOCKED && t->block == BLOCK_TIME) {
+            while (timer_now_us() < t->block_until) {
+                __asm__ volatile ("hlt");       // sleep(): bis zum Zeitpunkt schlafen
+            }
+        } else if (st == VM_BLOCKED && t->block == BLOCK_KEY && budget == UINT64_MAX) {
+            __asm__ volatile ("hlt");           // interaktiv: auf eine Taste warten
+        } else if (st != VM_RUNNING) {
+            break;
+        }
+    }
+    if (t->status == VM_RUNNING) {
+        t->status = VM_TRAP;
+        t->trap = "Zeitbudget aufgebraucht (Endlosschleife?)";
+    } else if (t->status == VM_BLOCKED) {
+        t->status = VM_TRAP;
+        t->trap = "wartet auf etwas, das es beim Start nicht gibt";
+    }
     r->us = timer_now_us() - t0;
     r->ran = true;
     r->status = t->status;
@@ -65,9 +84,16 @@ void vmboot_run_all(void) {
         r->ninstr = m->ninstr;
         r->mem_size = m->mem_size;
 
-        // Interaktive Programme (echo) nicht beim Start ausführen — die warten auf Eingaben.
-        if (strcmp(f->name, "echo.vbc") == 0) {
-            kprintf("  %-22s " ANSI_GREEN "geprüft" ANSI_RESET "    %u Funktionen, %u Anweisungen (Start mit run=echo)\n",
+        // Beim Start laufen nur die Vorführprogramme (Konsole zum Schreiben + Uhr) und die Tests.
+        // Die anderen brauchen mehr Handles (Katalog, Kanäle) oder warten auf Eingaben —
+        // sie starten später über den Scheduler (Etappe 7) bzw. die Shell (Etappe 9).
+        static const char *const at_boot[] = { "hello.vbc", "fib.vbc", "caps.vbc", "primzahlen.vbc", "sprache.vbc" };
+        bool run_now = strchr_count(f->name, '/') != 0;     // tests/...
+        for (size_t k = 0; k < sizeof at_boot / sizeof at_boot[0]; k++) {
+            run_now |= strcmp(f->name, at_boot[k]) == 0;
+        }
+        if (!run_now) {
+            kprintf("  %-22s " ANSI_GREEN "geprüft" ANSI_RESET "    %u Funktionen, %u Anweisungen (startet später)\n",
                     f->name, m->nfuncs, m->ninstr);
             vm_module_free(m);
             continue;

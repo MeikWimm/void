@@ -14,6 +14,7 @@
 #include "vm.h"
 #include "vmboot.h"
 #include "cap.h"
+#include "task.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -45,6 +46,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_KEYBOARD] = "Tastatur: vom Tastendruck zum Zeichen",
     [PH_VM]       = "VM: Programme prüfen und ausführen",
     [PH_CAPS]     = "Capabilities: was ein Programm darf",
+    [PH_TASKS]    = "Tasks ohne fork: der Scheduler",
     [PH_DONE]     = "Zusammenfassung",
 };
 
@@ -53,7 +55,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -165,6 +167,13 @@ static const char *const intros[PH_COUNT] = {
         "und Rechten (lesen, schreiben, weitergeben). Rechte kann man abgeben (cap.restrict), aber nie\n"
         "dazubekommen. Ein Handle-Wert enthält Platz UND Generation: wird ein Platz geschlossen und neu\n"
         "vergeben, passen alte Kopien nicht mehr. So entstehen keine Zugriffe \"aus Versehen\" auf fremde Objekte.\n",
+    [PH_TASKS] =
+        "Unix erzeugt neue Prozesse mit fork: eine Kopie des Erzeugers mit ALLEM, was er hat. void macht\n"
+        "es umgekehrt: task.spawn startet ein Programm leer, nur mit den Handles, die man ausdrücklich\n"
+        "mitgibt — und jedes davon braucht das Recht \"weitergeben\". Der Scheduler wechselt reihum; der\n"
+        "Timer setzt 100-mal pro Sekunde ein Flag, und der Interpreter gibt beim nächsten Befehl ab. Ein\n"
+        "Programm kann das nicht verhindern (präemptiv), und ein Wechsel kostet fast nichts: der ganze\n"
+        "Zustand eines Tasks steckt in seiner VM-Struktur. Wer wartet (Taste, Zeit, anderer Task), schläft.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis hierher: CPU, Speicher, Interrupts, Zeit und Eingabe stehen.\n"
         "Die nächsten Etappen hängen hier ihre Schritte an: die VM, Capabilities, Tasks und Nachrichten —\n"
@@ -898,6 +907,35 @@ static void page_caps(void) {
     }
 }
 
+static const char *task_state_name(enum task_state s) {
+    switch (s) {
+    case TASK_DONE:    return "fertig";
+    case TASK_TRAPPED: return "abgebrochen";
+    case TASK_KILLED:  return "beendet";
+    case TASK_READY:   return "bereit";
+    case TASK_BLOCKED: return "wartet";
+    default:           return "?";
+    }
+}
+
+static void page_tasks(void) {
+    section("Alle Tasks seit dem Start");
+    kprintf(ANSI_GRAY "  %-3s %-16s %-8s %-12s %5s %8s %9s %8s %11s %9s" ANSI_RESET "\n", "ID", "Programm",
+            "Erzeuger", "Zustand", "Exit", "Scheiben", "unterbr.", "wartete", "Anweisungen", "Zeit ms");
+    for (size_t i = 0; i < task_history_count(); i++) {
+        const struct task_record *r = task_history(i);
+        kprintf("  %-3d %-16s %-8d %-12s %5ld %8lu %9lu %8lu %11lu %9lu\n", r->id, r->name, r->parent,
+                task_state_name(r->state), r->exit_code, r->slices, r->preempted, r->blocked, r->executed,
+                r->us / 1000);
+        if (r->trap[0]) {
+            kprintf("      " ANSI_YELLOW "%s" ANSI_RESET "\n", r->trap);
+        }
+    }
+    kprintf("\n  %lu Wechsel insgesamt. \"Scheiben\" = wie oft der Task drankam, \"unterbr.\" = wie oft der\n"
+            "  Timer ihn mitten in der Arbeit abgelöst hat, \"wartete\" = wie oft er sich schlafen gelegt hat.\n",
+            sched_switches());
+}
+
 static void page_done(void) {
     bool us = trace_tsc_hz() != 0;
     section(us ? "Zeitleiste (Mikrosekunden)" : "Zeitleiste (CPU-Takte)");
@@ -972,6 +1010,7 @@ void explain_step(enum phase p) {
     case PH_KEYBOARD: page_keyboard(); break;
     case PH_VM:       page_vm();       break;
     case PH_CAPS:     page_caps();     break;
+    case PH_TASKS:    page_tasks();    break;
     case PH_DONE:     page_done();     break;
     default: break;
     }
@@ -1203,6 +1242,20 @@ void explain_export(bool crashed) {
        timer_tsc_hz(), timer_lapic_hz(), TIMER_HZ, timer_ticks(), timer_now_us());
     jf(",\"keyboard\":{\"ready\":%s,\"config\":%u,\"irqs\":%lu}", keyboard_ready() ? "true" : "false",
        keyboard_config(), keyboard_irqs());
+
+    // Etappe 7: Tasks
+    jf(",\"switches\":%lu,\"tasks\":[", sched_switches());
+    for (size_t i = 0; i < task_history_count(); i++) {
+        const struct task_record *r = task_history(i);
+        jf("%s{\"id\":%d,\"parent\":%d,\"name\":", i ? "," : "", r->id, r->parent);
+        jstr(r->name);
+        jf(",\"state\":\"%s\",\"exit\":%ld,\"slices\":%lu,\"preempted\":%lu,\"blocked\":%lu,",
+           task_state_name(r->state), r->exit_code, r->slices, r->preempted, r->blocked);
+        jf("\"executed\":%lu,\"us\":%lu,\"trap\":", r->executed, r->us);
+        jstr(r->trap);
+        jraw("}");
+    }
+    jraw("]");
 
     // Etappe 5: Programme
     jraw(",\"vm\":[");

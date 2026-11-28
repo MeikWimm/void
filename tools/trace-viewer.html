@@ -442,6 +442,16 @@ const VIEWS = {
       $("table", {}, ...v.map(p => $("tr", {}, $("td", { class: "m" }, p.name),
         $("td", {}, p.status === "done" ? $("span", { class: "ok" }, "beendet") : $("span", { style: "color:var(--yellow)" }, "abgebrochen: " + p.error)))))];
   },
+  tasks: () => {
+    const t = TRACE.tasks || [];
+    return [$("h3", {}, "Alle Tasks seit dem Start"),
+      $("table", {}, $("tr", {}, ...["ID", "Programm", "Erzeuger", "Zustand", "Exit", "Scheiben", "unterbrochen", "wartete", "Anweisungen", "Zeit"].map(h => $("th", {}, h))),
+        ...t.map(r => $("tr", {}, $("td", { class: "m" }, r.id), $("td", { class: "m" }, r.name), $("td", { class: "m" }, r.parent || "Kernel"),
+          $("td", {}, r.state === "fertig" ? $("span", { class: "ok" }, r.state) : $("span", { style: "color:var(--yellow)" }, r.state + (r.trap ? ": " + r.trap : ""))),
+          $("td", { class: "m" }, r.exit), $("td", { class: "m" }, r.slices), $("td", { class: "m" }, r.preempted), $("td", { class: "m" }, r.blocked),
+          $("td", { class: "m" }, fmt(r.executed)), $("td", { class: "m" }, (r.us / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " ms")))),
+      $("p", { class: "dim", style: "font-size:13px" }, `${fmt(TRACE.switches || 0)} Wechsel. „Scheiben“ = wie oft der Task drankam, „unterbrochen“ = wie oft der Timer ihn mitten in der Arbeit abgelöst hat, „wartete“ = wie oft er sich schlafen gelegt hat (Taste, Zeit, anderer Task).`)];
+  },
   done: () => {
     const durs = phaseDurations();
     return [$("h3", {}, "Zeitleiste"), $("table", {},

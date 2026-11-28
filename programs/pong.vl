@@ -1,0 +1,16 @@
+// pong — wie ping, aber langsamer.
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let i: int = 1;
+    while i <= 5 {
+        print(con, "              pong ");
+        print_int(con, i);
+        print(con, "\n");
+        sleep(uhr, 45);
+        i = i + 1;
+    }
+    return 2;
+}

@@ -1,0 +1,370 @@
+#include "task.h"
+#include "console.h"
+#include "cpu.h"
+#include "heap.h"
+#include "initrd.h"
+#include "input.h"
+#include "kprintf.h"
+#include "kstring.h"
+#include "timer.h"
+#include "trace.h"
+#include "chan.h"
+
+#define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
+
+static struct task tasks[MAX_TASKS];
+static int next_id = 1;
+static struct task_record history[TASK_HISTORY];
+static size_t nhistory;
+static uint64_t switches;
+
+/* ===== Katalog: welche Programme gibt es? =================================== */
+
+static struct kobj catalog_obj = { .type = KOBJ_CATALOG, .refs = 1, .name = "Katalog" };
+
+struct kobj *kobj_catalog(void) {
+    return &catalog_obj;
+}
+
+static bool ends_with(const char *s, const char *suffix) {
+    size_t a = strlen(s), b = strlen(suffix);
+    return a >= b && strcmp(s + a - b, suffix) == 0;
+}
+
+/* n-tes ausführbares Programm (nur oberste Ebene, keine tests/) */
+static const struct initrd_file *catalog_entry(uint64_t n) {
+    uint64_t k = 0;
+    for (size_t i = 0; i < initrd_count(); i++) {
+        const struct initrd_file *f = initrd_get(i);
+        if (ends_with(f->name, ".vbc") && strchr_count(f->name, '/') == 0) {
+            if (k++ == n) {
+                return f;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* ===== Programm-Objekt: ein geprüftes Modul, aus dem Tasks entstehen ========= */
+
+static void program_release(struct kobj *o) {
+    vm_module_free(o->data);
+    kfree(o);
+}
+
+struct kobj *program_open(const char *name, char *err, size_t errlen) {
+    char file[64];
+    ksnprintf(file, sizeof file, "%s.vbc", name);
+    const struct initrd_file *f = initrd_find(file);
+    if (f == NULL) {
+        ksnprintf(err, errlen, "Programm %s gibt es nicht", name);
+        return NULL;
+    }
+    struct vm_module *m = vm_load(f->name, f->data, f->size, err, errlen);
+    if (m == NULL) {
+        return NULL;
+    }
+    struct kobj *o = kzalloc(sizeof *o);
+    if (o == NULL) {
+        vm_module_free(m);
+        ksnprintf(err, errlen, "kein Speicher");
+        return NULL;
+    }
+    o->type = KOBJ_PROGRAM;
+    o->name = m->name;
+    o->data = m;
+    o->release = program_release;
+    return o;       // refs = 0: wer es behält, ruft kobj_get (Handle, Task)
+}
+
+/* ===== Tasks ================================================================ */
+
+static void record(struct task *t) {
+    if (nhistory >= TASK_HISTORY) {
+        return;
+    }
+    struct task_record *r = &history[nhistory++];
+    r->id = t->id;
+    r->parent = t->parent;
+    ksnprintf(r->name, sizeof r->name, "%s", t->name);
+    r->state = t->state;
+    r->exit_code = t->exit_code;
+    ksnprintf(r->trap, sizeof r->trap, "%s", t->trap);
+    r->slices = t->slices;
+    r->preempted = t->preempted;
+    r->blocked = t->blocked;
+    r->executed = t->executed;
+    r->us = t->ended_us - t->started_us;
+}
+
+/* Task-Objekt: wird freigegeben, wenn kein Handle und der Scheduler nicht mehr darauf zeigen */
+static void task_obj_release(struct kobj *o) {
+    struct task *t = o->data;
+    t->state = TASK_FREE;
+}
+
+struct task *task_create(struct kobj *prog, int parent) {
+    struct task *t = NULL;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state == TASK_FREE) {
+            t = &tasks[i];
+            break;
+        }
+    }
+    if (t == NULL) {
+        return NULL;
+    }
+    struct vm_module *m = prog->data;
+    struct vm_task *vm = vm_task_new(m);
+    if (vm == NULL) {
+        return NULL;
+    }
+    memset(t, 0, sizeof *t);
+    t->state = TASK_READY;
+    t->id = next_id++;
+    t->parent = parent;
+    ksnprintf(t->name, sizeof t->name, "%s", m->name);
+    t->vm = vm;
+    vm->owner = t;
+    t->prog = prog;
+    kobj_get(prog);
+    t->obj = (struct kobj){ .type = KOBJ_TASK, .refs = 1, .name = t->name, .release = task_obj_release, .data = t };
+    t->started_us = timer_now_us();
+    TRACE(TC_VM, "Task %lu gestartet (Erzeuger %lu)", (uint64_t)t->id, (uint64_t)parent);
+    return t;
+}
+
+/* Task ist fertig: Speicher und Handles sofort freigeben, das Task-Objekt bleibt für wait() */
+static void task_finish(struct task *t, enum task_state how) {
+    t->state = how;
+    t->ended_us = timer_now_us();
+    if (t->vm != NULL) {
+        t->executed = t->vm->executed;
+        t->exit_code = t->vm->exit_code;
+        if (how == TASK_TRAPPED && t->vm->trap) {
+            ksnprintf(t->trap, sizeof t->trap, "%s", t->vm->trap);
+        }
+        vm_task_free(t->vm);        // schließt auch alle Handles des Tasks
+        t->vm = NULL;
+    }
+    if (t->prog != NULL) {
+        kobj_put(t->prog);
+        t->prog = NULL;
+    }
+    record(t);
+    TRACE(TC_VM, "Task %lu beendet (Zustand %lu, Exit-Code %lu)", (uint64_t)t->id, (uint64_t)how,
+          (uint64_t)t->exit_code);
+    kobj_put(&t->obj);              // der Verweis des Schedulers; Handles anderer halten es am Leben
+}
+
+const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
+                          cap_handle *out) {
+    struct cap_entry *pe;
+    const char *err = cap_lookup(&parent->caps, prog, CAP_R_READ, &pe);
+    if (err != NULL) {
+        return err;
+    }
+    if (pe->obj->type != KOBJ_PROGRAM) {
+        return "task.spawn: das erste Handle ist kein Programm";
+    }
+    // Erst alles prüfen, dann anlegen — ein halb aufgebauter Task soll nie entstehen
+    struct cap_entry *es[8];
+    for (uint8_t i = 0; i < n; i++) {
+        err = cap_lookup(&parent->caps, hs[i], CAP_R_TRANSFER, &es[i]);
+        if (err != NULL) {
+            return i == 0 ? "task.spawn: Handle 1 darf nicht weitergegeben werden (Recht fehlt)"
+                          : "task.spawn: ein Handle darf nicht weitergegeben werden (Recht fehlt)";
+        }
+    }
+    struct task *t = task_create(pe->obj, parent->owner ? ((struct task *)parent->owner)->id : 0);
+    if (t == NULL) {
+        return "task.spawn: zu viele Tasks oder kein Speicher";
+    }
+    // Kein fork: der neue Task bekommt GENAU diese Handles, in Platz 0, 1, 2 ...
+    for (uint8_t i = 0; i < n; i++) {
+        cap_grant(&t->vm->caps, i, es[i]->obj, es[i]->rights);
+    }
+    *out = cap_install(&parent->caps, &t->obj, CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+    if (*out == CAP_HANDLE_NONE) {
+        task_finish(t, TASK_KILLED);
+        return "task.spawn: Handle-Tabelle ist voll";
+    }
+    return NULL;
+}
+
+/* ===== Operationen auf Katalog, Programm, Task ============================== */
+
+const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                      uint64_t *out) {
+    switch (e->obj->type) {
+    case KOBJ_CATALOG:
+        if (op == 1 && n == 0) {                    // count()
+            uint64_t k = 0;
+            while (catalog_entry(k) != NULL) k++;
+            *out = k;
+            return NULL;
+        }
+        if (op == 2 && n == 3) {                    // name(i, adr, max) -> Länge (ohne .vbc)
+            const struct initrd_file *f = catalog_entry(a[0]);
+            if (f == NULL) return "Katalog: so viele Programme gibt es nicht";
+            if (!vm_mem_range(t, a[1], a[2])) return "Katalog: Ziel liegt außerhalb des Programmspeichers";
+            uint64_t len = strlen(f->name) - 4;
+            if (len > a[2]) len = a[2];
+            memcpy(t->mem + a[1], f->name, len);
+            *out = len;
+            return NULL;
+        }
+        return "Katalog kennt diese Operation nicht";
+    case KOBJ_TASK: {
+        struct task *k = e->obj->data;
+        bool done = k->state == TASK_DONE || k->state == TASK_TRAPPED || k->state == TASK_KILLED;
+        if (op == 0 && n == 0) {                    // wait() -> Exit-Code (Abbruch: -1)
+            if (!done) {
+                t->block = BLOCK_WAIT;
+                t->block_obj = e->obj;
+                return VM_WOULD_BLOCK;
+            }
+            t->block = BLOCK_NONE;
+            *out = k->state == TASK_DONE ? (uint64_t)k->exit_code : (uint64_t)-1;
+            return NULL;
+        }
+        if (op == 1 && n == 0) {                    // status(): 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet
+            *out = !done ? 0 : k->state == TASK_DONE ? 1 : k->state == TASK_TRAPPED ? 2 : 3;
+            return NULL;
+        }
+        if (op == 2 && n == 0) {                    // kill()
+            if (k->vm == t) {
+                // Sich selbst beenden hieße, den eigenen Speicher freizugeben, während man noch läuft
+                return "kill: ein Task kann sich nicht selbst beenden (dafür gibt es return)";
+            }
+            if (!done) {
+                ksnprintf(k->trap, sizeof k->trap, "beendet von Task %d",
+                          t->owner ? ((struct task *)t->owner)->id : 0);
+                task_finish(k, TASK_KILLED);
+            }
+            *out = 0;
+            return NULL;
+        }
+        return "Task kennt diese Operation nicht";
+    }
+    case KOBJ_PROGRAM:
+        return "Programm: nur zum Starten (task.spawn)";
+    default:
+        return chan_call(t, e, op, a, n, out);
+    }
+}
+
+const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                       cap_handle *out) {
+    if (e->obj->type == KOBJ_CATALOG && op == 0 && n == 2) {   // open(name_adr, name_len) -> Programm
+        if ((e->rights & CAP_R_READ) == 0) return "Katalog: Handle hat kein Leserecht";
+        if (a[1] == 0 || a[1] > 40 || !vm_mem_range(t, a[0], a[1])) return "Katalog: ungültiger Name";
+        char name[48];
+        memcpy(name, t->mem + a[0], a[1]);
+        name[a[1]] = '\0';
+        if (strchr_count(name, '/') != 0) return "Katalog: Programme in Unterordnern sind nicht startbar";
+        static char err[96];
+        struct kobj *p = program_open(name, err, sizeof err);
+        if (p == NULL) {
+            return err;
+        }
+        *out = cap_install(&t->caps, p, CAP_R_READ | CAP_R_TRANSFER);
+        if (*out == CAP_HANDLE_NONE) {
+            kobj_get(p);
+            kobj_put(p);        // niemand hat es genommen: gleich wieder freigeben
+            return "Handle-Tabelle ist voll";
+        }
+        return NULL;
+    }
+    return chan_callh(t, e, op, a, n, out);
+}
+
+/* ===== Scheduler ============================================================ */
+
+void sched_tick(void) {
+    vm_preempt = true;
+}
+
+static bool wakeable(struct task *t) {
+    switch (t->vm->block) {
+    case BLOCK_KEY:  return input_available();
+    case BLOCK_TIME: return timer_now_us() >= t->vm->block_until;
+    case BLOCK_WAIT: {
+        struct task *k = t->vm->block_obj->data;
+        return k->state == TASK_DONE || k->state == TASK_TRAPPED || k->state == TASK_KILLED;
+    }
+    default:         return chan_wakeable(t->vm);
+    }
+}
+
+void sched_run(void) {
+    int cur = -1;
+    for (;;) {
+        bool any = false;
+        // Blockierte prüfen: ist ihre Bedingung erfüllt?
+        for (int i = 0; i < MAX_TASKS; i++) {
+            struct task *t = &tasks[i];
+            if (t->state == TASK_BLOCKED) {
+                any = true;
+                if (wakeable(t)) {
+                    t->state = TASK_READY;
+                }
+            }
+            if (t->state == TASK_READY) {
+                any = true;
+            }
+        }
+        if (!any) {
+            return;     // alle fertig
+        }
+        // Nächsten bereiten Task reihum suchen
+        struct task *t = NULL;
+        for (int k = 1; k <= MAX_TASKS; k++) {
+            int i = (cur + k) % MAX_TASKS;
+            if (tasks[i].state == TASK_READY) {
+                t = &tasks[i];
+                cur = i;
+                break;
+            }
+        }
+        if (t == NULL) {
+            // Alle warten: schlafen bis zum nächsten Interrupt (Timer, Taste) — ohne verlorenes Aufwachen
+            __asm__ volatile ("cli");
+            if (!input_available()) {
+                __asm__ volatile ("sti; hlt");
+            } else {
+                __asm__ volatile ("sti");
+            }
+            continue;
+        }
+        switches++;
+        t->slices++;
+        vm_preempt = false;
+        enum vm_status st = vm_run(t->vm, SLICE_BUDGET);
+        switch (st) {
+        case VM_RUNNING: t->preempted++; break;     // Zeit um: hinten anstellen
+        case VM_BLOCKED: t->state = TASK_BLOCKED; t->blocked++; break;
+        case VM_DONE:    task_finish(t, TASK_DONE); break;
+        case VM_TRAP:
+            kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: %s]" ANSI_RESET "\n", t->id, t->name, t->vm->trap);
+            task_finish(t, TASK_TRAPPED);
+            break;
+        }
+    }
+}
+
+void task_init(void) {
+    memset(tasks, 0, sizeof tasks);
+}
+
+size_t task_history_count(void) {
+    return nhistory;
+}
+
+const struct task_record *task_history(size_t i) {
+    return i < nhistory ? &history[i] : NULL;
+}
+
+uint64_t sched_switches(void) {
+    return switches;
+}
