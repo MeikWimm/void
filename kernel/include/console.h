@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+#include <stddef.h>
 #include <limine.h>
 
 /*
@@ -18,6 +19,7 @@
 bool console_init(struct limine_framebuffer *fb);
 void console_putc(char c);
 void console_clear(void);
+size_t console_cols(void);   // Zeichen pro Zeile, 0 = kein Bildschirm
 
 /* Für panic: Escape/UTF-8-Zustand verwerfen bzw. Bildschirmausgabe ganz abschalten. */
 void console_reset_parser(void);

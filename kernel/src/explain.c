@@ -39,9 +39,9 @@ static const char *const intros[PH_COUNT] = {
     [PH_FIRMWARE] =
         "Bevor der erste Befehl von void läuft, ist schon viel passiert:\n"
         "  1. Die Firmware (BIOS oder UEFI) prüft die Hardware und lädt den Bootloader Limine vom Boot-Medium.\n"
-        "  2. Limine schaltet die CPU vom alten 16/32-Bit-Modus in den 64-Bit-\"Long Mode\". Der geht nur mit\n"
-        "     Paging — also baut Limine erste Seitentabellen: den Kernel nach 0xffffffff80000000 und den\n"
-        "     ganzen RAM als \"HHDM\" (ab 0xffff800000000000).\n"
+        "  2. Limine bringt die CPU in den 64-Bit-\"Long Mode\" (unter BIOS aus dem alten 16-Bit-Modus heraus;\n"
+        "     unter UEFI läuft die Firmware schon in 64 Bit). Long Mode geht nur mit Paging — also baut Limine\n"
+        "     eigene Seitentabellen: den Kernel nach 0xffffffff80000000, den ganzen RAM als \"HHDM\".\n"
         "  3. Limine lädt void.elf Segment für Segment (mit den Rechten aus dem Linker-Skript), beantwortet\n"
         "     die Requests in boot.c (Speicherkarte, Framebuffer, ...) und springt nach _start.\n"
         "Hineinsehen können wir in diese Schritte nicht — aber den Zustand prüfen, in dem Limine die CPU übergibt:\n",
@@ -61,7 +61,8 @@ static const char *const intros[PH_COUNT] = {
         "Die IDT hat 256 Einträge, einen pro Vektor: 0–31 sind CPU-Fehler (Exceptions), ab 32 kommen in\n"
         "Etappe 4 die Hardware-Interrupts. Jeder Eintrag zeigt auf einen kleinen Assembler-Stub (isr.S):\n"
         "der sichert alle Register, baut ein einheitliches \"Interrupt-Frame\" und ruft interrupt_dispatch()\n"
-        "in C auf. Vorher galt Limines IDT — ein Fehler hätte den PC ohne Meldung neu gestartet.\n",
+        "in C auf. Vorher gab es gar keine IDT (Limine übergibt IDTR = 0): jeder Fehler wäre zum Triple Fault\n"
+        "geworden — der PC startet dann ohne jede Meldung neu.\n",
     [PH_BOOTINFO] =
         "Limine hat die Requests aus boot.c beantwortet. Die Antworten liegen aber in Bootloader-Speicher,\n"
         "den wir bald neu vergeben — deshalb kopiert boot_init() alles, was wir brauchen. Das Wichtigste\n"
@@ -73,10 +74,11 @@ static const char *const intros[PH_COUNT] = {
         "console.c malt jedes Zeichen Pixel für Pixel aus einer eingebauten 8x16-Schrift (Terminus).\n"
         "Dieselben Bytes gehen auch an die serielle Schnittstelle, deshalb sieht das Terminal dasselbe.\n",
     [PH_PMM] =
-        "Der PMM (Physical Memory Manager) führt Buch über jede physische 4-KiB-Seite: 1 Bit pro Seite,\n"
-        "1 = belegt, 0 = frei. Am Anfang ist alles belegt; dann werden nur die Bereiche freigegeben, die die\n"
-        "Speicherkarte als \"frei\" meldet. Bootloader-Speicher bleibt noch belegt — Limines Seitentabellen\n"
-        "und Stack liegen dort, und wir benutzen sie noch. Seite 0 wird nie vergeben (0 heißt \"kein Speicher\").\n",
+        "Der PMM (Physical Memory Manager) führt Buch über jede physische 4-KiB-Seite: in einer Bitmap mit\n"
+        "1 Bit pro Seite (1 = belegt, 0 = frei), dazu eine zweite, die sich merkt, welche Seiten er überhaupt\n"
+        "verwaltet. Am Anfang ist alles belegt; dann werden nur die Bereiche freigegeben, die die Speicherkarte\n"
+        "als \"frei\" meldet. Bootloader-Speicher bleibt belegt: CR3 zeigt noch auf Limines Seitentabellen,\n"
+        "und die liegen dort. Seite 0 wird nie vergeben (0 heißt \"kein Speicher\").\n",
     [PH_VMM] =
         "Jede Adresse, die der Kernel benutzt, ist virtuell. Die CPU übersetzt sie über 4 Stufen von\n"
         "Tabellen (PML4 -> PDPT -> PD -> PT) in eine physische Adresse; CR3 zeigt auf die oberste. Limine\n"
@@ -171,10 +173,19 @@ static bool wait_key(void) {
 /* ===== Hilfen für die Zustandsanzeigen ===================================== */
 
 static const char *size_str(uint64_t bytes, char *buf, size_t n) {
-    if (bytes >= (1ULL << 30) && bytes % (1ULL << 30) == 0) ksnprintf(buf, n, "%lu GiB", bytes >> 30);
-    else if (bytes >= (1ULL << 20))                         ksnprintf(buf, n, "%lu MiB", bytes >> 20);
-    else if (bytes >= 1024)                                 ksnprintf(buf, n, "%lu KiB", bytes >> 10);
-    else                                                    ksnprintf(buf, n, "%lu B", bytes);
+    static const char *const units[] = { "B", "KiB", "MiB", "GiB", "TiB" };
+    int u = 0;
+    uint64_t whole = bytes, rest = 0;
+    while (whole >= 1024 && u < 4) {
+        rest = whole % 1024;
+        whole /= 1024;
+        u++;
+    }
+    if (whole < 10 && rest != 0) {
+        ksnprintf(buf, n, "%lu.%lu %s", whole, rest * 10 / 1024, units[u]);
+    } else {
+        ksnprintf(buf, n, "%lu %s", whole, units[u]);
+    }
     return buf;
 }
 
@@ -198,7 +209,11 @@ static const char *type_bg(uint64_t type) {
 }
 
 static void memmap_bar(uint64_t lo, uint64_t hi) {
-    const int width = 128;
+    // Höchstens 128 Zeichen, aber nie breiter als der Bildschirm (sonst bricht der Balken um)
+    int width = console_cols() > 0 && console_cols() - 4 < 128 ? (int)console_cols() - 4 : 128;
+    if (width < 16) {
+        width = 16;
+    }
     uint64_t cell = (hi - lo + width - 1) / width;
     kprintf("  ");
     for (int c = 0; c < width; c++) {
@@ -224,14 +239,14 @@ static void memmap_bar(uint64_t lo, uint64_t hi) {
         kprintf("%s " ANSI_RESET, best < 0 ? "\x1b[49m" : type_bg(boot_memmap_entry(best)->type));
     }
     char a[16], b[16];
-    kprintf("\n  " ANSI_GRAY "0%*s%s, 1 Zeichen = %s" ANSI_RESET "\n", 100, "", size_str(hi, a, sizeof a),
+    kprintf("\n  " ANSI_GRAY "0%*s%s, 1 Zeichen = %s" ANSI_RESET "\n", width - 28, "", size_str(hi, a, sizeof a),
             size_str(cell, b, sizeof b));
 }
 
 static void memmap_legend(void) {
     kprintf("  \x1b[42m  " ANSI_RESET " frei   \x1b[43m  " ANSI_RESET " Bootloader   \x1b[46m  " ANSI_RESET
             " Kernel   \x1b[45m  " ANSI_RESET " Framebuffer   \x1b[44m  " ANSI_RESET " ACPI   \x1b[100m  "
-            ANSI_RESET " reserviert   (leer = gar nichts, z. B. Lücke für PCI-Geräte)\n");
+            ANSI_RESET " reserviert\n  (leer = kein Speicher an dieser Adresse, z. B. die Lücke für PCI-Geräte)\n");
 }
 
 /* --- Seitentabellen-Vergleich: Limine vs. void ---
@@ -467,7 +482,7 @@ static void page_pmm(void) {
     struct pmm_stats ps = pmm_stats();
     section("Zustand");
     char a[16], b[16];
-    kprintf("  Bitmap bei phys %#lx, %lu Byte, deckt %lu Seiten (%s) ab\n", bphys, bbytes, bpages,
+    kprintf("  Bitmaps (belegt + verwaltet) bei phys %#lx, zusammen %lu Byte, decken %lu Seiten (%s) ab\n", bphys, bbytes, bpages,
             size_str(bpages * PAGE_SIZE, a, sizeof a));
     kprintf("  Verwaltet %lu Seiten, davon frei %lu (%s)\n", ps.total_pages, ps.free_pages,
             size_str(ps.free_pages * PAGE_SIZE, b, sizeof b));
@@ -588,7 +603,7 @@ static void page_done(void) {
     kprintf("\n  %lu Ereignisse aufgezeichnet%s\n", (uint64_t)trace_count(),
             trace_dropped() ? " (Puffer voll — spätere fehlen)" : "");
     kprintf("  Die Dauer ist reine Rechenzeit — die Zeit, die eine Seite auf deine Taste gewartet hat, ist abgezogen.\n"
-            "  \"Start\" enthält sie dagegen, deshalb springen die Startwerte ab Schritt 6.\n");
+            "  \"Start\" enthält sie dagegen, deshalb springen die Startwerte ab Schritt 7.\n");
 }
 
 /* ===== Schnittstelle ======================================================= */
@@ -640,6 +655,12 @@ void explain_step(enum phase p) {
         skip_rest = true;
         kprintf("\x1b[2J\x1b[H");
     }
+    // Die Freigabe der Taste ("break code") nicht im Controller liegen lassen:
+    // ein voller Ausgabepuffer würde ab Etappe 4 weitere Tastatur-Interrupts blockieren.
+    for (int i = 0; i < 100000 && !(inb(PS2_STATUS) & 1); i++) {
+        __asm__ volatile ("pause");
+    }
+    drain_input();
     trace_add_pause(rdtsc() - t0);
 }
 
@@ -745,6 +766,9 @@ void explain_export(bool crashed) {
     char text[192];
     for (size_t i = 0; i < trace_count(); i++) {
         const struct trace_event *e = trace_get(i);
+        if (e->fmt == NULL) {
+            continue;
+        }
         ksnprintf(text, sizeof text, e->fmt, e->a[0], e->a[1], e->a[2], e->a[3]);
         jf("%s{\"seq\":%u,\"tsc\":%lu,\"phase\":%u,\"cat\":\"%s\",\"text\":", i ? "," : "",
            e->seq, e->tsc, e->phase, trace_cat_name(e->cat));

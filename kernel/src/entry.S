@@ -25,6 +25,8 @@ kernel_stack_top:
 .global _start
 _start:
     mov [rip + boot_entry_rsp], rsp     // Limines Stack merken (für den Schritt-Modus)
+    pushfq                              // RFLAGS sichern, bevor "xor" unten die Flags ändert
+    pop qword ptr [rip + boot_entry_rflags]
     lea rsp, [rip + kernel_stack_top]   // eigener Stack (wächst nach unten)
     xor ebp, ebp                        // rbp = 0 beendet die Stack-Trace-Kette
     call kmain                          // kehrt nie zurück ...

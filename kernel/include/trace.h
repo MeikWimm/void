@@ -13,8 +13,10 @@
  *
  *   TRACE(TC_MEM, "PMM: %lu Seiten frei", free_pages);
  *
- * Alle Argumente müssen in uint64_t passen und im Format als %lu/%lx/%p
- * stehen (kein %s: der Text müsste ja bis zur Anzeige gültig bleiben).
+ * Höchstens 4 Argumente (mehr ist ein Compile-Fehler). Alle müssen in
+ * uint64_t passen: Zahlen als %lu/%lx, Adressen als (uint64_t)ptr mit %#lx.
+ * Kein %s und kein %p: Strings müssten bis zur Anzeige gültig bleiben, und
+ * %p passt nicht zu uint64_t.
  */
 
 enum trace_cat {
@@ -81,9 +83,8 @@ const struct entry_state  *trace_entry_state(void);
 const char                *trace_cat_name(uint8_t cat);
 void                       trace_print_event(const struct trace_event *e);
 
-/* Argumente zählen (0–4) */
-#define TRACE_NARGS(...) TRACE_NARGS_(0, ##__VA_ARGS__, 4, 3, 2, 1, 0)
-#define TRACE_NARGS_(_0, _1, _2, _3, _4, N, ...) N
+/* Argumente zählen: Größe des Arrays {0, args...} minus 1 — funktioniert für jede Anzahl. */
+#define TRACE_NARGS(...) ((int)(sizeof((const uint64_t[]){ 0, ##__VA_ARGS__ }) / sizeof(uint64_t)) - 1)
 
 /*
  * Das "if (0) kprintf(...)" wird nie ausgeführt — es lässt nur GCC das
@@ -92,6 +93,7 @@ void                       trace_print_event(const struct trace_event *e);
 #define TRACE(cat, fmt, ...)                                                        \
     do {                                                                            \
         if (0) kprintf(fmt, ##__VA_ARGS__);                                         \
+        _Static_assert(TRACE_NARGS(__VA_ARGS__) <= 4, "TRACE: hoechstens 4 Argumente"); \
         trace_record((cat), (fmt), TRACE_NARGS(__VA_ARGS__),                        \
                      &((const uint64_t[]){ 0, ##__VA_ARGS__ })[1]);                 \
     } while (0)

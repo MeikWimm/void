@@ -85,7 +85,8 @@ __attribute__((noreturn)) void kmain(void) {
     TRACE(TC_BOOT, "_start: Limines Stack %#lx verlassen, kmain läuft", trace_entry_state()->rsp);
 
     // GDT/IDT zuerst: ab hier landet jede CPU-Exception in unseren Handlern
-    // (bis dahin gilt Limines IDT, und ein Fehler würde stumm neu starten).
+    // (Limine übergibt ohne IDT — bis dahin würde jeder Fehler zum Triple Fault
+    // und der PC startete stumm neu).
     trace_phase(PH_GDT);
     gdt_init();
     trace_phase(PH_IDT);

@@ -289,3 +289,7 @@ bool console_init(struct limine_framebuffer *fb) {
     console_clear();
     return true;
 }
+
+size_t console_cols(void) {
+    return con.ready ? con.cols : 0;
+}
