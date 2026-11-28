@@ -21,3 +21,6 @@
 #define IST_MACHINE_CHECK 3
 
 void gdt_init(void);
+
+/* IST-Stack `ist` (1..7) auf einen neuen Stack umsetzen (vmm.c: Stacks mit Guard-Seite). */
+void gdt_set_ist(int ist, void *stack_top);

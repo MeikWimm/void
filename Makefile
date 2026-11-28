@@ -38,7 +38,7 @@ CFLAGS := -std=gnu11 -O2 -g -pipe -Wall -Wextra \
 	-mno-red-zone -mcmodel=kernel
 CPPFLAGS := -I kernel/include -MMD -MP
 LDFLAGS  := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 \
-	-z noexecstack --gc-sections -T kernel/linker.ld
+	-z noexecstack --gc-sections --orphan-handling=error -T kernel/linker.ld
 
 CSRCS := $(shell find kernel/src -name '*.c')
 ASRCS := $(shell find kernel/src -name '*.S')

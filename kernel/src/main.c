@@ -4,13 +4,17 @@
 #include "console.h"
 #include "cpu.h"
 #include "gdt.h"
+#include "heap.h"
 #include "idt.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
+#include "mm.h"
 #include "panic.h"
+#include "pmm.h"
 #include "selftest.h"
 #include "serial.h"
+#include "vmm.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
 static const char *human_size(uint64_t bytes, char *buf, size_t size) {
@@ -37,7 +41,7 @@ static const char *memmap_type_name(uint64_t type) {
     case LIMINE_MEMMAP_ACPI_RECLAIMABLE:       return ANSI_YELLOW "ACPI (später frei)" ANSI_RESET;
     case LIMINE_MEMMAP_ACPI_NVS:               return ANSI_GRAY   "ACPI NVS"        ANSI_RESET;
     case LIMINE_MEMMAP_BAD_MEMORY:             return ANSI_RED    "defekt"          ANSI_RESET;
-    case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE: return ANSI_YELLOW "Bootloader (später frei)" ANSI_RESET;
+    case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE: return ANSI_YELLOW "Bootloader"      ANSI_RESET;
     case LIMINE_MEMMAP_EXECUTABLE_AND_MODULES: return ANSI_CYAN   "Kernel"          ANSI_RESET;
     case LIMINE_MEMMAP_FRAMEBUFFER:            return ANSI_MAGENTA "Framebuffer"    ANSI_RESET;
     case LIMINE_MEMMAP_RESERVED_MAPPED:        return ANSI_GRAY   "reserviert (gemappt)" ANSI_RESET;
@@ -45,28 +49,30 @@ static const char *memmap_type_name(uint64_t type) {
     }
 }
 
+/* Die komplette Speicherkarte — nur mit "memmap=full" auf der Kommandozeile (sonst zu lang). */
 static void print_memmap(void) {
-    struct limine_memmap_response *mm = boot_memmap();
-    uint64_t usable = 0, reclaimable = 0;
     char size[16];
-
-    kprintf(ANSI_BOLD "Physischer Speicher" ANSI_RESET " (%lu Bereiche):\n", mm->entry_count);
+    kprintf(ANSI_BOLD "Speicherkarte" ANSI_RESET " (%lu Bereiche):\n", boot_memmap_count());
     // "Größe" von Hand ausgerichtet: %10s zählt Bytes, und "ö" ist in UTF-8 zwei Bytes lang
     kprintf(ANSI_GRAY "  %-14s %-14s      Größe  %s" ANSI_RESET "\n", "Anfang", "Ende", "Typ");
-    for (uint64_t i = 0; i < mm->entry_count; i++) {
-        struct limine_memmap_entry *e = mm->entries[i];
+    for (size_t i = 0; i < boot_memmap_count(); i++) {
+        const struct mem_region *e = boot_memmap_entry(i);
         kprintf("  %#014lx %#014lx %10s  %s\n", e->base, e->base + e->length - 1,
                 human_size(e->length, size, sizeof size), memmap_type_name(e->type));
-        if (e->type == LIMINE_MEMMAP_USABLE) {
-            usable += e->length;
-        } else if (e->type == LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE ||
-                   e->type == LIMINE_MEMMAP_ACPI_RECLAIMABLE) {
-            reclaimable += e->length;
-        }
     }
-    kprintf("  frei: " ANSI_GREEN "%s" ANSI_RESET, human_size(usable, size, sizeof size));
-    kprintf(", später zurückholbar: " ANSI_YELLOW "%s" ANSI_RESET "\n",
-            human_size(reclaimable, size, sizeof size));
+    kprintf("\n");
+}
+
+static void print_memory_status(uint64_t reclaimed) {
+    char a[16], b[16], c[16];
+    struct pmm_stats ps = pmm_stats();
+    kprintf("  PMM          %s verwaltet, %s frei  (Bitmap, 1 Bit pro 4-KiB-Seite)\n",
+            human_size(ps.total_pages * PAGE_SIZE, a, sizeof a),
+            human_size(ps.free_pages * PAGE_SIZE, b, sizeof b));
+    kprintf("               davon %s vom Bootloader zurückgeholt\n",
+            human_size(reclaimed, c, sizeof c));
+    kprintf("  Paging       eigene Tabellen, CR3=%p, W^X, Guard-Seiten unter allen Stacks\n",
+            (void *)(read_cr3() & ~0xFFFULL));
 }
 
 __attribute__((noreturn)) void kmain(void) {
@@ -76,12 +82,13 @@ __attribute__((noreturn)) void kmain(void) {
     gdt_init();
     idt_init();
 
+    // Alles von Limine kopieren, solange sein Speicher noch unangetastet ist.
+    boot_init();
+
     struct limine_framebuffer *fb = boot_framebuffer();
     bool have_screen = console_init(fb);
 
     kprintf(ANSI_BOLD ANSI_MAGENTA "void" ANSI_RESET ANSI_GRAY " — ein Programm startet im Nichts\n\n" ANSI_RESET);
-
-    boot_check();
 
     kprintf(ANSI_BOLD "Boot" ANSI_RESET "\n");
     kprintf("  Bootloader   %s %s, Firmware: %s\n", boot_loader_name(), boot_loader_version(),
@@ -101,19 +108,38 @@ __attribute__((noreturn)) void kmain(void) {
     }
     kprintf("\n");
 
-    print_memmap();
-
-    kprintf("\n" ANSI_BOLD "CPU" ANSI_RESET "\n");
-    kprintf("  GDT          eigene, CS=%#04x, TSS=%#04x (Notfall-Stacks für #DF, NMI, #MC)\n",
-            read_cs(), read_tr());
-    kprintf("  IDT          256 Vektoren, Exceptions 0–31 abgefangen\n");
-
-    char test[32];
-    if (boot_cmdline_get("test", test, sizeof test)) {
-        kprintf("\n");
-        selftest_run(test);
+    char opt[32];
+    if (boot_cmdline_get("memmap", opt, sizeof opt) && strcmp(opt, "full") == 0) {
+        print_memmap();
     }
 
-    kprintf("\n" ANSI_GREEN "Etappe 2 ok." ANSI_RESET " Nichts mehr zu tun — CPU wird angehalten.\n");
+    kprintf(ANSI_BOLD "CPU" ANSI_RESET "\n");
+    kprintf("  GDT          eigene, CS=%#04x, TSS=%#04x (Notfall-Stacks für #DF, NMI, #MC)\n",
+            read_cs(), read_tr());
+    kprintf("  IDT          256 Vektoren, Exceptions 0–31 abgefangen\n\n");
+
+    /*
+     * Speicherverwaltung. Die Reihenfolge ist wichtig:
+     *   1. PMM kennt nur die "freien" Bereiche — Bootloader-Speicher ist noch tabu.
+     *   2. VMM baut eigene Seitentabellen und schaltet CR3 um. Limines Tabellen,
+     *      sein Stack und seine Antworten werden ab jetzt nicht mehr benutzt.
+     *   3. Erst jetzt darf der Bootloader-Speicher an den PMM zurück.
+     *   4. Heap obendrauf.
+     */
+    pmm_init();
+    vmm_init();
+    uint64_t reclaimed = pmm_reclaim(LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE);
+    heap_init();
+
+    kprintf(ANSI_BOLD "Speicher" ANSI_RESET "\n");
+    print_memory_status(reclaimed);
+    mm_selftest();
+
+    if (boot_cmdline_get("test", opt, sizeof opt)) {
+        kprintf("\n");
+        selftest_run(opt);
+    }
+
+    kprintf("\n" ANSI_GREEN "Etappe 3 ok." ANSI_RESET " Nichts mehr zu tun — CPU wird angehalten.\n");
     halt_forever();
 }

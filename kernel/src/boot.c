@@ -1,6 +1,7 @@
 #include <stddef.h>
 #include "boot.h"
 #include "kstring.h"
+#include "mm.h"
 #include "panic.h"
 
 /*
@@ -43,40 +44,110 @@ REQUEST struct limine_executable_address_request kaddr_req = {
 REQUEST struct limine_executable_cmdline_request cmdline_req = {
     .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID, .revision = 0,
 };
+// 4-stufiges Paging erzwingen: unsere Seitentabellen (vmm.c) kennen nur 4 Stufen.
+// Ohne diesen Request dürfte Limine auf neuen CPUs 5-stufiges Paging einschalten.
+REQUEST struct limine_paging_mode_request paging_req = {
+    .id = LIMINE_PAGING_MODE_REQUEST_ID, .revision = 1,   // Revision 1: max/min_mode werden beachtet
+    .mode = LIMINE_PAGING_MODE_X86_64_4LVL,
+    .max_mode = LIMINE_PAGING_MODE_X86_64_4LVL,
+    .min_mode = LIMINE_PAGING_MODE_X86_64_4LVL,
+};
 
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t requests_end[2] = LIMINE_REQUESTS_END_MARKER;
 
-void boot_check(void) {
+/* --- Kopien ---------------------------------------------------------------- */
+
+#define MAX_REGIONS 256
+
+static struct mem_region regions[MAX_REGIONS];
+static size_t            nregions;
+static struct limine_framebuffer fb_copy;
+static bool              have_fb;
+uint64_t                 hhdm_offset;     // global (mm.h): phys_to_virt() braucht ihn überall
+static uint64_t          firmware_type = ~0ULL;
+static char              loader_name[32] = "?";
+static char              loader_version[32] = "?";
+static uint64_t          kernel_phys, kernel_virt;
+static char              cmdline[256];
+
+static void copy_string(char *dst, size_t size, const char *src) {
+    size_t i = 0;
+    if (src != NULL) {
+        for (; src[i] && i + 1 < size; i++) {
+            dst[i] = src[i];
+        }
+    }
+    dst[i] = '\0';
+}
+
+void boot_init(void) {
     if (!LIMINE_BASE_REVISION_SUPPORTED(base_revision)) {
         panic("Limine unterstützt Base Revision 5 nicht");
     }
-    if (memmap_req.response == NULL || hhdm_req.response == NULL) {
-        panic("Limine hat keine Speicherkarte oder kein HHDM geliefert");
+    if (memmap_req.response == NULL || hhdm_req.response == NULL || kaddr_req.response == NULL) {
+        panic("Limine hat Speicherkarte, HHDM oder Kernel-Adresse nicht geliefert");
     }
+    if (paging_req.response == NULL || paging_req.response->mode != LIMINE_PAGING_MODE_X86_64_4LVL) {
+        panic("4-stufiges Paging nicht aktiv");
+    }
+
+    hhdm_offset = hhdm_req.response->offset;
+    kernel_phys = kaddr_req.response->physical_base;
+    kernel_virt = kaddr_req.response->virtual_base;
+
+    struct limine_memmap_response *mm = memmap_req.response;
+    if (mm->entry_count > MAX_REGIONS) {
+        panic("Speicherkarte hat %lu Einträge, Platz ist nur für %d", mm->entry_count, MAX_REGIONS);
+    }
+    for (uint64_t i = 0; i < mm->entry_count; i++) {
+        regions[i].base   = mm->entries[i]->base;
+        regions[i].length = mm->entries[i]->length;
+        regions[i].type   = mm->entries[i]->type;
+    }
+    nregions = mm->entry_count;
+
+    struct limine_framebuffer_response *fbr = framebuffer_req.response;
+    if (fbr != NULL && fbr->framebuffer_count >= 1) {
+        fb_copy = *fbr->framebuffers[0];
+        fb_copy.edid = NULL;    // zeigen in Bootloader-Speicher — nicht mitkopiert
+        fb_copy.modes = NULL;
+        fb_copy.mode_count = 0;
+        have_fb = true;
+    }
+
+    if (firmware_req.response != NULL) {
+        firmware_type = firmware_req.response->firmware_type;
+    }
+    if (loader_req.response != NULL) {
+        copy_string(loader_name, sizeof loader_name, loader_req.response->name);
+        copy_string(loader_version, sizeof loader_version, loader_req.response->version);
+    }
+    if (cmdline_req.response != NULL) {
+        copy_string(cmdline, sizeof cmdline, cmdline_req.response->cmdline);
+    }
+}
+
+/* --- Zugriff --------------------------------------------------------------- */
+
+size_t boot_memmap_count(void) {
+    return nregions;
+}
+
+const struct mem_region *boot_memmap_entry(size_t i) {
+    return i < nregions ? &regions[i] : NULL;
 }
 
 struct limine_framebuffer *boot_framebuffer(void) {
-    struct limine_framebuffer_response *r = framebuffer_req.response;
-    if (r == NULL || r->framebuffer_count < 1) {
-        return NULL;
-    }
-    return r->framebuffers[0];
-}
-
-struct limine_memmap_response *boot_memmap(void) {
-    return memmap_req.response;
+    return have_fb ? &fb_copy : NULL;
 }
 
 uint64_t boot_hhdm_offset(void) {
-    return hhdm_req.response ? hhdm_req.response->offset : 0;
+    return hhdm_offset;
 }
 
 const char *boot_firmware_name(void) {
-    if (firmware_req.response == NULL) {
-        return "unbekannt";
-    }
-    switch (firmware_req.response->firmware_type) {
+    switch (firmware_type) {
     case LIMINE_FIRMWARE_TYPE_X86BIOS: return "BIOS";
     case LIMINE_FIRMWARE_TYPE_EFI32:   return "UEFI (32 Bit)";
     case LIMINE_FIRMWARE_TYPE_EFI64:   return "UEFI (64 Bit)";
@@ -85,33 +156,30 @@ const char *boot_firmware_name(void) {
 }
 
 const char *boot_loader_name(void) {
-    return loader_req.response ? loader_req.response->name : "?";
+    return loader_name;
 }
 
 const char *boot_loader_version(void) {
-    return loader_req.response ? loader_req.response->version : "?";
+    return loader_version;
 }
 
 uint64_t boot_kernel_phys_base(void) {
-    return kaddr_req.response ? kaddr_req.response->physical_base : 0;
+    return kernel_phys;
 }
 
 uint64_t boot_kernel_virt_base(void) {
-    return kaddr_req.response ? kaddr_req.response->virtual_base : 0;
+    return kernel_virt;
 }
 
 const char *boot_cmdline(void) {
-    if (cmdline_req.response == NULL || cmdline_req.response->cmdline == NULL) {
-        return "";
-    }
-    return cmdline_req.response->cmdline;
+    return cmdline;
 }
 
 bool boot_cmdline_get(const char *key, char *out, size_t size) {
     if (size == 0) {
         return false;
     }
-    const char *p = boot_cmdline();
+    const char *p = cmdline;
     size_t klen = strlen(key);
     while (*p) {
         while (*p == ' ') {

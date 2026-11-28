@@ -1,7 +1,11 @@
 #include <stdint.h>
 #include "selftest.h"
 #include "console.h"
+#include "heap.h"
 #include "idt.h"
+#include "mm.h"
+#include "pmm.h"
+#include "vmm.h"
 #include "kprintf.h"
 #include "kstring.h"
 #include "panic.h"
@@ -91,6 +95,83 @@ __attribute__((noinline)) static void test_istpanic(void) {
     __asm__ volatile ("int $2");
 }
 
+/* --- Speicher-Fehler ------------------------------------------------------ */
+
+__attribute__((noinline)) static void test_uaf(void) {
+    volatile uint8_t *p = kmalloc(8000);
+    p[0] = 1;
+    kfree((void *)p);
+    kprintf("kfree erledigt, jetzt noch einmal hineinschreiben ...\n");
+    p[0] = 2;       // Seiten sind ungemappt -> Page Fault
+}
+
+__attribute__((noinline)) static void test_overflow(void) {
+    volatile uint8_t *p = kmalloc(5000);
+    kprintf("5000 Byte angefordert, schreibe 6000 ...\n");
+    for (int i = 0; i < 6000; i++) {
+        p[i] = (uint8_t)i;      // ab Byte 5008 beginnt die Guard-Seite
+    }
+}
+
+__attribute__((noinline)) static void test_doublefree(void) {
+    void *p = kmalloc(64);
+    kfree(p);
+    kfree(p);
+}
+
+__attribute__((noinline)) static void test_writeafterfree(void) {
+    volatile uint8_t *p = kmalloc(64);
+    kfree((void *)p);
+    p[20] = 0x42;               // kleines Objekt: Seite bleibt gemappt, aber das Muster ist kaputt
+    kprintf("Geschrieben, nächstes kmalloc(64) prüft das Muster ...\n");
+    kmalloc(64);
+}
+
+__attribute__((noinline)) static void test_freelist(void) {
+    uint64_t *p = kmalloc(64);
+    kfree(p);
+    p[0] = 0x1234;              // genau dort steht der Freilisten-Zeiger
+    kprintf("Freilisten-Zeiger überschrieben, kmalloc(64) ...\n");
+    kmalloc(64);
+}
+
+__attribute__((noinline)) static void test_pmmdoublefree(void) {
+    uint64_t page = pmm_alloc();
+    pmm_free(page);
+    pmm_free(page);
+}
+
+/* Kein Absturz-Test: den ganzen Speicher mit kleinen Objekten füllen, alles freigeben — danach muss er wieder nutzbar sein. */
+__attribute__((noinline)) static void test_exhaust(void) {
+    uint64_t free_before = pmm_stats().free_pages;
+    void *head = NULL;
+    uint64_t n = 0;
+    for (void *p; (p = kmalloc(1024)) != NULL; n++) {
+        *(void **)p = head;     // die Objekte selbst bilden die Liste — kein Extra-Speicher nötig
+        head = p;
+    }
+    kprintf("  %lu Objekte à 1024 Byte belegt, PMM frei: %lu Seiten\n", n, pmm_stats().free_pages);
+    while (head != NULL) {
+        void *next = *(void **)head;
+        kfree(head);
+        head = next;
+    }
+    struct heap_stats hs = heap_stats();
+    kprintf("  alles freigegeben, PMM frei: %lu Seiten (vorher %lu), Slabs: %lu\n",
+            pmm_stats().free_pages, free_before, hs.slabs);
+    // Bis auf je einen Reserve-Slab pro Größenklasse muss alles zurück sein.
+    kassert(pmm_stats().free_pages + 7 >= free_before);
+    void *big = kmalloc(5000);
+    kassert(big != NULL);
+    kfree(big);
+    kprintf(ANSI_GREEN "  Speicher nach Erschöpfung wieder voll nutzbar." ANSI_RESET "\n");
+}
+
+__attribute__((noinline)) static void test_badfree(void) {
+    int local;
+    kfree(&local);
+}
+
 static const struct {
     const char *name;
     void (*fn)(void);
@@ -106,6 +187,14 @@ static const struct {
     { "nullcall", test_nullcall, "Funktion über NULL-Zeiger aufrufen" },
     { "intpanic", test_intpanic, "panic() in einem Interrupt-Handler" },
     { "istpanic", test_istpanic, "panic() in einem Handler auf IST-Stack (Vektor 2)" },
+    { "uaf",      test_uaf,      "großes Objekt nach kfree benutzen" },
+    { "overflow", test_overflow, "über das Ende eines großen Objekts schreiben" },
+    { "doublefree", test_doublefree, "kleines Objekt doppelt freigeben" },
+    { "writeafterfree", test_writeafterfree, "kleines Objekt nach kfree beschreiben" },
+    { "badfree",  test_badfree,  "Stack-Adresse an kfree geben" },
+    { "freelist", test_freelist, "Freilisten-Zeiger eines freien Objekts überschreiben" },
+    { "pmmdoublefree", test_pmmdoublefree, "physische Seite doppelt freigeben" },
+    { "exhaust",  test_exhaust,  "Speicher mit kleinen Objekten füllen und wieder freigeben (kein Absturz)" },
 };
 
 void selftest_run(const char *name) {
@@ -117,4 +206,153 @@ void selftest_run(const char *name) {
         }
     }
     kprintf(ANSI_YELLOW "Unbekannter Selbsttest \"%s\"" ANSI_RESET "\n", name);
+}
+
+/* --- Selbsttest der Speicherverwaltung (bei jedem Start) ------------------ */
+
+static uint32_t rng_state = 12345;
+static uint32_t rng(void) {        // einfacher Pseudozufall (LCG), reicht für Tests
+    rng_state = rng_state * 1103515245u + 12345u;
+    return rng_state >> 8;
+}
+
+#define NPAGES 64
+#define NALLOCS 250     // < 256: jedes Objekt bekommt ein eigenes Byte-Muster
+
+static void pmm_test(void) {
+    static uint64_t pages[NPAGES];
+    uint64_t before = pmm_stats().free_pages;
+
+    for (int i = 0; i < NPAGES; i++) {
+        pages[i] = pmm_alloc();
+        kassert(pages[i] != 0 && pages[i] % PAGE_SIZE == 0);
+        for (int j = 0; j < i; j++) {
+            kassert(pages[j] != pages[i]);              // nie dieselbe Seite zweimal
+        }
+        *(uint64_t *)phys_to_virt(pages[i]) = pages[i] ^ 0xA5A5A5A5A5A5A5A5ULL;
+    }
+    for (int i = 0; i < NPAGES; i++) {
+        kassert(*(uint64_t *)phys_to_virt(pages[i]) == (pages[i] ^ 0xA5A5A5A5A5A5A5A5ULL));
+        pmm_free(pages[i]);
+    }
+    uint64_t c = pmm_alloc_contig(16);
+    kassert(c != 0);
+    pmm_free_contig(c, 16);
+    kassert(pmm_stats().free_pages == before);
+}
+
+static void heap_test(void) {
+    static uint8_t *ptrs[NALLOCS];
+    static uint32_t sizes[NALLOCS];
+    struct heap_stats before = heap_stats();
+    uint64_t free_before = pmm_stats().free_pages;
+    uint64_t pt_before = vmm_pt_pages();
+
+    // Unmögliche Größen: NULL statt Unsinn (die VM wird später Größen aus Programmen berechnen)
+    kassert(kmalloc(SIZE_MAX) == NULL);
+    kassert(kmalloc(SIZE_MAX - 20) == NULL);
+    kassert(kmalloc(1ULL << 63) == NULL);
+    kassert(kmalloc(1ULL << 40) == NULL);           // 1 TiB: mehr als RAM da ist
+
+    // Viele große Zyklen: Heap-Adressen wandern immer weiter, aber leere
+    // Seitentabellen müssen zurückkommen (sonst wächst der Verbrauch ohne Ende).
+    uint64_t pt_cycle = vmm_pt_pages();
+    for (int i = 0; i < 2000; i++) {
+        void *p = kmalloc(5000);
+        kassert(p != NULL);
+        kfree(p);
+    }
+    kassert(vmm_pt_pages() <= pt_cycle + 3);
+    kassert(pmm_stats().free_pages + (vmm_pt_pages() - pt_before) == free_before);
+
+    // Größen an den Klassengrenzen
+    static const size_t borders[] = { 0, 1, 15, 16, 17, 1023, 1024, 1025, 4080, 4096, 4097, 65536 };
+    for (size_t i = 0; i < sizeof borders / sizeof borders[0]; i++) {
+        uint8_t *p = kmalloc(borders[i]);
+        kassert(p != NULL && ((uint64_t)p & 15) == 0);
+        memset(p, 0x5A, borders[i]);
+        kfree(p);
+    }
+
+    for (int round = 0; round < 2; round++) {
+        for (int i = 0; i < NALLOCS; i++) {
+            if (ptrs[i] != NULL) {
+                continue;
+            }
+            // überwiegend klein, ab und zu groß (bis 12 KiB)
+            sizes[i] = (rng() % 8 == 0) ? 1025 + rng() % 11000 : 1 + rng() % 1024;
+            ptrs[i] = kmalloc(sizes[i]);
+            kassert(ptrs[i] != NULL);
+            kassert(((uint64_t)ptrs[i] & 15) == 0);
+            memset(ptrs[i], (uint8_t)i, sizes[i]);
+        }
+        // Prüfen, dass sich keine zwei Objekte überlappen: jedes hat noch sein Muster
+        for (int i = 0; i < NALLOCS; i++) {
+            for (uint32_t k = 0; k < sizes[i]; k++) {
+                kassert(ptrs[i][k] == (uint8_t)i);
+            }
+        }
+        // Jedes zweite freigeben; in Runde 2 alle
+        for (int i = round == 0 ? 1 : 0; i < NALLOCS; i += round == 0 ? 2 : 1) {
+            kfree(ptrs[i]);
+            ptrs[i] = NULL;
+        }
+    }
+    struct heap_stats after = heap_stats();
+    kassert(after.small_objects == before.small_objects);
+    kassert(after.large_objects == before.large_objects && after.large_pages == before.large_pages);
+    // Bilanz auf die Seite genau: weg sind nur neue Slabs und neue Seitentabellen.
+    uint64_t kept = (after.slabs - before.slabs) + (vmm_pt_pages() - pt_before);
+    kassert(pmm_stats().free_pages + kept == free_before);
+}
+
+/* Hat `addr` genau die Rechte `want` (VMM_WRITE/VMM_EXEC)? */
+static void expect_flags(const void *addr, unsigned want, const char *what) {
+    uint64_t phys;
+    unsigned flags;
+    if (!vmm_query((uint64_t)addr, &phys, &flags)) {
+        panic("Selbsttest: %s (%p) ist nicht gemappt", what, addr);
+    }
+    if (flags != want) {
+        panic("Selbsttest: %s (%p) hat Rechte %s%s, erwartet %s%s", what, addr,
+              (flags & VMM_WRITE) ? "W" : "-", (flags & VMM_EXEC) ? "X" : "-",
+              (want & VMM_WRITE) ? "W" : "-", (want & VMM_EXEC) ? "X" : "-");
+    }
+}
+
+static void vmm_test(void) {
+    extern char text_start[], rodata_start[], rodata_end[], data_start[];
+    extern char kernel_stack_bottom[];
+    uint64_t phys;
+
+    kassert(!vmm_translate((uint64_t)rodata_end, &phys));           // Guard-Seite des Kernel-Stacks
+    kassert(!vmm_translate(0, &phys));                               // untere Hälfte
+    // W^X: nichts ist gleichzeitig beschreibbar und ausführbar — auch nicht über die HHDM
+    expect_flags(text_start, VMM_EXEC, "Kernel-Code");
+    expect_flags(rodata_start, 0, "Kernel-Konstanten");
+    expect_flags(data_start, VMM_WRITE, "Kernel-Daten");
+    expect_flags(kernel_stack_bottom, VMM_WRITE, "Kernel-Stack");
+    kassert(vmm_translate((uint64_t)text_start, &phys));
+    expect_flags(phys_to_virt(phys), 0, "Kernel-Code über die HHDM");
+
+    // HHDM: eine frische Seite ist unter phys + HHDM erreichbar, beschreibbar, nicht ausführbar
+    uint64_t page = pmm_alloc();
+    kassert(page != 0);
+    // vmm_map lehnt Unsinn ab: untere Hälfte, nicht-kanonisch, unausgerichtet, Flag-Bits in phys
+    kassert(!vmm_map(0x400000, page, VMM_WRITE));
+    kassert(!vmm_map(0x0000807fe0000000ULL, page, VMM_WRITE));
+    kassert(!vmm_map(KHEAP_END - PAGE_SIZE + 8, page, VMM_WRITE));
+    kassert(!vmm_map(KHEAP_END - PAGE_SIZE, page | 0x6, 0));
+    expect_flags(phys_to_virt(page), VMM_WRITE, "HHDM");
+    kassert(vmm_translate((uint64_t)phys_to_virt(page), &phys) && phys == page);
+    pmm_free(page);
+}
+
+void mm_selftest(void) {
+    pmm_test();
+    vmm_test();
+    heap_test();
+    struct heap_stats hs = heap_stats();
+    kprintf("  Selbsttest   PMM, Seitentabellen und Heap ok (%d Allokationen, %lu Slabs bleiben)\n",
+            2 * NALLOCS - NALLOCS / 2, hs.slabs);
 }

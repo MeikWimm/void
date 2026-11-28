@@ -17,7 +17,7 @@ extern char kernel_stack_bottom[], kernel_stack_top[];
  * Stack ist. Ein kaputter rbp, der zufällig wie eine Kerneladresse aussieht,
  * würde sonst einen zweiten Fehler mitten in der Fehlerausgabe auslösen.
  */
-#define MAX_STACKS 8
+#define MAX_STACKS 32
 static struct { uintptr_t lo, hi; } stacks[MAX_STACKS];
 static int nstacks;
 
@@ -81,7 +81,7 @@ struct frame {
  *                  dann ein vermuteter Aufrufer von [rsp], dann die rbp-Kette.
  */
 static void walk(bool has_rip, uint64_t rip, uint64_t rbp, uint64_t rsp) {
-    kprintf(ANSI_GRAY "Stack-Trace (addr2line -f -e build/void.elf <adresse>):\n");
+    kprintf(ANSI_GRAY "Stack-Trace (addr2line -f -i -e build/void.elf <adresse>):\n");
     int depth = 0;
     struct frame *f = (struct frame *)rbp;
 

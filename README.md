@@ -32,11 +32,12 @@ Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
 
 Im Boot-Menü gibt es unter **Tests** Einträge, die absichtlich Fehler auslösen
 (`panic()`, Division durch 0, NULL-Zeiger, General Protection Fault, ungültiger Befehl,
-Breakpoint, Stack-Überlauf, NULL-Funktionszeiger, Panic im Interrupt-Handler) — siehe
-`kernel/src/selftest.c`. Adressen aus dem Stack-Trace löst man so auf:
+Breakpoint, Stack-Überlauf, NULL-Funktionszeiger, Panic im Interrupt-Handler, Heap-Fehler wie
+Benutzen nach `kfree`, Überlauf, doppeltes Freigeben) — siehe `kernel/src/selftest.c`.
+Der Eintrag **void (ausführlich)** zeigt zusätzlich die komplette Speicherkarte. Adressen aus dem Stack-Trace löst man so auf:
 
 ```sh
-addr2line -f -e build/void.elf 0xffffffff8000245c
+addr2line -f -i -e build/void.elf 0xffffffff8000245c
 ```
 
 ## Fahrplan
@@ -46,7 +47,7 @@ addr2line -f -e build/void.elf 0xffffffff8000245c
 | 0 | Toolchain, Build, Boot in QEMU (BIOS + UEFI) | ✅ |
 | 1 | Ausgabe: Text auf dem Framebuffer, `kprintf`, `panic`, Speicherkarte | ✅ |
 | 2 | CPU: eigener Stack, GDT + TSS, IDT, Exceptions mit Register-Dump | ✅ |
-| 3 | Speicher: physischer Allocator, Paging, Kernel-Heap | |
+| 3 | Speicher: physischer Allocator (Bitmap), eigene Seitentabellen mit Guard-Seiten und W^X, Kernel-Heap | ✅ |
 | 4 | Interrupts, Timer, Tastatur | |
 | 5 | Bytecode-VM (Programmformat, Verifier, Interpreter) | |
 | 6 | Capability-System (Handles, Rechte, Weitergabe) | |

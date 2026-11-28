@@ -27,10 +27,14 @@ struct gdt_pointer {
     uint64_t base;      // virtuelle Adresse der Tabelle
 } __attribute__((packed));
 
-#define IST_STACK_SIZE (16 * 1024)
+/*
+ * Boot-IST-Stacks: nur bis vmm_init() eigene Stacks mit Guard-Seiten anlegt
+ * (gdt_set_ist). Bis dahin müssen sie nur eine Fehlermeldung tragen können.
+ */
+#define IST_BOOT_STACK_SIZE (8 * 1024)
 
 static struct tss tss;
-static uint8_t ist_stacks[3][IST_STACK_SIZE] __attribute__((aligned(16)));
+static uint8_t ist_stacks[3][IST_BOOT_STACK_SIZE] __attribute__((aligned(16)));
 
 /*
  * Ein Segment-Deskriptor ist 8 Byte groß, mit historisch zerstückelten Feldern.
@@ -63,8 +67,8 @@ static void set_tss_descriptor(void) {
 
 void gdt_init(void) {
     for (int i = 0; i < 3; i++) {
-        tss.ist[i] = (uint64_t)&ist_stacks[i][IST_STACK_SIZE];  // Stacks wachsen nach unten
-        stack_register(&ist_stacks[i][0], &ist_stacks[i][IST_STACK_SIZE]);
+        tss.ist[i] = (uint64_t)&ist_stacks[i][IST_BOOT_STACK_SIZE];  // Stacks wachsen nach unten
+        stack_register(&ist_stacks[i][0], &ist_stacks[i][IST_BOOT_STACK_SIZE]);
     }
     tss.iomap_base = sizeof(tss);   // keine I/O-Permission-Bitmap
     set_tss_descriptor();
@@ -96,4 +100,9 @@ void gdt_init(void) {
 
     // Task Register laden: sagt der CPU, wo das TSS steht.
     __asm__ volatile ("ltr %w0" : : "r"((uint16_t)GDT_TSS) : "memory");
+}
+
+void gdt_set_ist(int ist, void *stack_top) {
+    // Die CPU liest tss.ist[] bei jedem Interrupt neu — einfach eintragen genügt.
+    tss.ist[ist - 1] = (uint64_t)stack_top;
 }

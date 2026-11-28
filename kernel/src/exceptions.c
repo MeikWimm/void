@@ -5,8 +5,7 @@
 #include "io.h"
 #include "kprintf.h"
 #include "panic.h"
-
-extern char kernel_stack_bottom[];
+#include "vmm.h"
 
 static const char *const names[32] = {
     [0]  = "Division durch 0 (#DE)",
@@ -48,6 +47,11 @@ static void explain_page_fault(uint64_t err, uint64_t addr) {
         kprintf(ANSI_YELLOW "  <- sieht aus wie ein NULL-Zeiger" ANSI_RESET);
     }
     kprintf("\n");
+    const char *guard = vmm_guard_name(addr);
+    if (guard != NULL) {
+        kprintf(ANSI_YELLOW "  Stack-Überlauf:" ANSI_RESET " Zugriff auf die Guard-Seite von \"%s\"\n", guard);
+    }
+    vmm_explain(addr);
 }
 
 /* #GP, #TS, #NP, #SS: Fehlercode verweist (falls != 0) auf ein Segment/IDT-Eintrag. */
@@ -87,12 +91,11 @@ void exception_fatal(struct interrupt_frame *f, uint64_t cr2) {
     case 8: {
         kprintf("  Ein Fehler trat auf, während die CPU eine andere Exception ausliefern wollte.\n"
                 "  Läuft auf eigenem IST-Stack; RIP ist laut Intel-Handbuch hier nicht verlässlich.\n");
-        // Lag der letzte Page Fault knapp unter dem Kernel-Stack? Dann ist der Fall klar.
-        uint64_t bottom = (uint64_t)kernel_stack_bottom;
-        if (cr2 < bottom && cr2 >= bottom - 4096) {
-            kprintf(ANSI_YELLOW "  Kernel-Stack übergelaufen:" ANSI_RESET
-                    " letzter Page Fault bei %p, %lu Byte unter dem Stack-Ende\n",
-                    (void *)cr2, bottom - cr2);
+        // Lag der letzte Page Fault in einer Guard-Seite? Dann ist der Fall klar.
+        const char *guard = vmm_guard_name(cr2);
+        if (guard != NULL) {
+            kprintf(ANSI_YELLOW "  Stack \"%s\" übergelaufen:" ANSI_RESET
+                    " letzter Page Fault bei %p (Guard-Seite)\n", guard, (void *)cr2);
         } else {
             kprintf("  Häufigste Ursache: Stack-Überlauf. Letzte Page-Fault-Adresse (CR2): %p\n",
                     (void *)cr2);

@@ -6,10 +6,10 @@
  * neu vergeben wollen. Deshalb wechseln wir als Allererstes auf einen eigenen
  * Stack und rufen erst dann kmain() auf.
  *
- * Der Stack liegt in einer eigenen Sektion .kstack, die das Linker-Skript
- * direkt über das schreibgeschützte .rodata legt. Läuft der Stack über, landet
- * der nächste Schreibzugriff dort -> Page Fault statt stiller Zerstörung von
- * Kernel-Daten. (Ein echter "Guard Page" folgt mit eigenem Paging in Etappe 3.)
+ * Der Stack liegt in einer eigenen Sektion .kstack. Das Linker-Skript lässt
+ * darunter eine Seite Lücke, die nie gemappt wird ("Guard-Seite"). Läuft der
+ * Stack über, gibt es sofort einen Page Fault statt stiller Zerstörung von
+ * Kernel-Daten.
  */
 
 .intel_syntax noprefix
