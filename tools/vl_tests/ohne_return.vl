@@ -1,0 +1,7 @@
+// erwartet: nicht jeder Weg endet mit return
+fn f(n: int) -> int {
+    if n > 0 { return 1; }
+}
+fn main() -> int {
+    return f(1);
+}

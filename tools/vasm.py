@@ -35,6 +35,7 @@ TYPES = {"i": T_I, "h": T_H}
 # Name -> (Opcode, Art der Immediates)
 OPS = {
     "unreachable": (0x00, ""), "nop": (0x01, ""), "drop": (0x02, ""), "dup": (0x03, ""), "swap": (0x04, ""),
+    "trap": (0x05, "u8"),
     "i64.const": (0x10, "i64"), "push": (0x10, "i64"),
     "local.get": (0x20, "local"), "local.set": (0x21, "local"), "local.tee": (0x22, "local"),
     "add": (0x30, ""), "sub": (0x31, ""), "mul": (0x32, ""), "div_s": (0x33, ""), "rem_s": (0x34, ""),

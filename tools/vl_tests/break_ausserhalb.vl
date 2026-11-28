@@ -1,0 +1,4 @@
+// erwartet: außerhalb einer Schleife
+fn main() -> int {
+    break;
+}

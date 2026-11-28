@@ -1,0 +1,6 @@
+// erwartet: wird ignoriert
+fn f() -> int { return 1; }
+fn main() -> int {
+    f();
+    return 0;
+}

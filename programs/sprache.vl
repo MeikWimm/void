@@ -1,0 +1,45 @@
+// sprache — ein Rundgang durch VL: Typen, Funktionen, Rekursion, Texte, Handles.
+
+import "std.vl";
+
+fn fakultaet(n: int) -> int {
+    if n <= 1 {
+        return 1;
+    }
+    return n * fakultaet(n - 1);
+}
+
+fn ist_gerade(n: int) -> bool {
+    return n % 2 == 0;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let start: int = now(uhr);
+
+    print(con, "10! = ");
+    print_int(con, fakultaet(10));
+    print(con, "\n");
+
+    let wort: str = "void";
+    print(con, "\"void\" hat ");
+    print_int(con, len(wort));
+    print(con, " Buchstaben, der erste ist ein '");
+    write_bytes(con, addr(wort), 1);
+    print(con, "'.\n");
+
+    if str_eq(wort, "void") && !ist_gerade(7) {
+        print(con, "Vergleiche und Logik funktionieren.\n");
+    }
+
+    // Rechte abgeben: nur noch schreiben (mehr hatte das Handle beim Start ohnehin nicht)
+    let nur_schreiben: handle = restrict(con, R_WRITE);
+    print(nur_schreiben, "Über ein eingeschränktes Handle geschrieben.\n");
+    drop(nur_schreiben);
+
+    print(con, "Dauer: ");
+    print_int(con, now(uhr) - start);
+    print(con, " µs\n");
+    return 0;
+}

@@ -1,0 +1,33 @@
+// primzahlen — das Sieb des Eratosthenes, in VL.
+// Zeigt: Puffer mit geprüften Zugriffen, Schleifen, die Standardbibliothek.
+
+import "std.vl";
+
+const GRENZE: int = 200;
+buf gestrichen[201];        // gestrichen[i] == 1: i ist keine Primzahl
+
+fn main() -> int {
+    let con: handle = cap(0);
+    print(con, "Primzahlen bis ");
+    print_int(con, GRENZE);
+    print(con, ":");
+    let i: int = 2;
+    let anzahl: int = 0;
+    while i <= GRENZE {
+        if gestrichen[i] == 0 {
+            print(con, " ");
+            print_int(con, i);
+            anzahl = anzahl + 1;
+            let k: int = i * i;
+            while k <= GRENZE {
+                gestrichen[k] = 1;
+                k = k + i;
+            }
+        }
+        i = i + 1;
+    }
+    print(con, "\n");
+    print_int(con, anzahl);
+    print(con, " Primzahlen gefunden.\n");
+    return 0;
+}

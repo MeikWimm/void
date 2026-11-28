@@ -1,0 +1,14 @@
+// Laufzeitfehler in VL: Zugriff hinter das Ende eines Puffers.
+// Der Speicher des Programms ist größer als der Puffer — ohne die Prüfung von VL
+// würde der Zugriff unbemerkt ein anderes Feld überschreiben.
+buf klein[4];
+buf daneben[4];
+
+fn main() -> int {
+    let i: int = 0;
+    while i <= 4 {          // Fehler: 0..4 sind fünf Elemente
+        klein[i] = 7;
+        i = i + 1;
+    }
+    return daneben[0];
+}

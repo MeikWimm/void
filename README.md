@@ -18,7 +18,8 @@ void ist bewusst **kein** Unix-Klon. Es kombiniert drei Ideen aus der OS-Forschu
 
 ## Programme
 
-void-Programme sind Bytecode für die VM im Kernel, geschrieben in einem kleinen Assembler
+void-Programme sind Bytecode für die VM im Kernel. Man schreibt sie in **VL**, einer kleinen,
+streng statischen Sprache (`programs/*.vl`, [docs/vl.md](docs/vl.md)), oder direkt im Assembler
 (`programs/*.vasm`, Syntax in `tools/vasm.py`, Format in [docs/vbc.md](docs/vbc.md)). `make`
 übersetzt sie und packt sie in `programs.tar`, das Limine als Modul mitlädt. Beim Start prüft
 der Verifier jedes Programm; `hello` und `fib` laufen sofort, die Programme in `programs/tests/`
@@ -79,6 +80,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 4 | ACPI (MADT), PIC aus / Local + I/O APIC an, Timer (gegen PIT kalibriert, 100 Hz), PS/2-Tastatur mit deutschem Layout, interrupt-feste Sperren | ✅ |
 | 5 | Bytecode-VM: eigenes Format ([docs/vbc.md](docs/vbc.md)), Assembler `tools/vasm.py`, Verifier, Interpreter, Programme als Limine-Modul | ✅ |
 | 6 | Capabilities: Handle-Tabelle mit Rechten und Generationen, `cap.restrict`/`drop`/`rights`/`type` | ✅ |
+| 6.5 | VL: kleine, streng statische Sprache ([docs/vl.md](docs/vl.md)), Compiler `tools/vlc.py`, Standardbibliothek | ✅ |
 | 7 | Tasks ohne `fork`: explizit aufgebaut, Scheduler | |
 | 8 | Nachrichten zwischen Tasks | |
 | 9 | Shell als erstes VM-Programm | |
@@ -95,8 +97,10 @@ tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
 tools/vasm.py       Assembler für den void-Bytecode
+tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fälle, die er ablehnen muss
 programs/           void-Programme (Bytecode-Assembler), tests/ = absichtlich fehlerhafte
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
+docs/vl.md          Die Sprache VL
 ```
 
 ## Lizenzen von Drittanteilen
@@ -117,4 +121,7 @@ nachvollziehen oder ändern kann.
 | 5 | Programm-Ausgaben werden gefiltert (Steuerzeichen → `?`) | Programme dürfen Kernel-Meldungen nicht fälschen oder die Konsole umstellen |
 | 6 | Handle = Platz + Generation (24 Bit) | alte Kopien eines geschlossenen Handles zeigen nie auf ein neues Objekt |
 | 6 | Rechte nur abgeben, nie dazubekommen; kein Zurückziehen bereits vergebener Handles | einfach und sicher; Widerruf ist ein eigenes, späteres Thema |
+| 6.5 | VL übersetzt nach vasm-Text statt direkt in Bytecode | ein Assembler weniger zu warten; `vlc.py -S` zeigt, was entsteht |
+| 6.5 | `str` ist zwei Werte (Adresse, Länge) und kann nicht zurückgegeben werden | die VM kennt nur ein Ergebnis pro Funktion |
+| 6.5 | Puffer-Grenzen prüft VL zur Laufzeit selbst (`trap 1`) | die VM prüft nur den ganzen Programmspeicher |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

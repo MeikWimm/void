@@ -1,0 +1,5 @@
+// erwartet: erwartet ptr, ist aber int
+fn main() -> int {
+    store8(1234, 5);
+    return 0;
+}

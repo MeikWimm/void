@@ -47,13 +47,15 @@ ASRCS := $(shell find kernel/src -name '*.S')
 OBJS  := $(CSRCS:kernel/src/%.c=$(BUILD)/obj/%.o) $(ASRCS:kernel/src/%.S=$(BUILD)/obj/%.S.o)
 
 # void-Programme (Bytecode): programs/*.vasm -> build/programs/*.vbc -> build/programs.tar
+# und VL-Programme: programs/*.vl -> (vlc.py) -> Bytecode; programs/lib/ wird nur importiert
 VASM_SRCS := $(shell find programs -name '*.vasm')
-VBC       := $(VASM_SRCS:programs/%.vasm=$(BUILD)/programs/%.vbc)
+VL_SRCS   := $(shell find programs -name '*.vl' -not -path 'programs/lib/*')
+VBC       := $(VASM_SRCS:programs/%.vasm=$(BUILD)/programs/%.vbc) $(VL_SRCS:programs/%.vl=$(BUILD)/programs/%.vbc)
 PROGRAMS  := $(BUILD)/programs.tar
 
 QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown
 
-.PHONY: all run run-uefi run-headless debug trace clean distclean
+.PHONY: all run run-uefi run-headless debug trace check-vl clean distclean
 
 all: $(ISO)
 
@@ -79,6 +81,10 @@ $(KERNEL): $(OBJS) kernel/linker.ld
 $(BUILD)/programs/%.vbc: programs/%.vasm tools/vasm.py
 	@mkdir -p $(dir $@)
 	python3 tools/vasm.py $< -o $@
+
+$(BUILD)/programs/%.vbc: programs/%.vl tools/vlc.py tools/vasm.py $(wildcard programs/lib/*.vl)
+	@mkdir -p $(dir $@)
+	python3 tools/vlc.py $< -o $@
 
 # ustar: das einfachste Tar-Format — das liest kernel/src/initrd.c
 $(PROGRAMS): $(VBC)
@@ -139,6 +145,10 @@ trace: $(KERNEL) $(PROGRAMS) limine/limine
 	$(call build_iso,$(BUILD)/trace.conf,$(BUILD)/trace.iso)
 	python3 tools/trace.py --iso $(BUILD)/trace.iso --elf $(KERNEL) --out $(BUILD)/trace.html \
 		--mem $(or $(MEM),256M) $(if $(UEFI),--uefi --ovmf $(OVMF))
+
+# Der VL-Compiler muss diese Programme ablehnen — mit der Meldung aus ihrer ersten Zeile
+check-vl:
+	python3 tools/vl_tests/run.py
 
 clean:
 	rm -rf $(BUILD)

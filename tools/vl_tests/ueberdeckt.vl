@@ -1,0 +1,9 @@
+// erwartet: kein Überdecken
+fn main() -> int {
+    let x: int = 1;
+    if x == 1 {
+        let x: int = 2;
+        return x;
+    }
+    return x;
+}

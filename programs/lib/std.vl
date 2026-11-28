@@ -1,0 +1,55 @@
+// std.vl — kleine Standardbibliothek für VL-Programme.
+// Einbinden mit:  import "std.vl";
+
+buf std_ziffern[24];
+
+// Text ausgeben
+fn print(con: handle, s: str) {
+    write(con, s);
+}
+
+// Ganze Zahl dezimal ausgeben (auch negative)
+fn print_int(con: handle, n: int) {
+    let neg: bool = n < 0;
+    let rest: int = n;
+    if neg {
+        rest = 0 - n;
+    }
+    let pos: int = size(std_ziffern);
+    while true {
+        pos = pos - 1;
+        std_ziffern[pos] = '0' + rest % 10;
+        rest = rest / 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if neg {
+        pos = pos - 1;
+        std_ziffern[pos] = '-';
+    }
+    write_bytes(con, std_ziffern + pos, size(std_ziffern) - pos);
+}
+
+// Zwei Texte Byte für Byte vergleichen
+fn str_eq(a: str, b: str) -> bool {
+    if len(a) != len(b) {
+        return false;
+    }
+    let i: int = 0;
+    while i < len(a) {
+        if a[i] != b[i] {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Beginnt a mit b?
+fn starts_with(a: str, b: str) -> bool {
+    if len(b) > len(a) {
+        return false;
+    }
+    return str_eq(text(addr(a), len(b)), b);
+}

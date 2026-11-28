@@ -1,0 +1,6 @@
+// erwartet: feste Zahl
+fn main() -> int {
+    let n: int = 0;
+    write(cap(n), "x");
+    return 0;
+}

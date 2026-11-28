@@ -12,7 +12,7 @@
 /* ===== Opcodes (docs/vbc.md) ============================================== */
 
 enum {
-    OP_UNREACHABLE = 0x00, OP_NOP = 0x01, OP_DROP = 0x02, OP_DUP = 0x03, OP_SWAP = 0x04,
+    OP_UNREACHABLE = 0x00, OP_NOP = 0x01, OP_DROP = 0x02, OP_DUP = 0x03, OP_SWAP = 0x04, OP_TRAP = 0x05,
     OP_CONST = 0x10,
     OP_LGET = 0x20, OP_LSET = 0x21, OP_LTEE = 0x22,
     OP_ADD = 0x30, OP_SUB, OP_MUL, OP_DIVS, OP_REMS, OP_DIVU, OP_REMU, OP_AND, OP_OR, OP_XOR,
@@ -25,13 +25,13 @@ enum {
 };
 
 const char *vm_op_name(uint8_t op) {
-    static const char *const n1[] = { "unreachable", "nop", "drop", "dup", "swap" };
+    static const char *const n1[] = { "unreachable", "nop", "drop", "dup", "swap", "trap" };
     static const char *const n3[] = { "add", "sub", "mul", "div_s", "rem_s", "div_u", "rem_u", "and", "or",
                                       "xor", "shl", "shr_s", "shr_u" };
     static const char *const n4[] = { "eq", "ne", "lt_s", "gt_s", "le_s", "ge_s", "lt_u", "gt_u", "eqz" };
     static const char *const n5[] = { "load8_u", "load64", "store8", "store64", "mem.size" };
     static const char *const n6[] = { "block", "loop", "if", "else", "end", "br", "br_if", "return", "call" };
-    if (op <= 0x04)               return n1[op];
+    if (op <= 0x05)               return n1[op];
     if (op == OP_CONST)           return "i64.const";
     if (op >= 0x20 && op <= 0x22) return op == 0x20 ? "local.get" : op == 0x21 ? "local.set" : "local.tee";
     if (op >= 0x30 && op <= 0x3C) return n3[op - 0x30];
@@ -57,6 +57,7 @@ static int imm_len(uint8_t op) {
     case OP_BR: case OP_BRIF:                       return 1;
     case OP_CALL:                                   return 2;
     case OP_CAPGET:                                 return 1;
+    case OP_TRAP:                                   return 1;
     case OP_CAPCALL:                                return 2;
     default:                                        return vm_op_name(op) ? 0 : -1;
     }
@@ -77,7 +78,7 @@ uint32_t vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len,
     const uint8_t *im = code + pc + 1;
     switch (op) {
     case OP_CONST:   ksnprintf(buf, size, "%s %ld", name, (int64_t)rd64(im)); break;
-    case OP_LGET: case OP_LSET: case OP_LTEE: case OP_BR: case OP_BRIF: case OP_CAPGET:
+    case OP_LGET: case OP_LSET: case OP_LTEE: case OP_BR: case OP_BRIF: case OP_CAPGET: case OP_TRAP:
                      ksnprintf(buf, size, "%s %u", name, im[0]); break;
     case OP_LOAD8: case OP_LOAD64: case OP_STORE8: case OP_STORE64:
                      ksnprintf(buf, size, rd32(im) ? "%s +%u" : "%s", name, rd32(im)); break;
@@ -183,7 +184,7 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         m->ninstr++;
 
         switch (op) {
-        case OP_UNREACHABLE: unreachable = true; break;
+        case OP_UNREACHABLE: case OP_TRAP: unreachable = true; break;
         case OP_NOP: break;
         case OP_DROP:
             if (h <= ctl[nctl - 1].height) VERR("Stapel leer");
@@ -594,6 +595,12 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         uint64_t a, b;
         switch (op) {
         case OP_UNREACHABLE: return trap(t, "unreachable erreicht", fr->func, pc);
+        case OP_TRAP: {
+            // Absichtlicher Abbruch mit Grund (z. B. von VL eingefügte Prüfungen)
+            static const char *const why[] = { "trap", "Index außerhalb des Puffers", "abort() aufgerufen",
+                                               "Index außerhalb des Textes" };
+            return trap(t, im[0] < sizeof why / sizeof why[0] ? why[im[0]] : "trap", fr->func, pc);
+        }
         case OP_NOP: break;
         case OP_DROP: t->sp--; break;
         case OP_DUP: S[t->sp] = S[t->sp - 1]; t->sp++; break;

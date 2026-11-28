@@ -1,0 +1,6 @@
+// erwartet: erwartet handle, ist aber int
+fn main() -> int {
+    let h: handle = 0;
+    write(h, "x");
+    return 0;
+}

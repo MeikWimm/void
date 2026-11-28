@@ -1,0 +1,104 @@
+# VL — die Sprache von void
+
+VL ist eine kleine, **streng statisch typisierte** Sprache für void-Programme. Der Compiler
+`tools/vlc.py` prüft alles, was sich vor dem Start prüfen lässt, und übersetzt dann in
+void-Assembler (`tools/vasm.py`) und weiter in Bytecode (`docs/vbc.md`). Der Verifier im Kernel
+prüft den Bytecode danach noch einmal — er vertraut dem Compiler nicht.
+
+```
+import "std.vl";
+
+const GRENZE: int = 10;
+buf puffer[64];
+
+fn quadrat(n: int) -> int {
+    return n * n;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);          // Handle aus Platz 0 (Konsole)
+    let i: int = 1;
+    while i <= GRENZE {
+        print_int(con, quadrat(i));
+        print(con, " ");
+        i = i + 1;
+    }
+    return 0;
+}
+```
+
+## Typen
+
+| Typ | Werte | Bemerkung |
+|---|---|---|
+| `int` | 64-Bit-Ganzzahl | Überlauf rechnet modulo 2^64 |
+| `bool` | `true`, `false` | Ergebnis von Vergleichen; `if`/`while` verlangen `bool` |
+| `handle` | Handle | nur von `cap(n)` und `restrict`; nie aus einer Zahl |
+| `ptr` | Adresse im Programmspeicher | Puffername, `addr(text)`, `ptr + int`; nie aus einer Zahl |
+| `str` | Text (Adresse + Länge) | Literale `"..."`, `text(p, n)`; kein Rückgabetyp |
+
+Es gibt **keine stillen Umwandlungen**: `1 + true`, `if 1`, `let h: handle = 0;` und
+`store8(1234, 5)` sind Übersetzungsfehler.
+
+## Regeln, die der Compiler durchsetzt
+
+- Jede Variable wird mit Typ und Anfangswert angelegt: `let x: int = 0;`
+- Kein Überdecken: ein Name, den es im selben oder einem äußeren Block schon gibt, ist verboten.
+- Variablen und Parameter, die nie gelesen werden, sind Fehler (Namen mit `_` ausgenommen).
+- Ergebnisse dürfen nicht stillschweigend verworfen werden: `_ = f();`
+- Jeder Weg durch eine Funktion mit Ergebnis endet mit `return`.
+- Code nach `return`, `break` oder `continue` ist ein Fehler.
+- Vergleiche lassen sich nicht verketten (`a < b < c`).
+- `cap(n)` nimmt nur eine feste Zahl 0–31.
+
+Zur **Laufzeit** prüft VL zusätzlich jeden Zugriff `puffer[i]` gegen die Puffergröße und jeden
+Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Die VM selbst
+prüft nur gegen den ganzen Programmspeicher — ohne diese Prüfung könnte ein Programm über
+das Ende eines Puffers in den nächsten schreiben.
+
+## Syntax
+
+```
+programm    = { import | const | buf | fn }
+import      = "import" TEXT ";"                       // aus dem eigenen Ordner oder programs/lib/
+const       = "const" NAME ":" "int" "=" konstanter-ausdruck ";"
+buf         = "buf" NAME "[" ZAHL "]" ";"               // Byte-Puffer, mit Nullen gefüllt
+fn          = "fn" NAME "(" [ NAME ":" typ { "," NAME ":" typ } ] ")" [ "->" typ ] block
+block       = "{" { anweisung } "}"
+anweisung   = "let" NAME ":" typ "=" ausdruck ";"
+            | NAME "=" ausdruck ";"
+            | NAME "[" ausdruck "]" "=" ausdruck ";"     // Puffer-Element (Byte)
+            | "_" "=" ausdruck ";"
+            | "if" ausdruck block [ "else" ( block | if ) ]
+            | "while" ausdruck block
+            | "break" ";" | "continue" ";"
+            | "return" [ ausdruck ] ";"
+            | aufruf ";"                                   // nur Funktionen ohne Ergebnis
+```
+
+Operatoren, schwach nach stark bindend: `||` · `&&` · `== != < > <= >=` · `|` · `^` · `&` ·
+`<< >>` · `+ -` · `* / %` · einstellig `- !`. `&&` und `||` werten rechts nur bei Bedarf aus.
+Zahlen dezimal oder `0x...`, Zeichen `'a'` (Unicode-Wert), Texte `"..."` mit `\n \t \\ \" \xNN`.
+Kommentare `// ...`.
+
+## Eingebaute Funktionen
+
+| Funktion | Bedeutung |
+|---|---|
+| `cap(n) -> handle` | Handle aus Platz n der Handle-Tabelle |
+| `write(h, s: str)` | Text ausgeben (Konsole, Schreibrecht) |
+| `write_bytes(h, p: ptr, n: int)` | n Bytes ab p ausgeben |
+| `getc(h) -> int` | nächstes Zeichen (Konsole, Leserecht; wartet) |
+| `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
+| `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
+| `drop(h)` | Handle schließen |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_CONSOLE`, `T_CLOCK`) |
+| `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
+| `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
+| `size(puffer) -> int` | Größe eines Puffers |
+| `abort()` | Programm mit Fehler beenden |
+
+Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) bringt `print`,
+`print_int`, `str_eq` und `starts_with` mit — in VL geschrieben.
+
+`make check-vl` prüft, dass der Compiler typische Fehler ablehnt (`tools/vl_tests/`).

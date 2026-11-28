@@ -61,6 +61,7 @@ Immediates folgen direkt dem Opcode.
 | `0x02` | `drop` | | `[x] → []` |
 | `0x03` | `dup` | | `[x] → [x x]` |
 | `0x04` | `swap` | | `[a b] → [b a]` |
+| `0x05` | `trap` | u8 Grund | Laufzeitfehler mit Grund (1 Puffer-Index, 2 abort, 3 Text-Index) |
 | `0x10` | `i64.const` | i64 | `[] → [i]` |
 | `0x20` | `local.get` | u8 Index | `[] → [t]` |
 | `0x21` | `local.set` | u8 Index | `[t] → []` |
