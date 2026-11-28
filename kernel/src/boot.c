@@ -1,5 +1,6 @@
 #include <stddef.h>
 #include "boot.h"
+#include "kstring.h"
 #include "panic.h"
 
 /*
@@ -104,4 +105,31 @@ const char *boot_cmdline(void) {
         return "";
     }
     return cmdline_req.response->cmdline;
+}
+
+bool boot_cmdline_get(const char *key, char *out, size_t size) {
+    if (size == 0) {
+        return false;
+    }
+    const char *p = boot_cmdline();
+    size_t klen = strlen(key);
+    while (*p) {
+        while (*p == ' ') {
+            p++;
+        }
+        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            p += klen + 1;
+            size_t n = 0;
+            while (p[n] && p[n] != ' ' && n + 1 < size) {
+                out[n] = p[n];
+                n++;
+            }
+            out[n] = '\0';
+            return true;
+        }
+        while (*p && *p != ' ') {
+            p++;
+        }
+    }
+    return false;
 }

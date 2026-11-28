@@ -30,8 +30,10 @@ make debug        # QEMU wartet auf GDB an :1234
 
 Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
 
-Im Boot-Menü gibt es den Eintrag **void (panic test)**, der absichtlich eine Kernel-Panic auslöst.
-Adressen aus dem Stack-Trace löst man so auf:
+Im Boot-Menü gibt es unter **Tests** Einträge, die absichtlich Fehler auslösen
+(`panic()`, Division durch 0, NULL-Zeiger, General Protection Fault, ungültiger Befehl,
+Breakpoint, Stack-Überlauf, NULL-Funktionszeiger, Panic im Interrupt-Handler) — siehe
+`kernel/src/selftest.c`. Adressen aus dem Stack-Trace löst man so auf:
 
 ```sh
 addr2line -f -e build/void.elf 0xffffffff8000245c
@@ -43,7 +45,7 @@ addr2line -f -e build/void.elf 0xffffffff8000245c
 |---|---|---|
 | 0 | Toolchain, Build, Boot in QEMU (BIOS + UEFI) | ✅ |
 | 1 | Ausgabe: Text auf dem Framebuffer, `kprintf`, `panic`, Speicherkarte | ✅ |
-| 2 | CPU: GDT, IDT, Exceptions | |
+| 2 | CPU: eigener Stack, GDT + TSS, IDT, Exceptions mit Register-Dump | ✅ |
 | 3 | Speicher: physischer Allocator, Paging, Kernel-Heap | |
 | 4 | Interrupts, Timer, Tastatur | |
 | 5 | Bytecode-VM (Programmformat, Verifier, Interpreter) | |

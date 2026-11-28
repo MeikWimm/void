@@ -2,29 +2,15 @@
 #include <stdint.h>
 #include "boot.h"
 #include "console.h"
+#include "cpu.h"
+#include "gdt.h"
+#include "idt.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
 #include "panic.h"
+#include "selftest.h"
 #include "serial.h"
-
-/* Ist `word` eines der durch Leerzeichen getrennten Wörter der Kernel-Kommandozeile? */
-static bool cmdline_has(const char *word) {
-    const char *p = boot_cmdline();
-    size_t len = strlen(word);
-    while (*p) {
-        while (*p == ' ') {
-            p++;
-        }
-        if (strncmp(p, word, len) == 0 && (p[len] == ' ' || p[len] == '\0')) {
-            return true;
-        }
-        while (*p && *p != ' ') {
-            p++;
-        }
-    }
-    return false;
-}
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
 static const char *human_size(uint64_t bytes, char *buf, size_t size) {
@@ -83,8 +69,13 @@ static void print_memmap(void) {
             human_size(reclaimable, size, sizeof size));
 }
 
-void kmain(void) {
+__attribute__((noreturn)) void kmain(void) {
     serial_init();
+    // GDT/IDT zuerst: ab hier landet jede CPU-Exception in unseren Handlern
+    // (bis dahin gilt Limines IDT, und ein Fehler würde stumm neu starten).
+    gdt_init();
+    idt_init();
+
     struct limine_framebuffer *fb = boot_framebuffer();
     bool have_screen = console_init(fb);
 
@@ -112,11 +103,17 @@ void kmain(void) {
 
     print_memmap();
 
-    if (cmdline_has("panic-test")) {
-        kprintf("\npanic-test angefordert ...\n");
-        panic("Test-Panic: %d + %d ist nicht %d", 2, 2, 5);
+    kprintf("\n" ANSI_BOLD "CPU" ANSI_RESET "\n");
+    kprintf("  GDT          eigene, CS=%#04x, TSS=%#04x (Notfall-Stacks für #DF, NMI, #MC)\n",
+            read_cs(), read_tr());
+    kprintf("  IDT          256 Vektoren, Exceptions 0–31 abgefangen\n");
+
+    char test[32];
+    if (boot_cmdline_get("test", test, sizeof test)) {
+        kprintf("\n");
+        selftest_run(test);
     }
 
-    kprintf("\n" ANSI_GREEN "Etappe 1 ok." ANSI_RESET " Nichts mehr zu tun — CPU wird angehalten.\n");
+    kprintf("\n" ANSI_GREEN "Etappe 2 ok." ANSI_RESET " Nichts mehr zu tun — CPU wird angehalten.\n");
     halt_forever();
 }

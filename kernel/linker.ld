@@ -9,14 +9,19 @@
  */
 
 OUTPUT_FORMAT(elf64-x86-64)
-ENTRY(kmain)
+ENTRY(_start)   /* entry.S: eigener Stack, dann kmain() */
 
-/* Ein ELF-Segment pro Berechtigung: R (Requests), RX (Code), R (Konstanten), RW (Daten) */
+/*
+ * Ein ELF-Segment pro Berechtigung: R (Requests), RX (Code), R (Konstanten),
+ * RW (Kernel-Stack), RW (Daten). Limine mappt jedes Segment mit genau diesen
+ * Rechten — darauf baut der Überlaufschutz des Stacks (siehe entry.S).
+ */
 PHDRS
 {
     limine_requests PT_LOAD FLAGS(4);
     text            PT_LOAD FLAGS(5);
     rodata          PT_LOAD FLAGS(4);
+    stack           PT_LOAD FLAGS(6);
     data            PT_LOAD FLAGS(6);
 }
 
@@ -46,6 +51,13 @@ SECTIONS
     .rodata : {
         *(.rodata .rodata.*)
     } :rodata
+
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
+
+    /* Kernel-Stack: direkt über .rodata, damit ein Überlauf dort gegen eine schreibgeschützte Seite läuft. */
+    .kstack (NOLOAD) : {
+        *(.kstack)
+    } :stack
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
 

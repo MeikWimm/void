@@ -1,4 +1,6 @@
 #pragma once
+#include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <limine.h>
 
@@ -19,3 +21,6 @@ const char                    *boot_loader_version(void);
 uint64_t                       boot_kernel_phys_base(void);
 uint64_t                       boot_kernel_virt_base(void);
 const char                    *boot_cmdline(void);   // aus limine.conf, "" wenn keine
+
+/* Wert von "key=wert" aus der Kommandozeile nach `out` kopieren; false, wenn nicht vorhanden. */
+bool boot_cmdline_get(const char *key, char *out, size_t size);

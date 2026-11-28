@@ -20,9 +20,18 @@ LIMINE_URL    := https://github.com/limine-bootloader/limine.git
 OVMF          := /usr/share/edk2/ovmf/OVMF_CODE.fd
 
 # Freestanding: keine libc, kein Laufzeitsystem, nichts vom Host.
+# Zeile 3+4: brauchbare Stack-Traces — Funktionen legen ihren Frame möglichst
+# früh an, und Aufrufe werden nie zu Sprüngen. Ganz exakt ist das nicht
+# (Blattfunktionen bekommen bei GCC keinen Frame, und der Compiler darf Befehle
+# vor "mov rbp, rsp" ziehen) — diese Fälle fängt panic.c mit einem "?"-Eintrag ab.
+# -fno-delete-null-pointer-checks: Adresse 0 ist für den Kernel nicht "unmöglich";
+# GCC darf Zugriffe darauf nicht wegoptimieren (macht Linux genauso).
 CFLAGS := -std=gnu11 -O2 -g -pipe -Wall -Wextra \
 	-ffreestanding -fno-stack-protector -fno-stack-check \
-	-fno-PIC -fno-pie -fno-lto -fno-omit-frame-pointer \
+	-fno-omit-frame-pointer \
+	-fno-optimize-sibling-calls -fno-shrink-wrap \
+	-fno-delete-null-pointer-checks \
+	-fno-PIC -fno-pie -fno-lto \
 	-ffunction-sections -fdata-sections \
 	-m64 -march=x86-64 -mabi=sysv \
 	-mno-80387 -mno-mmx -mno-sse -mno-sse2 \
@@ -31,8 +40,9 @@ CPPFLAGS := -I kernel/include -MMD -MP
 LDFLAGS  := -m elf_x86_64 -nostdlib -static -z max-page-size=0x1000 \
 	-z noexecstack --gc-sections -T kernel/linker.ld
 
-SRCS := $(shell find kernel/src -name '*.c')
-OBJS := $(SRCS:kernel/src/%.c=$(BUILD)/obj/%.o)
+CSRCS := $(shell find kernel/src -name '*.c')
+ASRCS := $(shell find kernel/src -name '*.S')
+OBJS  := $(CSRCS:kernel/src/%.c=$(BUILD)/obj/%.o) $(ASRCS:kernel/src/%.S=$(BUILD)/obj/%.S.o)
 
 QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown
 
@@ -42,9 +52,15 @@ all: $(ISO)
 
 # --- Kernel -----------------------------------------------------------------
 
-$(BUILD)/obj/%.o: kernel/src/%.c
+# Alle Objekte hängen auch vom Makefile ab: ändern sich CFLAGS, wird alles neu gebaut.
+$(BUILD)/obj/%.o: kernel/src/%.c Makefile
 	@mkdir -p $(dir $@)
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+# .S = Assembler mit C-Präprozessor; gcc ruft dafür intern `as` auf
+$(BUILD)/obj/%.S.o: kernel/src/%.S Makefile
+	@mkdir -p $(dir $@)
+	$(CC) $(CPPFLAGS) -m64 -g -c $< -o $@
 
 $(KERNEL): $(OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@

@@ -1,0 +1,75 @@
+#include <stddef.h>
+#include "idt.h"
+#include "cpu.h"
+#include "gdt.h"
+#include "exceptions.h"
+#include "kprintf.h"
+
+/* Ein IDT-Eintrag ("Gate"), 16 Byte. Die Handler-Adresse ist auf drei Felder verteilt. */
+struct idt_entry {
+    uint16_t offset_low;
+    uint16_t selector;      // Code-Segment, in dem der Handler läuft
+    uint8_t  ist;           // 0 = aktueller Stack, 1..7 = Stack aus dem TSS
+    uint8_t  type_attr;     // 0x8E = present | Ring 0 | Interrupt Gate (Interrupts aus beim Eintritt)
+    uint16_t offset_mid;
+    uint32_t offset_high;
+    uint32_t reserved;
+} __attribute__((packed));
+
+struct idt_pointer {
+    uint16_t limit;
+    uint64_t base;
+} __attribute__((packed));
+
+extern const uint64_t isr_stub_table[256];   // aus isr.S
+
+static struct idt_entry idt[256];
+static interrupt_handler handlers[256];
+
+static void set_gate(uint8_t vector, uint64_t addr, uint8_t ist) {
+    idt[vector] = (struct idt_entry){
+        .offset_low  = addr & 0xFFFF,
+        .selector    = GDT_KERNEL_CODE,
+        .ist         = ist,
+        .type_attr   = 0x8E,
+        .offset_mid  = (addr >> 16) & 0xFFFF,
+        .offset_high = addr >> 32,
+    };
+}
+
+void idt_set_handler(uint8_t vector, interrupt_handler handler) {
+    handlers[vector] = handler;
+}
+
+/* Wird von isr_common (isr.S) für jeden Interrupt aufgerufen. */
+void interrupt_dispatch(struct interrupt_frame *frame) {
+    interrupt_handler h = handlers[frame->vector];
+    if (h != NULL) {
+        h(frame);
+    } else if (frame->vector < 32) {
+        // CR2 als Allererstes sichern: der nächste Page Fault überschreibt es.
+        // Auch bei #DF (8): oft war der erste Fehler ein Page Fault, dessen
+        // Adresse in CR2 steht — beim Stack-Überlauf der wichtigste Hinweis.
+        uint64_t v = frame->vector;
+        exception_fatal(frame, (v == 14 || v == 8) ? read_cr2() : 0);
+    } else {
+        // Achtung ab Etappe 4: echte Hardware-IRQs brauchen hier ein EOI an den
+        // Interrupt-Controller, sonst kommen keine weiteren Interrupts mehr.
+        kprintf("\x1b[33mWarnung:\x1b[0m unbehandelter Interrupt, Vektor %lu\n", frame->vector);
+    }
+}
+
+void idt_init(void) {
+    for (int v = 0; v < 256; v++) {
+        uint8_t ist = 0;
+        if (v == 8)  ist = IST_DOUBLE_FAULT;
+        if (v == 2)  ist = IST_NMI;
+        if (v == 18) ist = IST_MACHINE_CHECK;
+        set_gate((uint8_t)v, isr_stub_table[v], ist);
+    }
+
+    struct idt_pointer ptr = { .limit = sizeof(idt) - 1, .base = (uint64_t)idt };
+    __asm__ volatile ("lidt %0" : : "m"(ptr) : "memory");
+
+    exceptions_init();
+}

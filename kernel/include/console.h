@@ -19,6 +19,10 @@ bool console_init(struct limine_framebuffer *fb);
 void console_putc(char c);
 void console_clear(void);
 
+/* Für panic: Escape/UTF-8-Zustand verwerfen bzw. Bildschirmausgabe ganz abschalten. */
+void console_reset_parser(void);
+void console_disable(void);
+
 /* ANSI-Farbcodes zum Einbauen in Strings, z. B. kprintf(ANSI_RED "Fehler" ANSI_RESET) */
 #define ANSI_RESET   "\x1b[0m"
 #define ANSI_BOLD    "\x1b[1m"

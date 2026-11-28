@@ -148,6 +148,18 @@ static void put_codepoint(uint32_t cp) {
     con.col++;
 }
 
+void console_reset_parser(void) {
+    con.state = ST_NORMAL;
+    con.utf8_left = 0;
+    con.fg_idx = DEFAULT_FG;
+    con.bg_idx = BG_DEFAULT;
+    con.bright = false;
+}
+
+void console_disable(void) {
+    con.ready = false;
+}
+
 void console_clear(void) {
     fill_rect(0, 0, con.width, con.height, pixel(DEFAULT_BG_RGB));
     con.col = con.row = 0;
