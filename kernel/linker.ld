@@ -1,0 +1,66 @@
+/*
+ * Linker-Skript für den void-Kernel.
+ *
+ * Der Kernel liegt in der "higher half": in den obersten 2 GiB des
+ * virtuellen Adressraums (ab 0xffffffff80000000). Limine richtet das Paging
+ * so ein, dass unser ELF genau dort landet. -mcmodel=kernel in den CFLAGS
+ * passt dazu: der Compiler darf annehmen, dass aller Code und alle Daten in
+ * diesem Bereich liegen.
+ */
+
+OUTPUT_FORMAT(elf64-x86-64)
+ENTRY(kmain)
+
+/* Ein ELF-Segment pro Berechtigung: R (Requests), RX (Code), R (Konstanten), RW (Daten) */
+PHDRS
+{
+    limine_requests PT_LOAD FLAGS(4);
+    text            PT_LOAD FLAGS(5);
+    rodata          PT_LOAD FLAGS(4);
+    data            PT_LOAD FLAGS(6);
+}
+
+SECTIONS
+{
+    . = 0xffffffff80000000;
+
+    kernel_start = .;
+
+    /* Limine durchsucht diesen Bereich nach Requests (zwischen Start- und End-Marker). */
+    .limine_requests : {
+        KEEP(*(.limine_requests_start))
+        KEEP(*(.limine_requests))
+        KEEP(*(.limine_requests_end))
+    } :limine_requests
+
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
+
+    .text : {
+        *(.text .text.*)
+    } :text
+
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
+
+    .rodata : {
+        *(.rodata .rodata.*)
+    } :rodata
+
+    . = ALIGN(CONSTANT(MAXPAGESIZE));
+
+    .data : {
+        *(.data .data.*)
+    } :data
+
+    .bss : {
+        *(.bss .bss.*)
+        *(COMMON)
+    } :data
+
+    kernel_end = .;
+
+    /DISCARD/ : {
+        *(.eh_frame*)
+        *(.note .note.*)
+        *(.comment)
+    }
+}

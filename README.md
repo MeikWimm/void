@@ -1,0 +1,56 @@
+# void
+
+Ein minimales Hobby-Betriebssystem für x86_64, geschrieben in C, gebootet mit [Limine](https://github.com/limine-bootloader/limine).
+
+## Idee
+
+void ist bewusst **kein** Unix-Klon. Es kombiniert drei Ideen aus der OS-Forschung:
+
+1. **Software-Isolation statt Hardware-Isolation** — nach *Singularity* (Microsoft Research, 2007).
+   Programme laufen als verifizierter Bytecode in einer VM im Kernel, alle in einem gemeinsamen
+   Adressraum. Die VM garantiert die Isolation, nicht Ring 3 und Paging.
+2. **Capabilities** — nach *EROS* (SOSP 1999), seL4, KeyKOS.
+   Es gibt keine globalen Namen und keine User-IDs. Ein Programm kann nur das anfassen, wofür es
+   einen Handle besitzt.
+3. **Kein `fork()`** — nach *A fork() in the road* (HotOS 2019).
+   Ein Programm startet „im Nichts“ (void) und bekommt vom Erzeuger explizit nur die Handles,
+   die es braucht.
+
+## Bauen & Starten
+
+Voraussetzungen (Fedora): `gcc`, `binutils`, `make`, `git`, `xorriso`, `qemu-system-x86_64`, für UEFI zusätzlich `edk2-ovmf`.
+
+```sh
+make              # build/void.iso
+make run          # QEMU (BIOS), serielle Ausgabe im Terminal
+make run-uefi     # QEMU mit UEFI-Firmware
+make run-headless # ohne Fenster
+make debug        # QEMU wartet auf GDB an :1234
+```
+
+Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
+
+## Fahrplan
+
+| # | Etappe | Status |
+|---|---|---|
+| 0 | Toolchain, Build, Boot in QEMU (BIOS + UEFI) | ✅ |
+| 1 | Ausgabe: Text auf dem Framebuffer, `kprintf`, `panic` | |
+| 2 | CPU: GDT, IDT, Exceptions | |
+| 3 | Speicher: physischer Allocator, Paging, Kernel-Heap | |
+| 4 | Interrupts, Timer, Tastatur | |
+| 5 | Bytecode-VM (Programmformat, Verifier, Interpreter) | |
+| 6 | Capability-System (Handles, Rechte, Weitergabe) | |
+| 7 | Tasks ohne `fork`: explizit aufgebaut, Scheduler | |
+| 8 | Nachrichten zwischen Tasks | |
+| 9 | Shell als erstes VM-Programm | |
+
+## Aufbau
+
+```
+Makefile            Build, ISO, QEMU-Targets
+limine.conf         Boot-Menü
+kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
+kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
+kernel/src/         Kernel-Quellcode
+```

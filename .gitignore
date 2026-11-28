@@ -1,0 +1,4 @@
+build/
+limine/
+*.o
+*.d
