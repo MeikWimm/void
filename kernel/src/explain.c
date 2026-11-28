@@ -6,6 +6,11 @@
 #include "cpu.h"
 #include "font.h"
 #include "heap.h"
+#include "acpi.h"
+#include "apic.h"
+#include "idt.h"
+#include "keyboard.h"
+#include "timer.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -31,7 +36,19 @@ static const char *const titles[PH_COUNT] = {
     [PH_RECLAIM]  = "Bootloader-Speicher zurückholen",
     [PH_HEAP]     = "Heap: kmalloc und kfree",
     [PH_SELFTEST] = "Selbsttest der Speicherverwaltung",
+    [PH_ACPI]     = "ACPI: die Hardware-Beschreibung der Firmware",
+    [PH_APIC]     = "Interrupt-Controller: PIC aus, APIC an",
+    [PH_TIMER]    = "Timer: drei Uhren und eine Messung",
+    [PH_KEYBOARD] = "Tastatur: vom Tastendruck zum Zeichen",
     [PH_DONE]     = "Zusammenfassung",
+};
+
+/* Stabile Namen der Phasen für den Viewer (die Nummern verschieben sich, wenn Phasen dazukommen). */
+static const char *const keys[PH_COUNT] = {
+    [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
+    [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
+    [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -103,10 +120,37 @@ static const char *const intros[PH_COUNT] = {
         "  - Heap: unmögliche Größen ergeben NULL, Klassengrenzen, 2000 große Zyklen ohne Leck,\n"
         "    viele zufällige Objekte ohne Überlappung — und die Bilanz geht auf die Seite genau auf\n"
         "Ein Fehler hier wäre eine Kernel-Panic mit Stack-Trace.\n",
+    [PH_ACPI] =
+        "Woher weiß ein Betriebssystem, welche Hardware es gibt? Bei PCs beschreibt die Firmware das in den\n"
+        "ACPI-Tabellen. Limine gibt uns die Adresse der RSDP; die zeigt auf eine Liste aller Tabellen. Jede hat\n"
+        "eine Signatur aus 4 Buchstaben und eine Prüfsumme (alle Bytes zusammen ergeben 0). void braucht vorerst\n"
+        "nur die MADT (Signatur \"APIC\"): welche CPUs es gibt, wo die Interrupt-Controller liegen und welche\n"
+        "alten Interrupt-Leitungen auf andere umgebogen sind (\"Interrupt Source Overrides\").\n",
+    [PH_APIC] =
+        "Ein Interrupt ist die Art, wie ein Gerät die CPU unterbricht: \"Taste gedrückt!\", \"Zeit um!\".\n"
+        "Der PC von 1981 hatte dafür den 8259-PIC; heute gibt es pro CPU einen Local APIC und für die Geräte\n"
+        "einen I/O APIC. Der Weg eines Tastendrucks:\n"
+        "  Tastatur -> I/O APIC (Leitung -> Vektor) -> Local APIC -> CPU -> IDT[Vektor] -> isr.S -> Handler -> EOI\n"
+        "EOI (\"End of Interrupt\") sagt dem Local APIC: erledigt, der nächste darf kommen. Den alten PIC legt\n"
+        "void auf harmlose Vektoren um (er meldet sich sonst auf 8–15, mitten in den CPU-Exceptions) und\n"
+        "maskiert ihn komplett.\n",
+    [PH_TIMER] =
+        "Ein PC hat mehrere Uhren. Der PIT von 1981 ist langsam, aber seine Frequenz ist genau bekannt:\n"
+        "1.193.182 Hz. Der TSC zählt CPU-Takte — sehr fein, aber wie schnell, verrät niemand. Der Timer im\n"
+        "Local APIC kann Interrupts auslösen, seine Frequenz ist ebenfalls unbekannt. Also: PIT auf 10 ms\n"
+        "stellen, währenddessen TSC und APIC-Timer mitzählen lassen — und schon kennen wir beide Frequenzen.\n"
+        "Danach löst der APIC-Timer 100-mal pro Sekunde einen Interrupt aus, und alle Zeiten im Trace sind\n"
+        "ab jetzt in Mikrosekunden statt Takten.\n",
+    [PH_KEYBOARD] =
+        "Die Tastatur schickt keine Buchstaben, sondern Scancodes: eine Nummer pro Taste, beim Drücken\n"
+        "(\"make\") und beim Loslassen (\"break\" = make + 0x80). Manche Tasten (Pfeile, AltGr) schicken\n"
+        "vorher 0xE0. Der PS/2-Controller meldet jedes Byte über IRQ 1; der Handler in keyboard.c liest es\n"
+        "von Port 0x60 und übersetzt es — je nachdem, ob Shift, AltGr oder Caps Lock gerade gedrückt sind —\n"
+        "über Tabellen mit deutschem Layout in ein Zeichen (auch ä, ö, ü, ß).\n",
     [PH_DONE] =
-        "Das war der Weg von der Firmware bis hierher. Zeiten sind in CPU-Takten (rdtsc); in Etappe 4\n"
-        "misst der Timer, wie viele Takte eine Mikrosekunde sind. Die nächsten Etappen hängen hier ihre\n"
-        "Schritte an: Interrupts, dann die VM, Capabilities, Tasks und Nachrichten — bis zum ersten Programm.\n",
+        "Das war der Weg von der Firmware bis hierher: CPU, Speicher, Interrupts, Zeit und Eingabe stehen.\n"
+        "Die nächsten Etappen hängen hier ihre Schritte an: die VM, Capabilities, Tasks und Nachrichten —\n"
+        "bis zum ersten Programm.\n",
 };
 
 static void header(enum phase p) {
@@ -122,7 +166,7 @@ static void section(const char *title) {
 }
 
 static void events_of(enum phase p) {
-    section("Aufgezeichnete Ereignisse (Takte seit Start)");
+    section(trace_tsc_hz() ? "Aufgezeichnete Ereignisse (Zeit seit Start)" : "Aufgezeichnete Ereignisse (CPU-Takte seit Start)");
     int shown = 0;
     for (size_t i = 0; i < trace_count(); i++) {
         const struct trace_event *e = trace_get(i);
@@ -151,8 +195,30 @@ static void drain_input(void) {
 }
 
 /* Wartet auf eine Taste. Rückgabe true = "q": nicht mehr anhalten. */
+static void drain_keyboard(void) {
+    while (keyboard_getc() >= 0 || keyboard_get_scancode() >= 0) {
+    }
+}
+
 static bool wait_key(void) {
     kprintf("\n" ANSI_GRAY "[Enter/Leertaste] weiter    [q] ohne Anhalten zu Ende booten" ANSI_RESET);
+    if (keyboard_ready()) {
+        // Ab Etappe 4 gehört Port 0x60 dem Interrupt-Handler — wir lesen seinen Puffer.
+        drain_keyboard();
+        while (serial_poll() >= 0) {
+        }
+        for (;;) {
+            int32_t c = keyboard_getc();
+            if (c >= 0) {
+                return c == 'q' || c == 'Q';
+            }
+            int s = serial_poll();
+            if (s >= 0) {
+                return s == 'q' || s == 'Q';
+            }
+            __asm__ volatile ("hlt");       // bis zum nächsten Interrupt schlafen (Timer weckt alle 10 ms)
+        }
+    }
     drain_input();
     for (;;) {
         uint8_t st = inb(PS2_STATUS);
@@ -576,8 +642,146 @@ static void page_selftest(void) {
             ps.free_pages, vmm_pt_pages());
 }
 
+static void page_acpi(void) {
+    const struct acpi_info *ai = acpi_info();
+    section("Zustand");
+    if (!ai->present) {
+        kprintf("  keine ACPI-Tabellen gefunden\n");
+        return;
+    }
+    kprintf("  RSDP bei phys %#lx, ACPI-Revision %u (%s), Hersteller \"%s\"\n", ai->rsdp_phys, ai->revision,
+            ai->revision >= 2 ? "XSDT mit 64-Bit-Zeigern" : "RSDT mit 32-Bit-Zeigern", ai->oem);
+    kprintf("  %d Tabellen:", ai->ntables);
+    for (int i = 0; i < ai->ntables; i++) {
+        kprintf(" %s", ai->tables[i]);
+    }
+    kprintf("\n");
+    section("MADT");
+    kprintf("  Local APIC bei phys %#lx; %d CPU(s) mit APIC-ID:", ai->lapic_phys, ai->ncpus);
+    for (int i = 0; i < ai->ncpus; i++) {
+        kprintf(" %u", ai->cpu_apic_ids[i]);
+    }
+    kprintf("\n  alter 8259-PIC vorhanden: %s\n", ai->has_8259 ? "ja (void schaltet ihn ab)" : "nein");
+    for (int i = 0; i < ai->nioapics; i++) {
+        kprintf("  I/O APIC %u bei phys %#lx, zuständig ab GSI %u\n", ai->ioapics[i].id, ai->ioapics[i].phys,
+                ai->ioapics[i].gsi_base);
+    }
+    for (int i = 0; i < ai->nisos; i++) {
+        const struct acpi_iso *o = &ai->isos[i];
+        unsigned pol = o->flags & 3, trig = (o->flags >> 2) & 3;
+        kprintf("  Override: ISA-IRQ %2u -> GSI %2u  %s, %s%s\n", o->irq, o->gsi,
+                pol == 3 ? "aktiv-low" : pol == 1 ? "aktiv-high" : "Polarität Standard",
+                trig == 3 ? "pegelgesteuert" : trig == 1 ? "flankengesteuert" : "Trigger Standard",
+                o->irq == 0 ? "   (der PIT hängt nicht an Leitung 0!)" : "");
+    }
+}
+
+static void page_apic(void) {
+    const struct apic_state *as = apic_state();
+    section("Zustand");
+    kprintf("  8259-PIC     %s\n", as->pic_masked ? "umgelegt auf 0xE0–0xEF, alle 16 Leitungen maskiert" : "?");
+    kprintf("  Local APIC   phys %#lx, ID %u, Version %#x, max. LVT-Einträge %u\n", as->lapic_phys, as->lapic_id,
+            as->lapic_version & 0xFF, ((as->lapic_version >> 16) & 0xFF) + 1);
+    kprintf("               SVR = %#x: APIC %s, Phantom-Vektor %#x\n", as->svr,
+            (as->svr & (1 << 8)) ? "eingeschaltet" : "AUS", as->svr & 0xFF);
+    kprintf("  I/O APIC     phys %#lx, ID %u, %u Leitungen (alle maskiert, bis ein Treiber eine freischaltet)\n",
+            as->ioapic_phys, as->ioapic_id, as->ioapic_entries);
+    section("Vektoren, die void jetzt benutzt");
+    kprintf("  0x00–0x1F  CPU-Exceptions (Etappe 2)\n"
+            "  0x21       Tastatur (ISA-IRQ 1 über den I/O APIC) — nächster Schritt\n"
+            "  0x40       Timer im Local APIC — übernächster Schritt\n"
+            "  0xE0–0xEF  alter PIC (maskiert; kommt höchstens als Phantom, dann ohne EOI)\n"
+            "  0xFF       Phantom-Interrupt des Local APIC (ohne EOI)\n");
+    kprintf("  Die Speicherseiten der APIC-Register sind ungecacht gemappt: jeder Zugriff muss am Chip ankommen.\n");
+}
+
+static void page_timer(void) {
+    uint64_t hz = timer_tsc_hz();
+    section("Messung gegen den PIT (10 ms)");
+    kprintf("  TSC         %lu Hz  = %lu.%02lu GHz  -> 1 µs = %lu Takte\n", hz, hz / 1000000000,
+            hz / 10000000 % 100, hz / 1000000);
+    kprintf("  APIC-Timer  %lu Hz (nach Teiler 16)  -> Startwert %lu für %d Interrupts pro Sekunde\n",
+            timer_lapic_hz(), timer_lapic_hz() / TIMER_HZ, TIMER_HZ);
+    section("Probe: 200 ms schlafen (hlt bis zum nächsten Timer-Interrupt) und mit dem TSC nachmessen");
+    uint64_t t0 = trace_now(), k0 = timer_ticks();
+    timer_sleep_ms(200);
+    uint64_t us = trace_tsc_to_us(trace_now() - t0);
+    kprintf("  gemessen: %lu.%03lu ms, %lu Timer-Interrupts dazwischen\n", us / 1000, us % 1000, timer_ticks() - k0);
+    kprintf("  Uhr seit dem Start: %lu.%03lu s\n", timer_now_us() / 1000000, timer_now_us() / 1000 % 1000);
+}
+
+static const char *key_name(uint8_t sc) {
+    static const char *const names[0x59] = {
+        [0x01] = "Esc", [0x0E] = "Rücktaste", [0x0F] = "Tab", [0x1C] = "Enter", [0x1D] = "Strg",
+        [0x2A] = "Shift links", [0x36] = "Shift rechts", [0x38] = "Alt", [0x39] = "Leertaste",
+        [0x3A] = "Caps Lock", [0x48] = "Pfeil hoch", [0x50] = "Pfeil runter", [0x4B] = "Pfeil links",
+        [0x4D] = "Pfeil rechts",
+    };
+    return (sc & 0x7F) < 0x59 ? names[sc & 0x7F] : NULL;
+}
+
+static void page_keyboard(void) {
+    const struct apic_state *as = apic_state();
+    uint8_t cfg = keyboard_config();
+    section("Zustand");
+    if (!keyboard_ready()) {
+        kprintf("  keine PS/2-Tastatur gefunden\n");
+        return;
+    }
+    kprintf("  Controller-Konfiguration %#04x: IRQ 1 %s, IRQ 12 (Maus) %s, Übersetzung in Satz 1 %s\n", cfg,
+            (cfg & 1) ? "an" : "aus", (cfg & 2) ? "an" : "aus", (cfg & 0x40) ? "an" : "aus");
+    uint64_t r = as->kbd_redirection;
+    kprintf("  ISA-IRQ %u -> GSI %u -> Vektor %#x, I/O-APIC-Eintrag %#lx\n", as->kbd_irq, as->kbd_gsi,
+            as->kbd_vector, r);
+    kprintf("     = Vektor %#lx, %s, %s, an APIC-ID %lu, %s\n", r & 0xFF,
+            (r & (1 << 15)) ? "pegelgesteuert" : "flankengesteuert", (r & (1 << 13)) ? "aktiv-low" : "aktiv-high",
+            r >> 56, (r & (1 << 16)) ? "MASKIERT" : "freigeschaltet");
+
+    section("Ausprobieren: drück ein paar Tasten (Enter = weiter)");
+    kprintf(ANSI_GRAY "  Scancode   Bedeutung" ANSI_RESET "\n");
+    drain_keyboard();
+    int shown = 0;
+    bool e0 = false;
+    for (;;) {
+        int32_t sc = keyboard_get_scancode();
+        if (sc < 0) {
+            int s = serial_poll();                      // im Terminal geht nur "weiter"
+            if (s == '\r' || s == '\n' || s == ' ') {
+                break;
+            }
+            __asm__ volatile ("hlt");
+            continue;
+        }
+        if (shown++ < 14) {
+            const char *n = key_name((uint8_t)sc);
+            if (sc == 0xE0) {
+                kprintf("  %#04x       Vorsilbe: die nächste Taste ist eine \"erweiterte\"\n", sc);
+            } else {
+                kprintf("  %#04x       %s %s%s", sc, (sc & 0x80) ? "losgelassen:" : "gedrückt:   ",
+                        n ? n : "Zeichentaste", e0 ? " (erweitert)" : "");
+                int32_t c = keyboard_getc();    // was der Treiber daraus gemacht hat
+                if (c >= 0x20 && c < 0x110000) {
+                    char u[5];
+                    utf8_encode((uint32_t)c, u);
+                    kprintf("  -> '%s'", u);
+                }
+                kprintf("\n");
+            }
+        }
+        bool enter = (sc == 0x1C) && !e0;
+        e0 = sc == 0xE0;
+        if (enter || (sc == 0x1C && e0)) {
+            break;
+        }
+    }
+    // gedrückte Zeichen dieser Seite nicht an die nächste weiterreichen
+    timer_sleep_ms(50);
+    drain_keyboard();
+}
+
 static void page_done(void) {
-    section("Zeitleiste");
+    bool us = trace_tsc_hz() != 0;
+    section(us ? "Zeitleiste (Mikrosekunden)" : "Zeitleiste (CPU-Takte)");
     kprintf(ANSI_GRAY "  %-3s %-44s %14s %14s %10s" ANSI_RESET "\n", "#", "Phase", "Start", "Dauer", "Ereign.");
     kprintf("  %-3d %-44s %14s %14s %10s\n", 1, titles[PH_FIRMWARE], "-", "nicht messbar", "-");
     for (int p = PH_ENTRY; p < PH_COUNT; p++) {
@@ -593,11 +797,13 @@ static void page_done(void) {
         for (size_t i = 0; i < trace_count(); i++) {
             n += trace_get(i)->phase == p;
         }
+        uint64_t s = us ? trace_tsc_to_us(start) : start;
         if (next != ~0ULL) {
-            kprintf("  %-3d %-44s %14lu %14lu %10lu\n", p + 1, titles[p], start,
-                    next - start - trace_phase_paused(p), (uint64_t)n);
+            uint64_t d = next - start - trace_phase_paused(p);
+            kprintf("  %-3d %-44s %14lu %14lu %10lu\n", p + 1, titles[p], s, us ? trace_tsc_to_us(d) : d,
+                    (uint64_t)n);
         } else {
-            kprintf("  %-3d %-44s %14lu %14s %10lu\n", p + 1, titles[p], start, "-", (uint64_t)n);
+            kprintf("  %-3d %-44s %14lu %14s %10lu\n", p + 1, titles[p], s, "-", (uint64_t)n);
         }
     }
     kprintf("\n  %lu Ereignisse aufgezeichnet%s\n", (uint64_t)trace_count(),
@@ -626,7 +832,7 @@ void explain_step(enum phase p) {
         return;
     }
     // Anzeigen und Warten zählt nicht zur Laufzeit der Phase, in der wir gerade sind.
-    uint64_t t0 = rdtsc();
+    uint64_t t0 = trace_now();
     header(p);
     kprintf("%s", intros[p]);
     switch (p) {
@@ -641,6 +847,10 @@ void explain_step(enum phase p) {
     case PH_RECLAIM:  page_reclaim();  break;
     case PH_HEAP:     page_heap();     break;
     case PH_SELFTEST: page_selftest(); break;
+    case PH_ACPI:     page_acpi();     break;
+    case PH_APIC:     page_apic();     break;
+    case PH_TIMER:    page_timer();    break;
+    case PH_KEYBOARD: page_keyboard(); break;
     case PH_DONE:     page_done();     break;
     default: break;
     }
@@ -649,7 +859,12 @@ void explain_step(enum phase p) {
     }
     if (p == PH_DONE) {
         kprintf("\n");
+        trace_add_pause(trace_now() - t0);
         return;     // letzte Seite bleibt einfach stehen
+    }
+    if (p == PH_KEYBOARD) {
+        trace_add_pause(trace_now() - t0);
+        return;     // die Seite hat schon selbst auf Enter gewartet
     }
     if (wait_key()) {
         skip_rest = true;
@@ -661,7 +876,7 @@ void explain_step(enum phase p) {
         __asm__ volatile ("pause");
     }
     drain_input();
-    trace_add_pause(rdtsc() - t0);
+    trace_add_pause(trace_now() - t0);
 }
 
 /* ===== Export für den HTML-Viewer ==========================================
@@ -748,7 +963,7 @@ void explain_export(bool crashed) {
     jraw(",\"phases\":[");
     for (int p = 0; p < PH_COUNT; p++) {
         uint64_t start = trace_phase_start(p);
-        jf("%s{\"id\":%d,\"title\":", p ? "," : "", p);
+        jf("%s{\"id\":%d,\"key\":\"%s\",\"title\":", p ? "," : "", p, keys[p]);
         jstr(titles[p]);
         jraw(",\"intro\":");
         jstr(intros[p]);
@@ -824,5 +1039,42 @@ void explain_export(bool crashed) {
     jf("\"heap_slabs\":%lu,\"heap_small\":%lu,\"heap_large\":%lu,", hs.slabs, hs.small_objects,
        hs.large_objects);
     jf("\"bitmap_phys\":\"%#lx\",\"bitmap_bytes\":%lu}", bphys, bbytes);
+
+    // Etappe 4: Hardware, Interrupts, Zeit, Eingabe
+    jf(",\"tsc_hz\":%lu", trace_tsc_hz());
+    const struct acpi_info *ai = acpi_info();
+    jf(",\"acpi\":{\"present\":%s,\"revision\":%u,\"oem\":", ai->present ? "true" : "false", ai->revision);
+    jstr(ai->oem);
+    jf(",\"rsdp\":\"%#lx\",\"lapic\":\"%#lx\",\"has_8259\":%s,\"tables\":[", ai->rsdp_phys, ai->lapic_phys,
+       ai->has_8259 ? "true" : "false");
+    for (int i = 0; i < ai->ntables; i++) {
+        jf("%s\"%s\"", i ? "," : "", ai->tables[i]);
+    }
+    jraw("],\"cpus\":[");
+    for (int i = 0; i < ai->ncpus; i++) {
+        jf("%s%u", i ? "," : "", ai->cpu_apic_ids[i]);
+    }
+    jraw("],\"ioapics\":[");
+    for (int i = 0; i < ai->nioapics; i++) {
+        jf("%s{\"id\":%u,\"phys\":\"%#lx\",\"gsi_base\":%u}", i ? "," : "", ai->ioapics[i].id,
+           ai->ioapics[i].phys, ai->ioapics[i].gsi_base);
+    }
+    jraw("],\"isos\":[");
+    for (int i = 0; i < ai->nisos; i++) {
+        jf("%s{\"irq\":%u,\"gsi\":%u,\"flags\":%u}", i ? "," : "", ai->isos[i].irq, ai->isos[i].gsi,
+           ai->isos[i].flags);
+    }
+    jraw("]}");
+    const struct apic_state *as = apic_state();
+    jf(",\"apic\":{\"lapic_phys\":\"%#lx\",\"lapic_id\":%u,\"lapic_version\":\"%#x\",\"svr\":\"%#x\",",
+       as->lapic_phys, as->lapic_id, as->lapic_version, as->svr);
+    jf("\"ioapic_phys\":\"%#lx\",\"ioapic_entries\":%u,\"pic_masked\":%s,", as->ioapic_phys,
+       as->ioapic_entries, as->pic_masked ? "true" : "false");
+    jf("\"kbd_irq\":%u,\"kbd_gsi\":%u,\"kbd_vector\":%u,\"kbd_redirection\":\"%#lx\",\"spurious\":%lu}",
+       as->kbd_irq, as->kbd_gsi, as->kbd_vector, as->kbd_redirection, idt_spurious_count());
+    jf(",\"timer\":{\"tsc_hz\":%lu,\"lapic_hz\":%lu,\"hz\":%d,\"ticks\":%lu,\"uptime_us\":%lu}",
+       timer_tsc_hz(), timer_lapic_hz(), TIMER_HZ, timer_ticks(), timer_now_us());
+    jf(",\"keyboard\":{\"ready\":%s,\"config\":%u,\"irqs\":%lu}", keyboard_ready() ? "true" : "false",
+       keyboard_config(), keyboard_irqs());
     jraw("}\n@@VOID-TRACE-END@@\n");
 }

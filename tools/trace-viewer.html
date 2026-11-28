@@ -92,6 +92,13 @@ const $ = (tag, attrs = {}, ...kids) => {
   return el;
 };
 const fmt = n => Number(n).toLocaleString("de-DE");
+/* Zeit: Takte -> µs/ms, sobald der Kernel die TSC-Frequenz gemessen hat (ab Etappe 4) */
+function dur(cycles) {
+  if (!TRACE.tsc_hz) return fmt(cycles) + " Takte";
+  const us = cycles / TRACE.tsc_hz * 1e6;
+  return us >= 1000 ? (us / 1000).toLocaleString("de-DE", { maximumFractionDigits: 2 }) + " ms"
+                    : us.toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " µs";
+}
 const B = h => BigInt(h);
 const bit = (v, b) => ((B(v) >> BigInt(b)) & 1n) === 1n;
 const hex = v => "0x" + B(v).toString(16);
@@ -153,14 +160,14 @@ function render() {
         $("span", { class: "n" }, i + 1), $("span", { class: "t" }, p.title),
         d == null ? null : $("div", { class: "bar", style: `width:${Math.max(1, w * 100)}%` }),
         $("span", { class: "d" }, d == null ? (i === 0 ? "nicht messbar (vor void)" : "—")
-                                            : `${fmt(d)} Takte · ${n} Ereignis${n === 1 ? "" : "se"}`));
+                                            : `${dur(d)} · ${n} Ereignis${n === 1 ? "" : "se"}`));
     }));
   }
   left.append(list, $("div", { class: "toggle" }, $("label", {},
     $("input", { type: "checkbox", checked: "", onchange: e => { logScale = e.target.checked; drawList(current); } }),
     " logarithmische Balken (Dauern unterscheiden sich um Faktor 1000)")),
     $("p", { class: "dim", style: "font-size:12.5px" },
-      "Dauer = reine Rechenzeit in CPU-Takten (rdtsc), ohne die Zeit, die der Schritt-Modus auf eine Taste wartet."));
+      "Dauer = reine Rechenzeit (gemessen mit dem TSC), ohne die Zeit, die der Schritt-Modus auf eine Taste wartet."));
   main.append(left);
 
   // --- rechts: Details der gewählten Phase
@@ -174,7 +181,7 @@ function render() {
     detail.replaceChildren(
       $("h2", {}, `Schritt ${i + 1} · ${p.title}`),
       $("div", { class: "intro" }, p.intro.trimEnd()),
-      ...(VIEWS[i] ? VIEWS[i]() : []),
+      ...(VIEWS[p.key] ? VIEWS[p.key]() : []),
       $("h3", {}, "Ereignisse dieser Phase"),
       eventTable(T.events.filter(e => e.phase === i)));
   }
@@ -225,10 +232,10 @@ function withSymbols(text) {
 function eventTable(evs, withPhase) {
   if (!evs.length) return $("div", { class: "dim" }, "(keine)");
   return $("table", {},
-    $("tr", {}, $("th", {}, "#"), $("th", {}, "Takte"), withPhase ? $("th", {}, "Phase") : null,
+    $("tr", {}, $("th", {}, "#"), $("th", {}, TRACE.tsc_hz ? "Zeit" : "Takte"), withPhase ? $("th", {}, "Phase") : null,
       $("th", {}, ""), $("th", {}, "Ereignis")),
     ...evs.map(e => $("tr", {},
-      $("td", { class: "m dim" }, e.seq), $("td", { class: "m dim" }, fmt(e.tsc)),
+      $("td", { class: "m dim" }, e.seq), $("td", { class: "m dim" }, TRACE.tsc_hz ? dur(e.tsc) : fmt(e.tsc)),
       withPhase ? $("td", { class: "dim" }, TRACE.phases[e.phase].title) : null,
       $("td", {}, $("span", { class: "cat cat-" + e.cat }, e.cat)),
       $("td", {}, ...withSymbols(e.text)))));
@@ -268,7 +275,7 @@ function stats(pairs) {
 
 // Pro Phase eine passende Ansicht (Index = enum phase in trace.h)
 const VIEWS = {
-  0: () => {
+  firmware: () => {
     const e = TRACE.entry;
     return [$("h3", {}, "CPU-Zustand beim Eintritt (von Limine übergeben)"),
       $("div", { class: "reg" }, `CR0 = ${e.cr0}`),
@@ -285,9 +292,9 @@ const VIEWS = {
       stats([["RSP (Limines Stack)", e.rsp], ["CR3 (Limines Tabellen)", e.cr3], ["HHDM", TRACE.hhdm],
              ["Kernel", `${TRACE.kernel_virt} = phys ${TRACE.kernel_phys}`]])];
   },
-  1: () => [$("h3", {}, "Stack"), stats([["Limines Stack beim Eintritt", TRACE.entry.rsp],
+  entry: () => [$("h3", {}, "Stack"), stats([["Limines Stack beim Eintritt", TRACE.entry.rsp],
     ["danach", "eigener 64-KiB-Stack in .kstack, darunter eine ungemappte Guard-Seite"]])],
-  2: () => {
+  gdt: () => {
     const ent = TRACE.gdt.entries.map(B);
     const rows = [];
     for (let i = 0; i < ent.length; i++) {
@@ -308,12 +315,12 @@ const VIEWS = {
       $("table", {}, $("tr", {}, $("th", {}, "Selektor"), $("th", {}, "Roh"), $("th", {}, "Bedeutung")),
         ...rows.map(r => $("tr", {}, $("td", { class: "m" }, r[0]), $("td", { class: "m dim" }, r[1]), $("td", {}, r[2]))))];
   },
-  3: () => [$("h3", {}, "Interrupt-Frame (struct interrupt_frame)"),
+  idt: () => [$("h3", {}, "Interrupt-Frame (struct interrupt_frame)"),
     $("table", {}, $("tr", {}, $("th", {}, "von"), $("th", {}, "Inhalt")),
       $("tr", {}, $("td", {}, "CPU"), $("td", { class: "m" }, "ss, rsp, rflags, cs, rip")),
       $("tr", {}, $("td", {}, "Stub (isr.S)"), $("td", { class: "m" }, "Fehlercode (oder 0), Vektor")),
       $("tr", {}, $("td", {}, "Stub (isr.S)"), $("td", { class: "m" }, "rax … r15 (15 Register)")))],
-  4: () => {
+  bootinfo: () => {
     let top = 0n, ram = 0n;
     for (const r of TRACE.memmap) {
       const e = B(r.base) + B(r.length);
@@ -328,13 +335,13 @@ const VIEWS = {
         ...TRACE.memmap.map(r => $("tr", {}, $("td", { class: "m" }, hex(r.base)), $("td", { class: "m" }, hex(B(r.base) + B(r.length) - 1n)),
           $("td", { class: "m" }, size(B(r.length))), $("td", {}, $("span", { style: `color:${TYPE_COLOR[r.type]}` }, "■ "), r.name))))];
   },
-  6: () => {
+  pmm: () => {
     const s = TRACE.stats;
     return [$("h3", {}, "PMM"), stats([["Bitmap", `phys ${s.bitmap_phys}, ${fmt(s.bitmap_bytes)} Byte`],
       ["verwaltet", `${fmt(s.pmm_total)} Seiten (${size(s.pmm_total * 4096)})`],
       ["frei (Ende des Starts)", `${fmt(s.pmm_free)} Seiten (${size(s.pmm_free * 4096)})`]])];
   },
-  7: () => {
+  vmm: () => {
     const v = TRACE.vmm, s = TRACE.stats;
     return [$("h3", {}, "Gleiche Adresse, alte und neue Tabellen"),
       $("table", {}, $("tr", {}, $("th", {}, "Was"), $("th", {}, "Adresse"), $("th", {}, "Limine"), $("th", {}, "void")),
@@ -346,19 +353,74 @@ const VIEWS = {
              ["Mappings", `${fmt(s.maps_2m)} × 2 MiB, ${fmt(s.maps_4k)} × 4 KiB`],
              ["Seitentabellen", `${fmt(s.pt_pages)} Seiten`]])];
   },
-  8: () => [$("h3", {}, "Zurückgeholt"), stats([["Bootloader-Speicher", size(TRACE.stats.reclaimed)]])],
-  9: () => {
+  reclaim: () => [$("h3", {}, "Zurückgeholt"), stats([["Bootloader-Speicher", size(TRACE.stats.reclaimed)]])],
+  heap: () => {
     const s = TRACE.stats;
     return [$("h3", {}, "Heap am Ende des Starts"), stats([["Slab-Seiten", fmt(s.heap_slabs)],
       ["kleine Objekte", fmt(s.heap_small)], ["große Objekte", fmt(s.heap_large)]])];
   },
-  11: () => {
+  acpi: () => {
+    const a = TRACE.acpi;
+    if (!a || !a.present) return [$("p", { class: "dim" }, "Keine ACPI-Daten im Trace.")];
+    const pol = f => ({ 1: "aktiv-high", 3: "aktiv-low" })[f & 3] || "Polarität Standard";
+    const trig = f => ({ 1: "flankengesteuert", 3: "pegelgesteuert" })[(f >> 2) & 3] || "Trigger Standard";
+    return [$("h3", {}, "Tabellen"),
+      stats([["RSDP", `${a.rsdp} (Revision ${a.revision}, ${a.revision >= 2 ? "XSDT" : "RSDT"})`], ["Hersteller", a.oem],
+             ["Tabellen", a.tables.join("  ")]]),
+      $("h3", {}, "MADT"),
+      stats([["Local APIC", a.lapic], ["CPUs (APIC-IDs)", a.cpus.join(", ")], ["alter 8259-PIC", a.has_8259 ? "vorhanden" : "nein"],
+             ...a.ioapics.map(io => [`I/O APIC ${io.id}`, `${io.phys}, ab GSI ${io.gsi_base}`])]),
+      $("h3", {}, "Interrupt Source Overrides"),
+      a.isos.length ? $("table", {}, $("tr", {}, $("th", {}, "ISA-IRQ"), $("th", {}, "GSI"), $("th", {}, "Polarität"), $("th", {}, "Trigger")),
+        ...a.isos.map(o => $("tr", {}, $("td", { class: "m" }, o.irq), $("td", { class: "m" }, o.gsi), $("td", {}, pol(o.flags)), $("td", {}, trig(o.flags)))))
+        : $("p", { class: "dim" }, "keine")];
+  },
+  apic: () => {
+    const a = TRACE.apic;
+    if (!a) return [];
+    const svr = parseInt(a.svr, 16), ver = parseInt(a.lapic_version, 16);
+    return [$("h3", {}, "Weg eines Interrupts"),
+      $("div", { class: "m", style: "line-height:2" }, "Gerät → I/O APIC → Local APIC → CPU → IDT[Vektor] → isr.S → Handler → EOI"),
+      $("h3", {}, "Zustand"),
+      stats([["8259-PIC", a.pic_masked ? "umgelegt auf 0xE0–0xEF, alle Leitungen maskiert" : "?"],
+             ["Local APIC", `${a.lapic_phys}, ID ${a.lapic_id}, Version 0x${(ver & 0xff).toString(16)}, ${((ver >> 16) & 0xff) + 1} LVT-Einträge`],
+             ["SVR", `${a.svr}: APIC ${svr & 0x100 ? "an" : "AUS"}, Phantom-Vektor 0x${(svr & 0xff).toString(16)}`],
+             ["I/O APIC", `${a.ioapic_phys}, ${a.ioapic_entries} Leitungen`],
+             ["Phantom-Interrupts", fmt(a.spurious)]]),
+      $("h3", {}, "Vektoren"),
+      $("table", {}, $("tr", {}, $("th", {}, "Vektor"), $("th", {}, "Wofür")),
+        ...[["0x00–0x1F", "CPU-Exceptions"], ["0x21", "Tastatur (ISA-IRQ 1 über den I/O APIC)"], ["0x40", "Timer im Local APIC"],
+            ["0xE0–0xEF", "alter PIC (maskiert, nur Phantome, kein EOI)"], ["0xFF", "Phantom des Local APIC (kein EOI)"]]
+          .map(([v, w]) => $("tr", {}, $("td", { class: "m" }, v), $("td", {}, w))))];
+  },
+  timer: () => {
+    const t = TRACE.timer;
+    if (!t) return [];
+    return [$("h3", {}, "Messung gegen den PIT"),
+      stats([["TSC", `${fmt(t.tsc_hz)} Hz (${(t.tsc_hz / 1e9).toLocaleString("de-DE", { maximumFractionDigits: 3 })} GHz)`],
+             ["APIC-Timer", `${fmt(t.lapic_hz)} Hz nach Teiler 16 → Startwert ${fmt(Math.floor(t.lapic_hz / t.hz))}`],
+             ["Interrupts", `${t.hz} pro Sekunde, bis zum Export ${fmt(t.ticks)}`],
+             ["Uhr beim Export", (t.uptime_us / 1e6).toLocaleString("de-DE", { maximumFractionDigits: 3 }) + " s"]])];
+  },
+  keyboard: () => {
+    const k = TRACE.keyboard, a = TRACE.apic;
+    if (!k || !k.ready) return [$("p", { class: "dim" }, "Keine Tastatur.")];
+    const r = B(a.kbd_redirection);
+    return [$("h3", {}, "PS/2-Controller"),
+      bits([["IRQ 1", (k.config & 1) !== 0, "Tastatur meldet sich per Interrupt"], ["IRQ 12", (k.config & 2) !== 0, "Maus (nicht benutzt)"],
+            ["Satz 1", (k.config & 0x40) !== 0, "Controller übersetzt in die alten PC/XT-Scancodes"]]),
+      $("h3", {}, "Routing"),
+      stats([["Weg", `ISA-IRQ ${a.kbd_irq} → GSI ${a.kbd_gsi} → Vektor 0x${a.kbd_vector.toString(16)}`],
+             ["I/O-APIC-Eintrag", `${a.kbd_redirection}: ${(r >> 15n) & 1n ? "pegel" : "flanken"}gesteuert, aktiv-${(r >> 13n) & 1n ? "low" : "high"}, ${(r >> 16n) & 1n ? "MASKIERT" : "frei"}, an APIC-ID ${r >> 56n}`],
+             ["Tastatur-Interrupts", fmt(k.irqs)]])];
+  },
+  done: () => {
     const durs = phaseDurations();
     return [$("h3", {}, "Zeitleiste"), $("table", {},
-      $("tr", {}, $("th", {}, "#"), $("th", {}, "Phase"), $("th", {}, "Start (Takte)"), $("th", {}, "Dauer (Takte)")),
+      $("tr", {}, $("th", {}, "#"), $("th", {}, "Phase"), $("th", {}, "Start"), $("th", {}, "Dauer")),
       ...TRACE.phases.map((p, i) => $("tr", {}, $("td", { class: "m dim" }, i + 1), $("td", {}, p.title),
-        $("td", { class: "m" }, p.start == null ? "—" : fmt(p.start)),
-        $("td", { class: "m" }, durs[i] == null ? "—" : fmt(durs[i])))))];
+        $("td", { class: "m" }, p.start == null ? "—" : dur(p.start)),
+        $("td", { class: "m" }, durs[i] == null ? "—" : dur(durs[i])))))];
   },
 };
 

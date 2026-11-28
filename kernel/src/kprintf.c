@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "kprintf.h"
 #include "console.h"
+#include "cpu.h"
 #include "serial.h"
 
 /*
@@ -229,7 +230,12 @@ static void emit_console(char c, void *ctx) {
 }
 
 int kvprintf(const char *fmt, va_list ap) {
-    return format(emit_console, NULL, fmt, ap);
+    // Interrupts aus: sonst könnte eine Ausgabe aus einem Handler mitten in
+    // diese hineinplatzen (z. B. in eine halbe Farb-Escape-Sequenz).
+    uint64_t f = irq_save();
+    int n = format(emit_console, NULL, fmt, ap);
+    irq_restore(f);
+    return n;
 }
 
 int kprintf(const char *fmt, ...) {

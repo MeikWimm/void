@@ -85,8 +85,8 @@ __attribute__((noinline)) static void panicking_handler(struct interrupt_frame *
 }
 
 __attribute__((noinline)) static void test_intpanic(void) {
-    idt_set_handler(0x40, panicking_handler);
-    __asm__ volatile ("int $0x40");
+    idt_set_handler(0x50, panicking_handler);
+    __asm__ volatile ("int $0x50");
 }
 
 /* Wie intpanic, aber Vektor 2 (NMI) läuft auf eigenem IST-Stack: der Trace muss den Stack wechseln. */

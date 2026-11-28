@@ -64,3 +64,30 @@ static inline uint16_t read_tr(void) {
     __asm__ volatile ("str %0" : "=r"(v));
     return v;
 }
+
+/*
+ * Kritische Abschnitte: solange nur eine CPU läuft, reicht es, Interrupts kurz
+ * abzuschalten. irq_save() merkt sich, ob sie vorher an waren — so kann man
+ * solche Abschnitte schachteln, ohne aus Versehen Interrupts einzuschalten.
+ *
+ *     uint64_t f = irq_save();  ... nichts darf dazwischenfunken ...  irq_restore(f);
+ */
+static inline uint64_t irq_save(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    return flags;
+}
+
+static inline void irq_restore(uint64_t flags) {
+    if (flags & (1 << 9)) {     // IF war gesetzt
+        __asm__ volatile ("sti" : : : "memory");
+    }
+}
+
+static inline void irq_enable(void)  { __asm__ volatile ("sti" : : : "memory"); }
+static inline void irq_disable(void) { __asm__ volatile ("cli" : : : "memory"); }
+static inline bool irq_enabled(void) {
+    uint64_t flags;
+    __asm__ volatile ("pushfq; popq %0" : "=r"(flags));
+    return flags & (1 << 9);
+}

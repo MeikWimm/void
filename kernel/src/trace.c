@@ -14,6 +14,7 @@ static enum phase         current = PH_FIRMWARE;
 static uint64_t           phase_start[PH_COUNT];
 static uint64_t           phase_paused[PH_COUNT];
 static struct entry_state entry;
+static uint64_t           tsc_hz;
 
 void trace_init(void) {
     tsc0 = rdtsc();
@@ -39,17 +40,14 @@ void trace_phase(enum phase p) {
 void trace_record(uint8_t cat, const char *fmt, int nargs, const uint64_t *args) {
     // Platz mit abgeschalteten Interrupts reservieren: sonst könnte ein Interrupt-
     // Handler, der selbst TRACE aufruft, denselben Platz bekommen (ab Etappe 4).
-    uint64_t flags;
-    __asm__ volatile ("pushfq; popq %0; cli" : "=r"(flags) : : "memory");
+    uint64_t flags = irq_save();
     size_t slot = nevents;
     if (slot < MAX_EVENTS) {
         nevents++;
     } else {
         dropped++;      // voll: lieber die frühen Ereignisse behalten (die Boot-Geschichte)
     }
-    if (flags & (1 << 9)) {
-        __asm__ volatile ("sti" : : : "memory");   // Interrupts nur wieder an, wenn sie vorher an waren
-    }
+    irq_restore(flags);
     if (slot >= MAX_EVENTS) {
         return;
     }
@@ -64,6 +62,18 @@ void trace_record(uint8_t cat, const char *fmt, int nargs, const uint64_t *args)
         e->a[i] = i < nargs ? args[i] : 0;
     }
     __atomic_store_n(&e->fmt, fmt, __ATOMIC_RELEASE);   // zuletzt: erst jetzt gilt das Ereignis als fertig
+}
+
+void     trace_set_tsc_hz(uint64_t hz) { tsc_hz = hz; }
+uint64_t trace_tsc_hz(void)           { return tsc_hz; }
+uint64_t trace_now(void)              { return rdtsc() - tsc0; }
+
+uint64_t trace_tsc_to_us(uint64_t cycles) {
+    if (tsc_hz == 0) {
+        return 0;
+    }
+    // (cycles * 1e6) / hz ohne Überlauf: erst ganze Sekunden, dann der Rest
+    return cycles / tsc_hz * 1000000 + cycles % tsc_hz * 1000000 / tsc_hz;
 }
 
 size_t trace_count(void)   { return nevents; }
@@ -103,8 +113,14 @@ void trace_print_event(const struct trace_event *e) {
         [TC_BOOT] = ANSI_MAGENTA, [TC_CPU] = ANSI_CYAN, [TC_MEM] = ANSI_GREEN,
         [TC_INT] = ANSI_BLUE, [TC_ERR] = ANSI_RED, [TC_TEST] = ANSI_YELLOW,
     };
-    kprintf(ANSI_GRAY "  %12lu " ANSI_RESET "%s%-4s" ANSI_RESET " ", e->tsc,
-            e->cat < TC_COUNT ? colors[e->cat] : "", trace_cat_name(e->cat));
+    if (tsc_hz != 0) {
+        // Frequenz bekannt (ab Etappe 4): auch frühere Ereignisse nachträglich in ms umrechnen
+        uint64_t us = trace_tsc_to_us(e->tsc);
+        kprintf(ANSI_GRAY "  %8lu.%03lu ms " ANSI_RESET, us / 1000, us % 1000);
+    } else {
+        kprintf(ANSI_GRAY "  %12lu " ANSI_RESET, e->tsc);
+    }
+    kprintf("%s%-4s" ANSI_RESET " ", e->cat < TC_COUNT ? colors[e->cat] : "", trace_cat_name(e->cat));
     kprintf(e->fmt, e->a[0], e->a[1], e->a[2], e->a[3]);
     kprintf("\n");
 }

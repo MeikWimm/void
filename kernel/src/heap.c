@@ -1,5 +1,6 @@
 #include <stdbool.h>
 #include "heap.h"
+#include "cpu.h"
 #include "kstring.h"
 #include "mm.h"
 #include "panic.h"
@@ -294,10 +295,11 @@ void *kmalloc(size_t size) {
     if (size == 0) {
         size = 1;
     }
-    if (size <= SMALL_MAX) {
-        return small_alloc(class_of(size));
-    }
-    return large_alloc(size);
+    // Interrupts aus, solange Freilisten und Slab-Listen verändert werden
+    uint64_t f = irq_save();
+    void *p = size <= SMALL_MAX ? small_alloc(class_of(size)) : large_alloc(size);
+    irq_restore(f);
+    return p;
 }
 
 void *kzalloc(size_t size) {
@@ -313,6 +315,7 @@ void kfree(void *ptr) {
         return;
     }
     uint64_t a = (uint64_t)ptr;
+    uint64_t f = irq_save();
     if (a >= KHEAP_BASE && a < KHEAP_END) {
         large_free(ptr);
     } else if (a >= hhdm_offset && a < KHEAP_BASE) {
@@ -320,6 +323,7 @@ void kfree(void *ptr) {
     } else {
         panic("kfree(%p): Adresse liegt nicht im Heap", ptr);
     }
+    irq_restore(f);
 }
 
 bool heap_slab_info(const void *ptr, unsigned *objsize, unsigned *total, unsigned *nfree, unsigned *index) {

@@ -42,6 +42,9 @@ REQUEST struct limine_bootloader_info_request loader_req = {
 REQUEST struct limine_executable_address_request kaddr_req = {
     .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID, .revision = 0,
 };
+REQUEST struct limine_rsdp_request rsdp_req = {
+    .id = LIMINE_RSDP_REQUEST_ID, .revision = 0,
+};
 REQUEST struct limine_executable_cmdline_request cmdline_req = {
     .id = LIMINE_EXECUTABLE_CMDLINE_REQUEST_ID, .revision = 0,
 };
@@ -71,6 +74,7 @@ static char              loader_name[32] = "?";
 static char              loader_version[32] = "?";
 static uint64_t          kernel_phys, kernel_virt;
 static char              cmdline[256];
+static uint64_t          rsdp_addr;       // virtuell (HHDM), ab Base Revision 4 garantiert
 
 static void copy_string(char *dst, size_t size, const char *src) {
     size_t i = 0;
@@ -127,6 +131,9 @@ void boot_init(void) {
     if (cmdline_req.response != NULL) {
         copy_string(cmdline, sizeof cmdline, cmdline_req.response->cmdline);
     }
+    if (rsdp_req.response != NULL) {
+        rsdp_addr = (uint64_t)rsdp_req.response->address;
+    }
     TRACE(TC_BOOT, "Limine-Antworten kopiert: %lu Speicherbereiche, HHDM %#lx", (uint64_t)nregions, hhdm_offset);
     TRACE(TC_BOOT, "Kernel geladen: virtuell %#lx = physisch %#lx", kernel_virt, kernel_phys);
 }
@@ -172,6 +179,10 @@ uint64_t boot_kernel_phys_base(void) {
 
 uint64_t boot_kernel_virt_base(void) {
     return kernel_virt;
+}
+
+uint64_t boot_rsdp(void) {
+    return rsdp_addr;
 }
 
 const char *boot_cmdline(void) {

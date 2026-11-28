@@ -44,6 +44,9 @@ durch Limine über GDT, IDT, Speicherkarte und Seitentabellen bis zum Heap — u
 ist, den Zustand, wie die CPU ihn gerade sieht, und die aufgezeichneten Ereignisse. Weiter mit
 Enter oder Leertaste (im QEMU-Fenster oder im Terminal), `q` bootet ohne Anhalten zu Ende.
 
+Nach dem Start wartet void auf Eingaben: Tastatur (im QEMU-Fenster, deutsches Layout) oder
+Terminal. Enter schickt die Zeile ab und zeigt die Zeit seit dem Start.
+
 `make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
 Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
 Erklärungen wie im Schritt-Modus, interaktive Speicherkarte, Vergleich der Seitentabellen von
@@ -64,7 +67,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 2 | CPU: eigener Stack, GDT + TSS, IDT, Exceptions mit Register-Dump | ✅ |
 | 3 | Speicher: physischer Allocator (Bitmap), eigene Seitentabellen mit Guard-Seiten und W^X, Kernel-Heap | ✅ |
 | 3.5 | Erklär-Werkzeug: Ereignis-Rekorder ab `_start`, Boot-Eintrag „Schritt für Schritt“, HTML-Viewer (`make trace`) | ✅ |
-| 4 | Interrupts, Timer, Tastatur | |
+| 4 | ACPI (MADT), PIC aus / Local + I/O APIC an, Timer (gegen PIT kalibriert, 100 Hz), PS/2-Tastatur mit deutschem Layout, interrupt-feste Sperren | ✅ |
 | 5 | Bytecode-VM (Programmformat, Verifier, Interpreter) | |
 | 6 | Capability-System (Handles, Rechte, Weitergabe) | |
 | 7 | Tasks ohne `fork`: explizit aufgebaut, Scheduler | |

@@ -23,6 +23,7 @@
 #define VMM_WRITE  (1u << 0)
 #define VMM_EXEC   (1u << 1)
 #define VMM_WC     (1u << 2)    // Write-Combining (für den Framebuffer)
+#define VMM_UC     (1u << 3)    // ungecacht (für Geräteregister wie APIC: jeder Zugriff muss ankommen)
 
 void vmm_init(void);    // eigene Tabellen bauen, CR3 umschalten, IST-Stacks mit Guards
 

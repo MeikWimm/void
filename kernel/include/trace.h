@@ -42,6 +42,10 @@ enum phase {
     PH_RECLAIM,
     PH_HEAP,
     PH_SELFTEST,
+    PH_ACPI,        // Etappe 4: Hardware-Beschreibung lesen
+    PH_APIC,        // Interrupt-Controller
+    PH_TIMER,       // Zeit messen, Timer-Interrupt
+    PH_KEYBOARD,    // Tastatur per Interrupt
     PH_DONE,
     PH_COUNT
 };
@@ -82,6 +86,12 @@ enum phase                 trace_current_phase(void);
 const struct entry_state  *trace_entry_state(void);
 const char                *trace_cat_name(uint8_t cat);
 void                       trace_print_event(const struct trace_event *e);
+
+/* Zeit: sobald timer.c die TSC-Frequenz gemessen hat, können Takte in µs umgerechnet werden. */
+void     trace_set_tsc_hz(uint64_t hz);
+uint64_t trace_tsc_hz(void);                // 0 = noch nicht gemessen
+uint64_t trace_now(void);                   // Takte seit trace_init
+uint64_t trace_tsc_to_us(uint64_t cycles);
 
 /* Argumente zählen: Größe des Arrays {0, args...} minus 1 — funktioniert für jede Anzahl. */
 #define TRACE_NARGS(...) ((int)(sizeof((const uint64_t[]){ 0, ##__VA_ARGS__ }) / sizeof(uint64_t)) - 1)

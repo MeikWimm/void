@@ -81,6 +81,7 @@ static uint32_t fallback(uint32_t cp) {
     case 0x2022: case 0x2219:              return 0xB7;  // Aufzählungspunkt -> Mittelpunkt
     case 0x2192:                           return '>';   // Pfeil nach rechts
     case 0x2500: case 0x2501:              return '-';   // Rahmenlinie
+    case 0x20AC:                           return 'E';   // Euro-Zeichen
     default:                               return '?';
     }
 }

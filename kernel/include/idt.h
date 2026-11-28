@@ -26,3 +26,4 @@ typedef void (*interrupt_handler)(struct interrupt_frame *frame);
 
 void idt_init(void);
 void idt_set_handler(uint8_t vector, interrupt_handler handler);
+uint64_t idt_spurious_count(void);   // Phantom-Interrupts (APIC 0xFF, alter PIC)

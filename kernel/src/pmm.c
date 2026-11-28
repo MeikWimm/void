@@ -1,5 +1,6 @@
 #include "pmm.h"
 #include "boot.h"
+#include "cpu.h"
 #include "kstring.h"
 #include "mm.h"
 #include "panic.h"
@@ -127,7 +128,7 @@ uint64_t pmm_reclaim(uint64_t type) {
     return pages * PAGE_SIZE;
 }
 
-uint64_t pmm_alloc(void) {
+static uint64_t alloc_unlocked(void) {
     for (uint64_t n = 0; n < nwords; n++) {
         uint64_t w = (hint + n) % nwords;
         if (bitmap[w] != ~0ULL) {
@@ -153,7 +154,7 @@ uint64_t pmm_alloc_zero(void) {
     return phys;
 }
 
-uint64_t pmm_alloc_contig(size_t count) {
+static uint64_t alloc_contig_unlocked(size_t count) {
     if (count == 0) {
         return 0;
     }
@@ -172,7 +173,7 @@ uint64_t pmm_alloc_contig(size_t count) {
     return 0;
 }
 
-void pmm_free(uint64_t phys) {
+static void free_unlocked(uint64_t phys) {
     uint64_t page = phys / PAGE_SIZE;
     if (phys % PAGE_SIZE != 0 || page == 0 || page >= npages || !is_managed(page)) {
         panic("pmm_free: %p ist keine vom PMM vergebene Seite", (void *)phys);
@@ -182,6 +183,31 @@ void pmm_free(uint64_t phys) {
     }
     clear_bit(page);
     free_pages++;
+}
+
+/*
+ * Öffentliche Funktionen: Interrupts für die Dauer der Bitmap-Änderung aus.
+ * Sonst könnte ein Interrupt-Handler, der selbst Speicher holt, mitten in
+ * eine halb geänderte Bitmap greifen (gleiche Seite zweimal vergeben).
+ */
+uint64_t pmm_alloc(void) {
+    uint64_t f = irq_save();
+    uint64_t phys = alloc_unlocked();
+    irq_restore(f);
+    return phys;
+}
+
+uint64_t pmm_alloc_contig(size_t count) {
+    uint64_t f = irq_save();
+    uint64_t phys = alloc_contig_unlocked(count);
+    irq_restore(f);
+    return phys;
+}
+
+void pmm_free(uint64_t phys) {
+    uint64_t f = irq_save();
+    free_unlocked(phys);
+    irq_restore(f);
 }
 
 void pmm_free_contig(uint64_t phys, size_t count) {

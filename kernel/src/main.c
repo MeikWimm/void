@@ -1,5 +1,7 @@
 #include <stddef.h>
 #include <stdint.h>
+#include "acpi.h"
+#include "apic.h"
 #include "boot.h"
 #include "console.h"
 #include "cpu.h"
@@ -8,6 +10,7 @@
 #include "heap.h"
 #include "idt.h"
 #include "io.h"
+#include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
 #include "mm.h"
@@ -15,6 +18,7 @@
 #include "pmm.h"
 #include "selftest.h"
 #include "serial.h"
+#include "timer.h"
 #include "trace.h"
 #include "vmm.h"
 
@@ -74,6 +78,51 @@ static void print_memory_status(uint64_t reclaimed) {
             human_size(reclaimed, c, sizeof c));
     kprintf("  Paging       eigene Tabellen, CR3=%p, W^X, Guard-Seiten unter allen Stacks\n",
             (void *)(read_cr3() & ~0xFFFULL));
+}
+
+/*
+ * Kleine Eingabe-Schleife, bis es eine Shell gibt (Etappe 9): Zeichen von der
+ * Tastatur (Interrupt) und vom Terminal (seriell, abgefragt) anzeigen. Zwischen
+ * zwei Eingaben schläft die CPU mit hlt — der Timer weckt sie 100-mal pro Sekunde.
+ */
+__attribute__((noreturn)) static void echo_loop(void) {
+    size_t len = 0;
+    kprintf(ANSI_MAGENTA "> " ANSI_RESET);
+    for (;;) {
+        int32_t c = keyboard_getc();
+        if (c < 0) {
+            int s = serial_poll();
+            if (s >= 0x80) {
+                // Das Terminal schickt UTF-8 Byte für Byte (ä = 0xC3 0xA4): roh weitergeben,
+                // die Konsole setzt die Bytes wieder zusammen. Nur das erste Byte zählt als Zeichen.
+                char raw[2] = { (char)s, 0 };
+                kprintf("%s", raw);
+                len += (s & 0xC0) != 0x80;
+                continue;
+            }
+            c = s == '\r' ? '\n' : s == 0x7F ? '\b' : s;    // Terminal: Enter = CR, Rücktaste = DEL
+        }
+        if (c < 0) {
+            __asm__ volatile ("hlt");
+            continue;
+        }
+        if (c == '\n') {
+            uint64_t us = timer_now_us();
+            kprintf(ANSI_GRAY "\n  [%lu.%03lu s] %lu Zeichen, %lu Tastatur-Interrupts bisher" ANSI_RESET "\n"
+                    ANSI_MAGENTA "> " ANSI_RESET, us / 1000000, us / 1000 % 1000, (uint64_t)len, keyboard_irqs());
+            len = 0;
+        } else if (c == '\b') {
+            if (len > 0) {
+                kprintf("\b \b");
+                len--;
+            }
+        } else if (c >= 0x20 && c < 0x110000) {
+            char u[5];
+            utf8_encode((uint32_t)c, u);
+            kprintf("%s", u);
+            len++;
+        }
+    }
 }
 
 __attribute__((noreturn)) void kmain(void) {
@@ -175,6 +224,33 @@ __attribute__((noreturn)) void kmain(void) {
     TRACE(TC_TEST, "Speicher-Selbsttest bestanden");
     explain_step(PH_SELFTEST);
 
+    // --- Etappe 4: Hardware finden, Interrupts, Zeit, Eingabe ---------------
+    trace_phase(PH_ACPI);
+    acpi_init();
+    explain_step(PH_ACPI);
+
+    trace_phase(PH_APIC);
+    apic_init();
+    explain_step(PH_APIC);
+
+    trace_phase(PH_TIMER);
+    timer_init();
+    irq_enable();       // ab hier unterbrechen Interrupts den Kernel — alles davor lief "am Stück"
+    TRACE(TC_INT, "Interrupts eingeschaltet (sti)");
+    explain_step(PH_TIMER);
+
+    trace_phase(PH_KEYBOARD);
+    keyboard_init();
+    explain_step(PH_KEYBOARD);
+
+    const struct acpi_info *ai = acpi_info();
+    kprintf("\n" ANSI_BOLD "Interrupts und Zeit" ANSI_RESET "\n");
+    kprintf("  ACPI         Revision %u, %d Tabellen, %d CPU(s), %d I/O APIC(s)\n", ai->revision, ai->ntables,
+            ai->ncpus, ai->nioapics);
+    kprintf("  APIC         Local APIC ID %u, alter PIC stummgeschaltet\n", apic_state()->lapic_id);
+    kprintf("  Timer        TSC %lu MHz, %d Interrupts pro Sekunde\n", timer_tsc_hz() / 1000000, TIMER_HZ);
+    kprintf("  Tastatur     %s\n", keyboard_ready() ? "PS/2, deutsches Layout" : "keine");
+
     trace_phase(PH_DONE);
     explain_step(PH_DONE);
     kprintf("  Trace        %lu Ereignisse aufgezeichnet (Boot-Eintrag \"void (Schritt für Schritt)\" zeigt alles)\n",
@@ -189,6 +265,6 @@ __attribute__((noreturn)) void kmain(void) {
     // Selbsttest oben noch selbst exportieren kann (mit "crashed": true).
     explain_export(false);
 
-    kprintf("\n" ANSI_GREEN "Etappe 3 ok." ANSI_RESET " Nichts mehr zu tun — CPU wird angehalten.\n");
-    halt_forever();
+    kprintf("\n" ANSI_GREEN "Etappe 4 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
+    echo_loop();
 }

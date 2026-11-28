@@ -33,6 +33,8 @@
  */
 #define PTE_WC_4K     (PTE_PAT_4K | PTE_PWT)
 #define PTE_WC_2M     (PTE_PAT_2M | PTE_PWT)
+/* PAT-Eintrag 3 = UC (ungecacht): Index 0b011 -> PCD = 1, PWT = 1, PAT-Bit = 0. */
+#define PTE_UC        (PTE_PCD | PTE_PWT)
 
 static uint64_t kernel_pml4;    // physische Adresse unserer PML4
 static uint64_t pt_pages;       // Seiten, die für Seitentabellen belegt sind (Statistik/Selbsttest)
@@ -55,6 +57,7 @@ static uint64_t leaf_flags(unsigned flags, bool huge) {
     if (flags & VMM_WRITE)                    f |= PTE_WRITE;
     if (!(flags & VMM_EXEC) && nx_supported)  f |= PTE_NX;
     if (flags & VMM_WC)                       f |= huge ? PTE_WC_2M : PTE_WC_4K;
+    if (flags & VMM_UC)                       f |= PTE_UC;
     if (huge)                                 f |= PTE_HUGE;
     return f;
 }
@@ -168,8 +171,10 @@ bool vmm_map(uint64_t virt, uint64_t phys, unsigned flags) {
         || virt < 0xffff800000000000ULL) {
         return false;
     }
+    uint64_t f = irq_save();
     enum map_result r = map_in(kernel_pml4, virt, phys, flags, false);
     invlpg(virt);
+    irq_restore(f);
     return r == MAP_OK;
 }
 
@@ -182,7 +187,7 @@ static bool table_empty(const uint64_t *tbl) {
     return true;
 }
 
-uint64_t vmm_unmap(uint64_t virt) {
+static uint64_t unmap_unlocked(uint64_t virt) {
     // Den Weg durch alle vier Stufen merken: entry[4] = PML4-Eintrag ... entry[1] = PT-Eintrag
     uint64_t *entry[5] = { 0 };
     uint64_t *tbl = table(kernel_pml4);
@@ -223,6 +228,13 @@ uint64_t vmm_unmap(uint64_t virt) {
     return phys;
 }
 
+uint64_t vmm_unmap(uint64_t virt) {
+    uint64_t f = irq_save();
+    uint64_t phys = unmap_unlocked(virt);
+    irq_restore(f);
+    return phys;
+}
+
 bool vmm_translate(uint64_t virt, uint64_t *phys) {
     return translate_in(read_cr3() & PTE_ADDR, virt, phys);
 }
@@ -248,8 +260,11 @@ bool vmm_lookup_in(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *flags
         return false;
     }
     *phys  = leaf_phys(*e, *size) + (virt & (*size - 1));
+    // Cache-Typ = PAT-Eintrag mit Index (PAT-Bit, PCD, PWT); das PAT-Bit sitzt bei 4 KiB auf Bit 7, sonst auf Bit 12
+    uint64_t pat_bit = (*size == PAGE_SIZE) ? PTE_PAT_4K : PTE_PAT_2M;
+    unsigned pat = ((*e & pat_bit) ? 4 : 0) | ((*e & PTE_PCD) ? 2 : 0) | ((*e & PTE_PWT) ? 1 : 0);
     *flags = ((*e & PTE_WRITE) ? VMM_WRITE : 0) | ((*e & PTE_NX) ? 0 : VMM_EXEC)
-           | ((*e & PTE_PWT) ? VMM_WC : 0);
+           | (pat == 5 ? VMM_WC : 0) | (pat == 3 || pat == 2 ? VMM_UC : 0);
     return true;
 }
 
