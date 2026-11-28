@@ -55,7 +55,7 @@ bool initrd_init(void) {
             }
             size_t n = 0;
             for (; n < sizeof f->name - 1 && n < 100 && name[n]; n++) {
-                f->name[n] = name[n];
+                f->name[n] = (name[n] >= 0x20 && name[n] < 0x7F) ? name[n] : '?';   // nur druckbar
             }
             f->name[n] = '\0';
             f->data = mod->data + off + 512;

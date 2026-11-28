@@ -158,6 +158,11 @@ void console_reset_parser(void) {
     con.bright = false;
 }
 
+void console_reset_decoder(void) {
+    con.state = ST_NORMAL;
+    con.utf8_left = 0;
+}
+
 void console_disable(void) {
     con.ready = false;
 }
@@ -221,7 +226,9 @@ void console_putc(char ch) {
                 con.nparams = 1;
             }
             int *p = &con.params[con.nparams - 1];
-            *p = *p * 10 + (c - '0');
+            if (*p < 10000) {               // begrenzen: ESC[99999999999m darf nicht überlaufen
+                *p = *p * 10 + (c - '0');
+            }
         } else if (c == ';') {
             if (con.nparams == 0) {
                 con.nparams = 1;            // ";5m" => erster Parameter 0

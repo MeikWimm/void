@@ -24,6 +24,7 @@ size_t console_cols(void);   // Zeichen pro Zeile, 0 = kein Bildschirm
 /* Für panic: Escape/UTF-8-Zustand verwerfen bzw. Bildschirmausgabe ganz abschalten. */
 void console_reset_parser(void);
 void console_disable(void);
+void console_reset_decoder(void);   // halbe Escape-/UTF-8-Sequenz verwerfen (Farben bleiben)
 
 /* ANSI-Farbcodes zum Einbauen in Strings, z. B. kprintf(ANSI_RED "Fehler" ANSI_RESET) */
 #define ANSI_RESET   "\x1b[0m"

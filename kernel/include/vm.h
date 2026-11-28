@@ -53,7 +53,9 @@ struct vm_module {
 };
 
 /* Objekte, auf die Handles zeigen können (Etappe 6 macht daraus mehr) */
-enum vm_cap_type { CAP_NONE = 0, CAP_CONSOLE, CAP_CLOCK };
+enum vm_cap_type { CAP_NONE = 0, CAP_CONSOLE, CAP_CONSOLE_OUT /* nur schreiben */, CAP_CLOCK };
+
+#define VM_WRITE_MAX 4096       // höchstens so viele Bytes pro Konsole.write
 
 enum vm_status { VM_RUNNING, VM_DONE, VM_TRAP };
 

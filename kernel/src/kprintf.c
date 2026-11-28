@@ -279,9 +279,14 @@ int ksnprintf(char *out, size_t size, const char *fmt, ...) {
 }
 
 void kwrite(const char *s, size_t n) {
-    uint64_t f = irq_save();
-    for (size_t i = 0; i < n; i++) {
-        emit_console(s[i], NULL);
+    // In Stücken: zwischendurch dürfen Interrupts kommen (lange Ausgaben dauern seriell ~87 µs pro Byte)
+    for (size_t done = 0; done < n; ) {
+        size_t chunk = n - done < 64 ? n - done : 64;
+        uint64_t f = irq_save();
+        for (size_t i = 0; i < chunk; i++) {
+            emit_console(s[done + i], NULL);
+        }
+        irq_restore(f);
+        done += chunk;
     }
-    irq_restore(f);
 }

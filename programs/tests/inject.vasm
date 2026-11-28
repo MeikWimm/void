@@ -1,0 +1,14 @@
+; Versucht, über die Ausgabe die Konsole umzustellen (Farbe, Bildschirm löschen) und
+; beim Start auf eine Taste zu warten. Erwartet: Steuerzeichen erscheinen als '?',
+; und getc wird abgelehnt — beim Start gibt es nur ein Konsolen-Handle zum Schreiben.
+memory 4096
+data t "rot: \x1b[31m!\x1b[2J und \x01\n"
+func main () -> i
+  cap.get 0
+  push t
+  push t.len
+  cap.call write 2
+  drop
+  cap.get 0
+  cap.call getc 0
+endfunc

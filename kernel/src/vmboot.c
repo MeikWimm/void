@@ -17,14 +17,14 @@ static bool ends_with(const char *s, const char *suffix) {
 }
 
 /* Ein Programm laufen lassen; Ergebnis in r. Gibt die Konsole und die Uhr als Handles mit. */
-static void run(struct vm_module *m, struct vmboot_result *r, uint64_t budget) {
+static void run(struct vm_module *m, struct vmboot_result *r, uint64_t budget, enum vm_cap_type console) {
     struct vm_task *t = vm_task_new(m);
     if (t == NULL) {
         ksnprintf(r->error, sizeof r->error, "kein Speicher für den Lauf");
         return;
     }
     // Kein fork: der Erzeuger (hier der Kernel) legt fest, was das Programm bekommt.
-    t->handles[0] = CAP_CONSOLE;
+    t->handles[0] = console;
     t->handles[1] = CAP_CLOCK;
     uint64_t t0 = timer_now_us();
     vm_run(t, budget);
@@ -75,7 +75,7 @@ void vmboot_run_all(void) {
         kprintf("  %-22s " ANSI_GREEN "geprüft" ANSI_RESET "    %u Funktionen, %u Anweisungen — läuft:\n",
                 f->name, m->nfuncs, m->ninstr);
         kprintf(ANSI_CYAN);
-        run(m, r, BUDGET);
+        run(m, r, BUDGET, CAP_CONSOLE_OUT);    // beim Start: nur schreiben, sonst könnte getc den Boot anhalten
         kprintf(ANSI_RESET);
         if (r->status == VM_DONE) {
             kprintf("  %-22s " ANSI_GREEN "beendet" ANSI_RESET "    Exit-Code %ld, %lu Anweisungen in %lu µs\n",
@@ -112,7 +112,7 @@ bool vmboot_run_interactive(const char *name) {
     }
     struct vmboot_result r = { 0 };
     kprintf("\n" ANSI_GRAY "--- %s startet (Handles: 0 = Konsole, 1 = Uhr) ---" ANSI_RESET "\n", file);
-    run(m, &r, UINT64_MAX);
+    run(m, &r, UINT64_MAX, CAP_CONSOLE);
     if (r.status == VM_DONE) {
         kprintf(ANSI_GRAY "--- %s beendet, Exit-Code %ld, %lu Anweisungen ---" ANSI_RESET "\n", file,
                 r.exit_code, r.executed);

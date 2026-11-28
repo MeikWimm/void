@@ -1,4 +1,5 @@
 #include "vm.h"
+#include "console.h"
 #include "cpu.h"
 #include "heap.h"
 #include "keyboard.h"
@@ -135,9 +136,16 @@ struct vblock {
 
 #define KIND_FUNC 0xFF
 
-static bool verify_func(struct vm_module *m, struct vm_func *f, char *err, size_t errlen) {
-    static uint8_t       st[VSTACK];      // Typen auf dem Stapel
-    static struct vblock ctl[VCTL];
+struct vscratch {
+    uint8_t       st[VSTACK];       // Typen auf dem Stapel
+    struct vblock ctl[VCTL];
+};
+
+static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch *vs, char *err, size_t errlen) {
+    // Arbeitsspeicher pro Prüflauf (nicht static): zwei gleichzeitige Prüfungen — später
+    // mit Scheduler oder mehreren CPUs — dürfen sich nie gegenseitig die Typen überschreiben.
+    uint8_t *st = vs->st;
+    struct vblock *ctl = vs->ctl;
     uint32_t h = 0, nctl = 0, max_h = 0, max_ctl = 0;
     bool unreachable = false;
     uint32_t nloc = (uint32_t)f->nparams + f->nlocals;
@@ -328,6 +336,7 @@ struct vm_module *vm_load(const char *name, const uint8_t *bytes, size_t len, ch
     if (m->mem_size > VM_MAX_MEMORY) FAIL("Speicher %u Byte (erlaubt bis %u)", m->mem_size, VM_MAX_MEMORY);
     if (m->entry >= m->nfuncs) FAIL("Startfunktion %u gibt es nicht", m->entry);
 
+    if ((uint64_t)m->ndata * 8 > r.len - r.pos) FAIL("%u Datensegmente passen nicht in die Datei", m->ndata);
     m->data = kzalloc(sizeof(struct vm_data) * (m->ndata ? m->ndata : 1));
     m->funcs = kzalloc(sizeof(struct vm_func) * m->nfuncs);
     if (!m->data || !m->funcs) FAIL("kein Speicher");
@@ -369,7 +378,11 @@ struct vm_module *vm_load(const char *name, const uint8_t *bytes, size_t len, ch
             const uint8_t *s = take(&r, n);
             if (!r.ok) FAIL("Namensteil abgeschnitten");
             size_t k = n < sizeof m->funcs[i].name - 1 ? n : sizeof m->funcs[i].name - 1;
-            memcpy(m->funcs[i].name, s, k);
+            for (size_t c = 0; c < k; c++) {
+                // Namen landen in Fehlermeldungen auf der Konsole: nur druckbares ASCII,
+                // sonst könnte ein Programm über seinen Namen Escape-Sequenzen einschleusen
+                m->funcs[i].name[c] = (s[c] >= 0x20 && s[c] < 0x7F) ? (char)s[c] : '?';
+            }
             m->funcs[i].name[k] = '\0';
         }
     }
@@ -377,9 +390,15 @@ struct vm_module *vm_load(const char *name, const uint8_t *bytes, size_t len, ch
 
     struct vm_func *e = &m->funcs[m->entry];
     if (e->nparams != 0 || e->nresults != 1 || e->result_type != VM_TYPE_I) FAIL("%s muss () -> i sein", e->name);
+    struct vscratch *vs = kmalloc(sizeof *vs);
+    if (vs == NULL) FAIL("kein Speicher für den Verifier");
     for (uint16_t i = 0; i < m->nfuncs; i++) {
-        if (!verify_func(m, &m->funcs[i], err, errlen)) goto fail;
+        if (!verify_func(m, &m->funcs[i], vs, err, errlen)) {
+            kfree(vs);
+            goto fail;
+        }
     }
+    kfree(vs);
     TRACE(TC_VM, "Verifier: Modul ok, %lu Funktionen, %lu Anweisungen, %lu Byte Speicher",
           (uint64_t)m->nfuncs, (uint64_t)m->ninstr, (uint64_t)m->mem_size);
     return m;
@@ -413,7 +432,7 @@ struct vm_task *vm_task_new(struct vm_module *m) {
     if (t == NULL) return NULL;
     t->mod = m;
     t->mem = kzalloc(m->mem_size ? m->mem_size : 1);
-    t->stack = kmalloc(sizeof(uint64_t) * VM_STACK_SLOTS);
+    t->stack = kzalloc(sizeof(uint64_t) * VM_STACK_SLOTS);
     t->frames = kmalloc(sizeof(struct vm_frame) * VM_MAX_FRAMES);
     t->ctl = kmalloc(sizeof(struct vm_ctl) * VM_MAX_CTL);
     if (!t->mem || !t->stack || !t->frames || !t->ctl) {
@@ -425,6 +444,10 @@ struct vm_task *vm_task_new(struct vm_module *m) {
     }
     // Start: ein Rahmen für main, Locals mit 0 (Handles: leer)
     struct vm_func *f = &m->funcs[m->entry];
+    if ((uint32_t)f->nlocals + f->max_stack > VM_STACK_SLOTS || f->max_ctl > VM_MAX_CTL) {
+        vm_task_free(t);    // kann mit den Grenzen des Verifiers nicht passieren — trotzdem prüfen
+        return NULL;
+    }
     t->frames[0] = (struct vm_frame){ .func = m->entry, .pc = 0, .locals = 0, .ctl_base = 0 };
     t->nframes = 1;
     for (uint32_t i = 0; i < f->nlocals; i++) {
@@ -445,6 +468,28 @@ void vm_task_free(struct vm_task *t) {
 
 /* ===== Handles: was ein Programm "draußen" tun kann ========================= */
 
+/*
+ * Text aus einem Programm ist nicht vertrauenswürdig: Steuerzeichen und
+ * Escape-Sequenzen könnten die Konsole umstellen oder Kernel-Meldungen
+ * fälschen. Erlaubt sind druckbare Zeichen (auch UTF-8), \n, \t und \b;
+ * alles andere wird zu '?'. Danach den Dekoder zurücksetzen, damit eine
+ * halbe UTF-8-Sequenz am Ende nicht die nächste Kernel-Ausgabe verschluckt.
+ */
+static void console_write_untrusted(const uint8_t *s, uint64_t n) {
+    char buf[64];
+    size_t k = 0;
+    for (uint64_t i = 0; i < n; i++) {
+        uint8_t c = s[i];
+        buf[k++] = (c >= 0x20 && c != 0x7F) || c == '\n' || c == '\t' || c == '\b' ? (char)c : '?';
+        if (k == sizeof buf) {
+            kwrite(buf, k);
+            k = 0;
+        }
+    }
+    kwrite(buf, k);
+    console_reset_decoder();
+}
+
 static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
     return adr <= t->mod->mem_size && len <= t->mod->mem_size - adr;
 }
@@ -455,13 +500,17 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
     }
     switch (t->handles[h]) {
     case CAP_CONSOLE:
+    case CAP_CONSOLE_OUT:
         if (op == 0 && n == 2) {            // write(adr, len)
             if (!mem_range(t, a[0], a[1])) return "write: Text liegt außerhalb des Programmspeichers";
-            kwrite((const char *)t->mem + a[0], a[1]);
-            *out = a[1];
+            uint64_t len = a[1] < VM_WRITE_MAX ? a[1] : VM_WRITE_MAX;   // Rest: nächster Aufruf
+            console_write_untrusted(t->mem + a[0], len);
+            *out = len;
             return NULL;
         }
         if (op == 1 && n == 0) {            // getc() — wartet auf eine Taste
+            if (t->handles[h] == CAP_CONSOLE_OUT) return "getc: dieses Konsolen-Handle darf nur schreiben";
+            if (!irq_enabled()) return "getc: Interrupts sind aus — es käme nie eine Taste";
             for (;;) {
                 int32_t c = keyboard_getc();
                 if (c < 0) {

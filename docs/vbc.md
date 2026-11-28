@@ -94,8 +94,8 @@ vollständig im Speicher des Programms, ist das ein Laufzeitfehler.
 geht es hinter das zugehörige `end` (mit dem Ergebnis des Blocks), bei `loop` zurück an den
 Anfang der Schleife. Der Funktionsrumpf ist der äußerste Block; `br` dorthin wirkt wie `return`.
 
-**Arithmetik:** Überlauf rechnet modulo 2^64. Division oder Rest durch 0 und
-`INT64_MIN / -1` sind Laufzeitfehler. Schiebeweiten werden modulo 64 genommen.
+**Arithmetik:** Überlauf rechnet modulo 2^64. Division oder Rest durch 0 sowie
+`INT64_MIN / -1` und `INT64_MIN % -1` sind Laufzeitfehler. Schiebeweiten werden modulo 64 genommen.
 
 ## Handles und `cap.call`
 
@@ -106,7 +106,7 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 
 | Objekt | op | Name | Argumente | Ergebnis |
 |---|---|---|---|---|
-| Konsole | 0 | `write` | Adresse, Länge | geschriebene Bytes |
+| Konsole | 0 | `write` | Adresse, Länge | geschriebene Bytes (höchstens 4096 pro Aufruf; Steuerzeichen werden zu `?`) |
 | Konsole | 1 | `getc` | – | nächstes Zeichen (Unicode), wartet |
 | Uhr | 0 | `now` | – | Mikrosekunden seit dem Start |
 

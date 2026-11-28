@@ -154,6 +154,8 @@ def assemble(src):
         raise AsmError("Funktion %s ohne endfunc" % cur.name)
     if data_pos > memory:
         memory = (data_pos + 4095) & ~4095
+    if memory > 1 << 20:
+        raise AsmError("memory %d: höchstens 1 MiB (1048576)" % memory)
     findex = {f.name: i for i, f in enumerate(funcs)}
     if "main" not in findex:
         raise AsmError("keine Funktion main")
@@ -171,7 +173,14 @@ def assemble(src):
             raise AsmError("Zeile %d: Zahl, Konstante oder Datenname erwartet: %s" % (lineno, tok))
 
     # --- Durchgang 2: Code erzeugen
+    def u8(v, what, lineno):
+        if not 0 <= v <= 255:
+            raise AsmError("Zeile %d: %s muss zwischen 0 und 255 liegen (ist %d)" % (lineno, what, v))
+        return v
+
     def encode(f):
+        if len(f.params) > 255 or len(f.locals) > 255:
+            raise AsmError("Funktion %s: höchstens 255 Parameter und 255 Locals" % f.name)
         names = {n: i for i, (n, _) in enumerate(f.params + f.locals)}
         code = bytearray()
         labels = []         # Sprungmarken der offenen Blöcke, innerster zuletzt
@@ -187,7 +196,7 @@ def assemble(src):
             elif kind == "local":
                 if args[0] not in names:
                     raise AsmError("Zeile %d: unbekannte lokale Variable %s" % (lineno, args[0]))
-                code.append(names[args[0]])
+                code.append(u8(names[args[0]], "Local-Index", lineno))
             elif kind == "off":
                 code += struct.pack("<I", number(args[0], lineno) if args else 0)
             elif kind == "block":
@@ -209,16 +218,16 @@ def assemble(src):
                     depth = len(labels) - 1 - max(i for i, l in enumerate(labels) if l == t)
                 else:
                     depth = int(t, 0)
-                code.append(depth)
+                code.append(u8(depth, "Sprungtiefe", lineno))
             elif kind == "func":
                 if args[0] not in findex:
                     raise AsmError("Zeile %d: unbekannte Funktion %s" % (lineno, args[0]))
                 code += struct.pack("<H", findex[args[0]])
             elif kind == "u8":
-                code.append(number(args[0], lineno))
+                code.append(u8(number(args[0], lineno), "Handle-Platz", lineno))
             elif kind == "capcall":
-                code.append(CAP_OPS[args[0]] if args[0] in CAP_OPS else number(args[0], lineno))
-                code.append(number(args[1], lineno))
+                code.append(u8(CAP_OPS[args[0]] if args[0] in CAP_OPS else number(args[0], lineno), "Operation", lineno))
+                code.append(u8(number(args[1], lineno), "Argumentzahl", lineno))
             if op == "end":
                 if not labels:
                     raise AsmError("Zeile %d: end ohne offenen Block (Funktion endet mit endfunc)" % lineno)
@@ -258,7 +267,7 @@ def main():
         src = f.read()
     try:
         blob = assemble(src)
-    except (AsmError, IndexError, KeyError) as e:
+    except (AsmError, IndexError, KeyError, ValueError) as e:
         sys.stderr.write("%s: %s\n" % (args.source, e))
         return 1
     with open(args.output, "wb") as f:
