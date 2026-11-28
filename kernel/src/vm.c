@@ -295,7 +295,10 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
             if (c->nresults) PUSH(c->result_type);
             break;
         }
-        case OP_CAPGET: PUSH(VM_TYPE_H); break;
+        case OP_CAPGET:
+            if (im[0] >= CAP_SLOTS) VERR("cap.get: so viele Handle-Plätze gibt es nicht");
+            PUSH(VM_TYPE_H);
+            break;
         case OP_CAPRESTRICT: POP(VM_TYPE_I); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;   // [h, Maske] -> [h']
         case OP_CAPDROP: POP(VM_TYPE_H); break;
         case OP_CAPRIGHTS: case OP_CAPTYPE: POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;
@@ -536,22 +539,45 @@ bool vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
 }
 
 /* Welche Rechte braucht Operation op auf einem Objekt dieses Typs? */
-static uint32_t rights_needed(enum kobj_type type, uint8_t op) {
-    switch (type) {
-    case KOBJ_CONSOLE: return op == 0 ? CAP_R_WRITE : CAP_R_READ;     // write / getc
-    case KOBJ_TASK:    return op == 2 ? CAP_R_WRITE : CAP_R_READ;     // kill / wait, status
-    case KOBJ_CHANNEL: return op == 0 ? CAP_R_WRITE : CAP_R_READ;     // send / recv
-    case KOBJ_CLOCK:   return CAP_R_READ;
-    default:           return 0;
+/*
+ * Welches Recht braucht welche Operation? Eine Liste aller bekannten Operationen —
+ * was hier fehlt, ist verboten (RIGHTS_UNKNOWN), statt aus Versehen ohne Recht zu laufen.
+ */
+#define RIGHTS_UNKNOWN UINT32_MAX
+static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
+    if (callh) {
+        switch (type) {
+        case KOBJ_CATALOG: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // open
+        case KOBJ_CHANNEL: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;    // take, sender
+        default:           return RIGHTS_UNKNOWN;
+        }
     }
+    switch (type) {
+    case KOBJ_CONSOLE: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // write, getc
+    case KOBJ_CLOCK:   return op <= 1 ? CAP_R_READ : RIGHTS_UNKNOWN;                           // now, sleep
+    case KOBJ_CATALOG: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;                // count, name
+    case KOBJ_TASK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // wait, status, kill
+    case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 ? CAP_R_READ : RIGHTS_UNKNOWN;     // recv, pending, handles
+    default:           return RIGHTS_UNKNOWN;
+    }
+}
+
+/* Handle nachschlagen und prüfen, ob es für diese Operation die nötigen Rechte hat. */
+static const char *lookup_for_op(struct vm_task *t, uint64_t h, bool callh, uint8_t op, struct cap_entry **e) {
+    const char *err = cap_lookup(&t->caps, h, 0, e);
+    if (err != NULL) {
+        return err;
+    }
+    uint32_t need = rights_needed((*e)->obj->type, callh, op);
+    if (need == RIGHTS_UNKNOWN) {
+        return "dieses Objekt kennt diese Operation nicht";
+    }
+    return cap_lookup(&t->caps, h, need, e);
 }
 
 static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uint64_t *a, uint8_t n, uint64_t *out) {
     struct cap_entry *e;
-    const char *err = cap_lookup(&t->caps, h, 0, &e);
-    if (err == NULL) {
-        err = cap_lookup(&t->caps, h, rights_needed(e->obj->type, op), &e);
-    }
+    const char *err = lookup_for_op(t, h, false, op, &e);
     if (err != NULL) {
         return err;
     }
@@ -847,7 +873,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                 why = cap_call(t, h, im[0], args, n, &out);
             } else {
                 struct cap_entry *e;
-                why = cap_lookup(&t->caps, h, 0, &e);
+                why = lookup_for_op(t, h, true, im[0], &e);
                 if (why == NULL) {
                     why = kobj_callh(t, e, im[0], args, n, &out);
                 }

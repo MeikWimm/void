@@ -119,7 +119,7 @@ nachvollziehen oder ändern kann.
 | 5 | Kein toter Code nach `br`/`return` | vereinfacht den Verifier deutlich (kein "polymorpher Stapel" wie bei Wasm) |
 | 5 | Programme beim Start nur mit Schreibrecht auf die Konsole | ein Programm, das auf eine Taste wartet, würde sonst den Boot anhalten |
 | 5 | Programm-Ausgaben werden gefiltert (Steuerzeichen → `?`) | Programme dürfen Kernel-Meldungen nicht fälschen oder die Konsole umstellen |
-| 6 | Handle = Platz + Generation (24 Bit) | alte Kopien eines geschlossenen Handles zeigen nie auf ein neues Objekt |
+| 6 | Handle = Platz + Generation (56 Bit) | alte Kopien eines geschlossenen Handles zeigen nie auf ein neues Objekt |
 | 6 | Rechte nur abgeben, nie dazubekommen; kein Zurückziehen bereits vergebener Handles | einfach und sicher; Widerruf ist ein eigenes, späteres Thema |
 | 6.5 | VL übersetzt nach vasm-Text statt direkt in Bytecode | ein Assembler weniger zu warten; `vlc.py -S` zeigt, was entsteht |
 | 6.5 | `str` ist zwei Werte (Adresse, Länge) und kann nicht zurückgegeben werden | die VM kennt nur ein Ergebnis pro Funktion |

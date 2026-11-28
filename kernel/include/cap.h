@@ -53,7 +53,7 @@ void kobj_put(struct kobj *o);
 struct cap_entry {
     struct kobj *obj;           // NULL = Platz frei
     uint32_t     rights;
-    uint32_t     gen;           // zählt bei jedem Schließen hoch
+    uint64_t     gen;           // zählt bei jedem Schließen hoch (56 Bit im Handle: läuft praktisch nie über)
 };
 
 struct cap_table {

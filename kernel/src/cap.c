@@ -33,8 +33,10 @@ const char *kobj_type_name(enum kobj_type t) {
     }
 }
 
-static cap_handle encode(uint32_t slot, uint32_t gen) {
-    return ((uint64_t)(gen & 0xFFFFFF) << 8) | slot;
+#define GEN_MASK ((1ull << 56) - 1)     // 2^56 Schließvorgänge auf einem Platz: unerreichbar
+
+static cap_handle encode(uint32_t slot, uint64_t gen) {
+    return ((gen & GEN_MASK) << 8) | slot;
 }
 
 bool cap_grant(struct cap_table *t, uint32_t slot, struct kobj *o, uint32_t rights) {
@@ -70,7 +72,7 @@ const char *cap_lookup(const struct cap_table *t, cap_handle h, uint32_t need, s
         return "Handle ist leer";
     }
     const struct cap_entry *e = &t->e[slot];
-    if (e->obj == NULL || (h >> 8) != (e->gen & 0xFFFFFF)) {
+    if (e->obj == NULL || (h >> 8) != (e->gen & GEN_MASK)) {
         return "Handle ist geschlossen (oder der Platz wurde neu vergeben)";
     }
     if ((e->rights & need) != need) {
@@ -115,6 +117,7 @@ void cap_table_clear(struct cap_table *t) {
         if (t->e[s].obj != NULL) {
             struct kobj *o = t->e[s].obj;
             t->e[s].obj = NULL;
+            t->e[s].rights = 0;
             t->e[s].gen++;
             kobj_put(o);
         }
