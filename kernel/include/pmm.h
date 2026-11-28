@@ -27,3 +27,6 @@ struct pmm_stats {
     uint64_t free_pages;
 };
 struct pmm_stats pmm_stats(void);
+
+/* Für den Schritt-Modus: wo liegt die Bitmap, wie groß, wie viele Seiten deckt sie ab? */
+void pmm_bitmap_info(uint64_t *phys, uint64_t *bytes, uint64_t *pages);

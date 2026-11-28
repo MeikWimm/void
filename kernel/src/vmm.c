@@ -8,6 +8,7 @@
 #include "mm.h"
 #include "panic.h"
 #include "pmm.h"
+#include "trace.h"
 
 /* --- Bits eines Seitentabellen-Eintrags ------------------------------------ */
 
@@ -37,6 +38,8 @@ static uint64_t kernel_pml4;    // physische Adresse unserer PML4
 static uint64_t pt_pages;       // Seiten, die für Seitentabellen belegt sind (Statistik/Selbsttest)
 static uint64_t hhdm_top;       // höchste physische Adresse in der HHDM (für vmm_explain)
 static bool     nx_supported;   // ohne NX-Unterstützung ist Bit 63 reserviert und darf nicht gesetzt werden
+static uint64_t limine_root;    // Limines PML4 — nur bis zur Rückgewinnung gültig (für den Schritt-Modus)
+static uint64_t maps_2m, maps_4k;
 
 static inline uint64_t *table(uint64_t phys) {
     return phys_to_virt(phys & PTE_ADDR);
@@ -108,6 +111,7 @@ static enum map_result map_in(uint64_t root, uint64_t virt, uint64_t phys, unsig
             return MAP_EXISTS;      // schon eine Tabelle oder Seite da
         }
         *e = phys | leaf_flags(flags, true);
+        maps_2m++;
         return MAP_OK;
     }
     uint64_t *pt = next_level(pd, idx(virt, 2), true, &res);
@@ -119,6 +123,7 @@ static enum map_result map_in(uint64_t root, uint64_t virt, uint64_t phys, unsig
         return MAP_EXISTS;
     }
     *e = phys | leaf_flags(flags, false);
+    maps_4k++;
     return MAP_OK;
 }
 
@@ -235,6 +240,24 @@ bool vmm_query(uint64_t virt, uint64_t *phys, unsigned *flags) {
 
 uint64_t vmm_pt_pages(void) {
     return pt_pages;
+}
+
+bool vmm_lookup_in(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *flags, uint64_t *size) {
+    uint64_t *e = find_leaf(root & PTE_ADDR, virt, size);
+    if (e == NULL) {
+        return false;
+    }
+    *phys  = leaf_phys(*e, *size) + (virt & (*size - 1));
+    *flags = ((*e & PTE_WRITE) ? VMM_WRITE : 0) | ((*e & PTE_NX) ? 0 : VMM_EXEC)
+           | ((*e & PTE_PWT) ? VMM_WC : 0);
+    return true;
+}
+
+uint64_t vmm_root(void)        { return kernel_pml4; }
+uint64_t vmm_limine_root(void) { return limine_root; }
+
+struct vmm_stats vmm_stats(void) {
+    return (struct vmm_stats){ .pt_pages = pt_pages, .maps_2m = maps_2m, .maps_4k = maps_4k };
 }
 
 /* --- Benannte Bereiche (für Fehlermeldungen) ------------------------------- */
@@ -409,6 +432,7 @@ void *vmm_alloc_stack(size_t pages, const char *name) {
 
 void vmm_init(void) {
     uint64_t limine_cr3 = read_cr3() & PTE_ADDR;
+    limine_root = limine_cr3;
 
     // NX: nur wenn die CPU es kann (CPUID), und dann muss es in EFER an sein —
     // sonst ist Bit 63 "reserviert" und jeder Zugriff gibt einen Page Fault.
@@ -472,8 +496,12 @@ void vmm_init(void) {
     map_kernel_range(limine_cr3, kernel_stack_bottom, kernel_stack_top, VMM_WRITE); // Stack: RW
     map_kernel_range(limine_cr3, data_start, kernel_end, VMM_WRITE);              // Daten: RW
 
+    TRACE(TC_MEM, "Seitentabellen gebaut: PML4 bei phys %#lx, %lu x 2 MiB + %lu x 4 KiB, %lu Tabellenseiten",
+          kernel_pml4, maps_2m, maps_4k, pt_pages);
+
     // 3. Umschalten. Ab hier gelten unsere Tabellen; Limines werden nicht mehr gebraucht.
     __asm__ volatile ("mov %0, %%cr3" : : "r"(kernel_pml4) : "memory");
+    TRACE(TC_MEM, "CR3 umgeschaltet: %#lx (Limine) -> %#lx (void)", limine_cr3, kernel_pml4);
 
     vmm_name_region((uint64_t)rodata_end, (uint64_t)kernel_stack_bottom, "Kernel-Stack", true);
     vmm_name_region((uint64_t)kernel_stack_bottom, (uint64_t)kernel_stack_top, "Kernel-Stack", false);
@@ -482,4 +510,5 @@ void vmm_init(void) {
     gdt_set_ist(IST_DOUBLE_FAULT,  vmm_alloc_stack(4, "IST #DF"));
     gdt_set_ist(IST_NMI,           vmm_alloc_stack(4, "IST NMI"));
     gdt_set_ist(IST_MACHINE_CHECK, vmm_alloc_stack(4, "IST #MC"));
+    TRACE(TC_CPU, "IST-Stacks ersetzt: 3 x 16 KiB mit Guard-Seite ab %#lx", (uint64_t)KSTACKS_BASE);
 }

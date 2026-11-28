@@ -32,6 +32,15 @@ bool     vmm_translate(uint64_t virt, uint64_t *phys);            // false = nic
 bool     vmm_query(uint64_t virt, uint64_t *phys, unsigned *flags); // wie translate, plus VMM_WRITE/VMM_EXEC
 uint64_t vmm_pt_pages(void);                                      // Seiten für Seitentabellen (Statistik)
 
+/* Für den Schritt-Modus: in beliebigen Tabellen nachsehen (auch Limines, solange es sie gibt). */
+bool     vmm_lookup_in(uint64_t root, uint64_t virt, uint64_t *phys, unsigned *flags, uint64_t *size);
+uint64_t vmm_root(void);
+uint64_t vmm_limine_root(void);
+struct vmm_stats {
+    uint64_t pt_pages, maps_2m, maps_4k;
+};
+struct vmm_stats vmm_stats(void);
+
 /*
  * Einen Kernel-Stack mit `pages` Seiten anlegen, darunter eine ungemappte
  * Guard-Seite. Rückgabe: oberes Ende (Stacks wachsen nach unten).

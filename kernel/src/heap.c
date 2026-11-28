@@ -322,6 +322,22 @@ void kfree(void *ptr) {
     }
 }
 
+bool heap_slab_info(const void *ptr, unsigned *objsize, unsigned *total, unsigned *nfree, unsigned *index) {
+    uint64_t a = (uint64_t)ptr, phys;
+    if (a < hhdm_offset || a >= KHEAP_BASE || !vmm_translate(a, &phys)) {
+        return false;
+    }
+    struct slab *s = (struct slab *)align_down(a, PAGE_SIZE);
+    if (s->magic != SLAB_MAGIC) {
+        return false;
+    }
+    *objsize = s->size;
+    *total = s->total;
+    *nfree = s->free;
+    *index = (unsigned)(((uint64_t)ptr - (uint64_t)s - SLAB_HEADER) / s->size);
+    return true;
+}
+
 struct heap_stats heap_stats(void) {
     return stats;
 }

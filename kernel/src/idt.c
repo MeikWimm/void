@@ -4,6 +4,7 @@
 #include "gdt.h"
 #include "exceptions.h"
 #include "kprintf.h"
+#include "trace.h"
 
 /* Ein IDT-Eintrag ("Gate"), 16 Byte. Die Handler-Adresse ist auf drei Felder verteilt. */
 struct idt_entry {
@@ -70,6 +71,7 @@ void idt_init(void) {
 
     struct idt_pointer ptr = { .limit = sizeof(idt) - 1, .base = (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(ptr) : "memory");
+    TRACE(TC_CPU, "IDT geladen bei %#lx: 256 Einträge, Stubs ab %#lx", (uint64_t)idt, isr_stub_table[0]);
 
     exceptions_init();
 }

@@ -6,6 +6,7 @@
 #include "kprintf.h"
 #include "panic.h"
 #include "vmm.h"
+#include "trace.h"
 
 static const char *const names[32] = {
     [0]  = "Division durch 0 (#DE)",
@@ -80,6 +81,8 @@ static void dump_registers(const struct interrupt_frame *f, uint64_t cr2) {
 
 void exception_fatal(struct interrupt_frame *f, uint64_t cr2) {
     const char *name = (f->vector < 32 && names[f->vector]) ? names[f->vector] : "reserviert";
+    TRACE(TC_ERR, "Exception Vektor %lu bei RIP %#lx (Fehlercode %#lx, CR2 %#lx)",
+          f->vector, f->rip, f->error_code, cr2);
     if (!panic_enter(name, f->rip)) {
         halt_forever();
     }

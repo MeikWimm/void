@@ -5,6 +5,7 @@
 #include "io.h"
 #include "kprintf.h"
 #include "serial.h"
+#include "trace.h"
 
 /* Vom Linker-Skript bzw. entry.S definiert. */
 extern const char text_start[], text_end[];
@@ -204,6 +205,8 @@ void panic_halt(void) {
 }
 
 void panic_at(const char *file, int line, const char *fmt, ...) {
+    TRACE(TC_ERR, "panic() aufgerufen von %#lx (Zeile %lu)",
+          (uint64_t)__builtin_return_address(0), (uint64_t)line);
     // Rücksprungadresse - 1: panic ist noreturn, die Adresse selbst kann schon hinter dem Aufrufer liegen.
     if (!panic_enter("panic()", (uint64_t)__builtin_return_address(0) - 1)) {
         halt_forever();

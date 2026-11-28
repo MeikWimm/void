@@ -27,3 +27,7 @@ struct heap_stats {
     uint64_t large_pages;
 };
 struct heap_stats heap_stats(void);
+
+/* Für den Schritt-Modus: Daten des Slabs, in dem ein kleines Objekt liegt (false = kein Slab). */
+#include <stdbool.h>
+bool heap_slab_info(const void *ptr, unsigned *objsize, unsigned *total, unsigned *nfree, unsigned *index);

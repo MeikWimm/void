@@ -3,6 +3,7 @@
 #include "kstring.h"
 #include "mm.h"
 #include "panic.h"
+#include "trace.h"
 
 /*
  * Bitmap-Allocator: ein Bit pro physischer Seite, 1 = belegt, 0 = frei.
@@ -23,6 +24,7 @@ static uint64_t  npages;        // Seiten, die die Bitmap abdeckt (0 .. höchste
 static uint64_t  nwords;
 static uint64_t  hint;          // Wortindex für die nächste Suche
 static uint64_t  total_pages, free_pages;
+static uint64_t  bitmap_size;
 
 static inline bool test_bit(uint64_t page)  { return bitmap[page / 64] & (1ULL << (page % 64)); }
 static inline void set_bit(uint64_t page)   { bitmap[page / 64] |=  (1ULL << (page % 64)); }
@@ -102,6 +104,15 @@ void pmm_init(void) {
         }
     }
     mark_used(virt_to_phys_hhdm(bitmap), bitmap_bytes);
+    bitmap_size = bitmap_bytes;
+    TRACE(TC_MEM, "PMM: Bitmap (%lu Byte) bei phys %#lx, deckt %lu Seiten ab, %lu frei",
+          bitmap_bytes, virt_to_phys_hhdm(bitmap), npages, free_pages);
+}
+
+void pmm_bitmap_info(uint64_t *phys, uint64_t *bytes, uint64_t *pages) {
+    *phys  = virt_to_phys_hhdm(bitmap);
+    *bytes = bitmap_size;
+    *pages = npages;
 }
 
 uint64_t pmm_reclaim(uint64_t type) {
@@ -112,6 +123,7 @@ uint64_t pmm_reclaim(uint64_t type) {
             pages += free_range(r->base, r->length);
         }
     }
+    TRACE(TC_MEM, "PMM: %lu Seiten von Typ %lu zurückgeholt", pages, type);
     return pages * PAGE_SIZE;
 }
 

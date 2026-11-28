@@ -33,16 +33,23 @@ static int emit_str(emit_fn emit, void *ctx, const char *s, const struct spec *s
     while (s[len] && (sp->precision < 0 || len < sp->precision)) {
         len++;
     }
+    // Für die Breite zählen Zeichen, nicht Bytes: "ü" ist in UTF-8 zwei Bytes,
+    // steht auf dem Bildschirm aber nur in einer Spalte. Folgebytes (10xxxxxx)
+    // zählen deshalb nicht mit. (Anders als libc-printf — dort zählen Bytes.)
+    int cols = 0;
+    for (int i = 0; i < len; i++) {
+        cols += ((unsigned char)s[i] & 0xC0) != 0x80;
+    }
     int n = 0;
     if (!sp->left) {
-        n += emit_repeat(emit, ctx, ' ', sp->width - len);
+        n += emit_repeat(emit, ctx, ' ', sp->width - cols);
     }
     for (int i = 0; i < len; i++) {
         emit(s[i], ctx);
     }
     n += len;
     if (sp->left) {
-        n += emit_repeat(emit, ctx, ' ', sp->width - len);
+        n += emit_repeat(emit, ctx, ' ', sp->width - cols);
     }
     return n;
 }

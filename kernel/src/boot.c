@@ -3,6 +3,7 @@
 #include "kstring.h"
 #include "mm.h"
 #include "panic.h"
+#include "trace.h"
 
 /*
  * Limine-Requests
@@ -126,6 +127,8 @@ void boot_init(void) {
     if (cmdline_req.response != NULL) {
         copy_string(cmdline, sizeof cmdline, cmdline_req.response->cmdline);
     }
+    TRACE(TC_BOOT, "Limine-Antworten kopiert: %lu Speicherbereiche, HHDM %#lx", (uint64_t)nregions, hhdm_offset);
+    TRACE(TC_BOOT, "Kernel geladen: virtuell %#lx = physisch %#lx", kernel_virt, kernel_phys);
 }
 
 /* --- Zugriff --------------------------------------------------------------- */

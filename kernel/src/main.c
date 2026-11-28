@@ -3,6 +3,7 @@
 #include "boot.h"
 #include "console.h"
 #include "cpu.h"
+#include "explain.h"
 #include "gdt.h"
 #include "heap.h"
 #include "idt.h"
@@ -14,6 +15,7 @@
 #include "pmm.h"
 #include "selftest.h"
 #include "serial.h"
+#include "trace.h"
 #include "vmm.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
@@ -53,8 +55,7 @@ static const char *memmap_type_name(uint64_t type) {
 static void print_memmap(void) {
     char size[16];
     kprintf(ANSI_BOLD "Speicherkarte" ANSI_RESET " (%lu Bereiche):\n", boot_memmap_count());
-    // "Größe" von Hand ausgerichtet: %10s zählt Bytes, und "ö" ist in UTF-8 zwei Bytes lang
-    kprintf(ANSI_GRAY "  %-14s %-14s      Größe  %s" ANSI_RESET "\n", "Anfang", "Ende", "Typ");
+    kprintf(ANSI_GRAY "  %-14s %-14s %10s  %s" ANSI_RESET "\n", "Anfang", "Ende", "Größe", "Typ");
     for (size_t i = 0; i < boot_memmap_count(); i++) {
         const struct mem_region *e = boot_memmap_entry(i);
         kprintf("  %#014lx %#014lx %10s  %s\n", e->base, e->base + e->length - 1,
@@ -76,17 +77,38 @@ static void print_memory_status(uint64_t reclaimed) {
 }
 
 __attribute__((noreturn)) void kmain(void) {
+    // Allererstes: Rekorder starten und den Zustand sichern, in dem Limine die CPU übergibt.
+    trace_init();
     serial_init();
+
+    trace_phase(PH_ENTRY);
+    TRACE(TC_BOOT, "_start: Limines Stack %#lx verlassen, kmain läuft", trace_entry_state()->rsp);
+
     // GDT/IDT zuerst: ab hier landet jede CPU-Exception in unseren Handlern
     // (bis dahin gilt Limines IDT, und ein Fehler würde stumm neu starten).
+    trace_phase(PH_GDT);
     gdt_init();
+    trace_phase(PH_IDT);
     idt_init();
 
     // Alles von Limine kopieren, solange sein Speicher noch unangetastet ist.
+    trace_phase(PH_BOOTINFO);
     boot_init();
 
+    trace_phase(PH_CONSOLE);
     struct limine_framebuffer *fb = boot_framebuffer();
     bool have_screen = console_init(fb);
+    if (have_screen) {
+        TRACE(TC_BOOT, "Konsole: %lu x %lu Pixel, %lu x %lu Zeichen", fb->width, fb->height,
+              fb->width / 8, fb->height / 16);
+    }
+
+    // Schritt-für-Schritt-Modus: die Phasen bis hierher liefen, bevor es einen
+    // Bildschirm gab — ihre Seiten werden jetzt nachträglich gezeigt.
+    explain_init();
+    for (int p = PH_FIRMWARE; p <= PH_CONSOLE; p++) {
+        explain_step(p);
+    }
 
     kprintf(ANSI_BOLD ANSI_MAGENTA "void" ANSI_RESET ANSI_GRAY " — ein Programm startet im Nichts\n\n" ANSI_RESET);
 
@@ -126,14 +148,35 @@ __attribute__((noreturn)) void kmain(void) {
      *   3. Erst jetzt darf der Bootloader-Speicher an den PMM zurück.
      *   4. Heap obendrauf.
      */
+    trace_phase(PH_PMM);
     pmm_init();
-    vmm_init();
-    uint64_t reclaimed = pmm_reclaim(LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE);
-    heap_init();
+    explain_step(PH_PMM);
 
+    trace_phase(PH_VMM);
+    vmm_init();
+    explain_step(PH_VMM);       // jetzt noch: Limines Tabellen gibt es noch zum Vergleich
+
+    trace_phase(PH_RECLAIM);
+    uint64_t reclaimed = pmm_reclaim(LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE);
+    explain_set_reclaimed(reclaimed);
+    explain_step(PH_RECLAIM);
+
+    trace_phase(PH_HEAP);
+    heap_init();
+    TRACE(TC_MEM, "Heap bereit: kleine Objekte in Slabs, große ab %#lx", (uint64_t)KHEAP_BASE);
+    explain_step(PH_HEAP);
+
+    trace_phase(PH_SELFTEST);
     kprintf(ANSI_BOLD "Speicher" ANSI_RESET "\n");
     print_memory_status(reclaimed);
     mm_selftest();
+    TRACE(TC_TEST, "Speicher-Selbsttest bestanden");
+    explain_step(PH_SELFTEST);
+
+    trace_phase(PH_DONE);
+    explain_step(PH_DONE);
+    kprintf("  Trace        %lu Ereignisse aufgezeichnet (Boot-Eintrag \"void (Schritt für Schritt)\" zeigt alles)\n",
+            (uint64_t)trace_count());
 
     if (boot_cmdline_get("test", opt, sizeof opt)) {
         kprintf("\n");

@@ -24,6 +24,7 @@ kernel_stack_top:
 .section .text
 .global _start
 _start:
+    mov [rip + boot_entry_rsp], rsp     // Limines Stack merken (für den Schritt-Modus)
     lea rsp, [rip + kernel_stack_top]   // eigener Stack (wächst nach unten)
     xor ebp, ebp                        // rbp = 0 beendet die Stack-Trace-Kette
     call kmain                          // kehrt nie zurück ...

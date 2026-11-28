@@ -1,6 +1,7 @@
 #include <stdint.h>
 #include "gdt.h"
 #include "panic.h"
+#include "trace.h"
 
 /*
  * TSS — Task State Segment.
@@ -100,6 +101,8 @@ void gdt_init(void) {
 
     // Task Register laden: sagt der CPU, wo das TSS steht.
     __asm__ volatile ("ltr %w0" : : "r"((uint16_t)GDT_TSS) : "memory");
+    TRACE(TC_CPU, "GDT geladen bei %#lx: Code 0x08, Daten 0x10, TSS 0x18", (uint64_t)gdt);
+    TRACE(TC_CPU, "TSS: 3 Notfall-Stacks (IST) für #DF, NMI, #MC ab %#lx", (uint64_t)&ist_stacks[0][0]);
 }
 
 void gdt_set_ist(int ist, void *stack_top) {

@@ -55,3 +55,10 @@ void serial_puts(const char *s) {
         serial_putc(*s++);
     }
 }
+
+int serial_poll(void) {
+    if (!serial_ok || (inb(COM1 + 5) & 0x01) == 0) {   // Bit 0: Daten empfangen
+        return -1;
+    }
+    return inb(COM1);
+}

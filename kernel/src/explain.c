@@ -1,0 +1,597 @@
+#include <stdint.h>
+#include "explain.h"
+#include "boot.h"
+#include "console.h"
+#include "cpu.h"
+#include "font.h"
+#include "heap.h"
+#include "io.h"
+#include "kprintf.h"
+#include "kstring.h"
+#include "mm.h"
+#include "pmm.h"
+#include "serial.h"
+#include "vmm.h"
+
+static bool enabled;
+static bool skip_rest;      // "q" gedrückt: ohne weitere Seiten zu Ende booten
+
+/* ===== Seitenaufbau ======================================================== */
+
+static const char *const titles[PH_COUNT] = {
+    [PH_FIRMWARE] = "Vor void: Firmware und Limine",
+    [PH_ENTRY]    = "_start: der erste eigene Befehl",
+    [PH_GDT]      = "GDT und TSS: Segmente und Notfall-Stacks",
+    [PH_IDT]      = "IDT: wohin die CPU bei Fehlern springt",
+    [PH_BOOTINFO] = "Limines Antworten: die Speicherkarte",
+    [PH_CONSOLE]  = "Bildschirm: Pixel und Schrift",
+    [PH_PMM]      = "PMM: wer hat welche physische Seite?",
+    [PH_VMM]      = "VMM: eigene Seitentabellen",
+    [PH_RECLAIM]  = "Bootloader-Speicher zurückholen",
+    [PH_HEAP]     = "Heap: kmalloc und kfree",
+    [PH_SELFTEST] = "Selbsttest der Speicherverwaltung",
+    [PH_DONE]     = "Zusammenfassung",
+};
+
+static void header(enum phase p) {
+    kprintf("\x1b[2J\x1b[H");
+    kprintf(ANSI_BOLD ANSI_MAGENTA "void" ANSI_RESET ANSI_GRAY " · Schritt %d/%d · " ANSI_RESET
+            ANSI_BOLD "%s" ANSI_RESET "\n", p + 1, PH_COUNT, titles[p]);
+    kprintf(ANSI_GRAY "────────────────────────────────────────────────────────────────────────────────"
+            "────────────────────────────────" ANSI_RESET "\n\n");
+}
+
+static void section(const char *title) {
+    kprintf("\n" ANSI_BOLD "%s" ANSI_RESET "\n", title);
+}
+
+static void events_of(enum phase p) {
+    section("Aufgezeichnete Ereignisse (Takte seit Start)");
+    int shown = 0;
+    for (size_t i = 0; i < trace_count(); i++) {
+        const struct trace_event *e = trace_get(i);
+        if (e->phase == p && shown < 10) {
+            trace_print_event(e);
+            shown++;
+        }
+    }
+    if (shown == 0) {
+        kprintf(ANSI_GRAY "  (keine)" ANSI_RESET "\n");
+    }
+}
+
+/* ===== Eingabe: Tastatur (PS/2, ohne Interrupts abgefragt) oder Terminal === */
+
+#define PS2_STATUS 0x64
+#define PS2_DATA   0x60
+#define SC_Q       0x10     // Scancode-Satz 1: Taste "q" gedrückt
+
+static void drain_input(void) {
+    for (int i = 0; i < 64 && (inb(PS2_STATUS) & 1); i++) {
+        inb(PS2_DATA);
+    }
+    while (serial_poll() >= 0) {
+    }
+}
+
+/* Wartet auf eine Taste. Rückgabe true = "q": nicht mehr anhalten. */
+static bool wait_key(void) {
+    kprintf("\n" ANSI_GRAY "[Enter/Leertaste] weiter    [q] ohne Anhalten zu Ende booten" ANSI_RESET);
+    drain_input();
+    for (;;) {
+        uint8_t st = inb(PS2_STATUS);
+        if (st & 1) {
+            uint8_t sc = inb(PS2_DATA);
+            if (!(st & 0x20) && sc < 0x80) {        // Bit 5: Maus-Daten ignorieren; < 0x80: Taste gedrückt
+                return sc == SC_Q;
+            }
+        }
+        int c = serial_poll();
+        if (c >= 0) {
+            return c == 'q' || c == 'Q';
+        }
+        __asm__ volatile ("pause");
+    }
+}
+
+/* ===== Hilfen für die Zustandsanzeigen ===================================== */
+
+static const char *size_str(uint64_t bytes, char *buf, size_t n) {
+    if (bytes >= (1ULL << 30) && bytes % (1ULL << 30) == 0) ksnprintf(buf, n, "%lu GiB", bytes >> 30);
+    else if (bytes >= (1ULL << 20))                         ksnprintf(buf, n, "%lu MiB", bytes >> 20);
+    else if (bytes >= 1024)                                 ksnprintf(buf, n, "%lu KiB", bytes >> 10);
+    else                                                    ksnprintf(buf, n, "%lu B", bytes);
+    return buf;
+}
+
+static void bit(const char *name, uint64_t value, int b, const char *meaning) {
+    bool on = value & (1ULL << b);
+    kprintf("    %s%-5s=%d%s  %s\n", on ? ANSI_GREEN : ANSI_GRAY, name, on, ANSI_RESET, meaning);
+}
+
+/* --- Speicherkarte als Farbbalken --- */
+
+static const char *type_bg(uint64_t type) {
+    switch (type) {
+    case LIMINE_MEMMAP_USABLE:                 return "\x1b[42m";
+    case LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE: return "\x1b[43m";
+    case LIMINE_MEMMAP_EXECUTABLE_AND_MODULES: return "\x1b[46m";
+    case LIMINE_MEMMAP_FRAMEBUFFER:            return "\x1b[45m";
+    case LIMINE_MEMMAP_ACPI_RECLAIMABLE:
+    case LIMINE_MEMMAP_ACPI_NVS:               return "\x1b[44m";
+    default:                                   return "\x1b[100m";
+    }
+}
+
+static void memmap_bar(uint64_t lo, uint64_t hi) {
+    const int width = 128;
+    uint64_t cell = (hi - lo + width - 1) / width;
+    kprintf("  ");
+    for (int c = 0; c < width; c++) {
+        uint64_t a = lo + c * cell, b = a + cell;
+        int best = -1;
+        uint64_t best_cov = 0;
+        bool must_show = false;
+        for (size_t i = 0; i < boot_memmap_count(); i++) {
+            const struct mem_region *r = boot_memmap_entry(i);
+            uint64_t s = r->base > a ? r->base : a;
+            uint64_t e = r->base + r->length < b ? r->base + r->length : b;
+            if (s >= e) {
+                continue;
+            }
+            // Kernel und Framebuffer sind klein, aber wichtig: immer sichtbar
+            bool vip = r->type == LIMINE_MEMMAP_EXECUTABLE_AND_MODULES || r->type == LIMINE_MEMMAP_FRAMEBUFFER;
+            if ((vip && !must_show) || (!must_show && e - s > best_cov)) {
+                best = (int)i;
+                best_cov = e - s;
+                must_show = vip;
+            }
+        }
+        kprintf("%s " ANSI_RESET, best < 0 ? "\x1b[49m" : type_bg(boot_memmap_entry(best)->type));
+    }
+    char a[16], b[16];
+    kprintf("\n  " ANSI_GRAY "0%*s%s, 1 Zeichen = %s" ANSI_RESET "\n", 100, "", size_str(hi, a, sizeof a),
+            size_str(cell, b, sizeof b));
+}
+
+static void memmap_legend(void) {
+    kprintf("  \x1b[42m  " ANSI_RESET " frei   \x1b[43m  " ANSI_RESET " Bootloader   \x1b[46m  " ANSI_RESET
+            " Kernel   \x1b[45m  " ANSI_RESET " Framebuffer   \x1b[44m  " ANSI_RESET " ACPI   \x1b[100m  "
+            ANSI_RESET " reserviert   (leer = gar nichts, z. B. Lücke für PCI-Geräte)\n");
+}
+
+/* --- Seitentabellen-Abfrage als kurzer Text --- */
+
+static void mapping_str(uint64_t root, uint64_t virt, char *buf, size_t n) {
+    uint64_t phys, size;
+    unsigned flags;
+    if (root == 0) {
+        ksnprintf(buf, n, "?");
+    } else if (!vmm_lookup_in(root, virt, &phys, &flags, &size)) {
+        ksnprintf(buf, n, ANSI_GRAY "nicht gemappt" ANSI_RESET);
+    } else {
+        bool w = flags & VMM_WRITE, x = flags & VMM_EXEC;
+        ksnprintf(buf, n, "%s%s%s%s%s" ANSI_RESET " %s%s", (w && x) ? ANSI_RED : ANSI_GREEN, "R",
+                  w ? "W" : "-", x ? "X" : "-", "", size == PAGE_SIZE ? "4K" : size == (2ULL << 20) ? "2M" : "1G",
+                  (flags & VMM_WC) ? " WC" : "");
+    }
+}
+
+/* ===== Die Seiten ========================================================== */
+
+static void page_firmware(void) {
+    const struct entry_state *es = trace_entry_state();
+    kprintf("Bevor der erste Befehl von void läuft, ist schon viel passiert:\n"
+            "  1. Die Firmware (%s) prüft die Hardware und lädt den Bootloader Limine vom Boot-Medium.\n"
+            "  2. Limine schaltet die CPU vom alten 16/32-Bit-Modus in den 64-Bit-\"Long Mode\". Der geht nur mit\n"
+            "     Paging — also baut Limine erste Seitentabellen: den Kernel nach 0xffffffff80000000 und den\n"
+            "     ganzen RAM als \"HHDM\" ab %#lx.\n"
+            "  3. Limine lädt void.elf Segment für Segment (mit den Rechten aus dem Linker-Skript), beantwortet\n"
+            "     die Requests in boot.c (Speicherkarte, Framebuffer, ...) und springt nach _start.\n"
+            "Hineinsehen können wir in diese Schritte nicht — aber den Zustand prüfen, in dem Limine die CPU übergibt:\n",
+            boot_firmware_name(), boot_hhdm_offset());
+
+    section("CPU-Zustand beim Eintritt (gesichert in trace_init, bevor void etwas ändert)");
+    kprintf("  Bootloader %s %s, Firmware %s\n", boot_loader_name(), boot_loader_version(), boot_firmware_name());
+    kprintf("  CR0  = %#010lx\n", es->cr0);
+    bit("PE", es->cr0, 0, "Protected Mode (Voraussetzung für alles Weitere)");
+    bit("WP", es->cr0, 16, "Schreibschutz gilt auch für den Kernel (sonst wären R-Seiten für Ring 0 beschreibbar)");
+    bit("PG", es->cr0, 31, "Paging an: jede Adresse wird über Seitentabellen übersetzt");
+    kprintf("  CR4  = %#010lx\n", es->cr4);
+    bit("PAE", es->cr4, 5, "64-Bit-Seitentabelleneinträge (Pflicht im Long Mode)");
+    bit("LA57", es->cr4, 12, "5-stufiges Paging (void verlangt 4 Stufen)");
+    kprintf("  EFER = %#010lx\n", es->efer);
+    bit("LME", es->efer, 8, "Long Mode eingeschaltet ...");
+    bit("LMA", es->efer, 10, "... und aktiv: wir sind im 64-Bit-Modus");
+    bit("NXE", es->efer, 11, "Seiten können \"nicht ausführbar\" sein");
+    kprintf("  RFLAGS = %#lx", es->rflags);
+    kprintf("  -> Interrupts sind %s\n", (es->rflags & (1 << 9)) ? "AN" : "aus (IF=0) — gut so, wir haben noch keine Handler");
+    kprintf("  RSP  = %#lx  (Limines Stack, liegt in Bootloader-Speicher)\n", es->rsp);
+    kprintf("  CR3  = %#lx  (Limines Seitentabellen)\n", es->cr3);
+}
+
+static void page_entry(void) {
+    extern char kernel_stack_bottom[], kernel_stack_top[], rodata_end[];
+    const struct entry_state *es = trace_entry_state();
+    uint64_t rsp;
+    __asm__ volatile ("mov %%rsp, %0" : "=r"(rsp));
+    kprintf("_start (entry.S) ist der Einstiegspunkt aus dem Linker-Skript. Er macht nur vier Dinge:\n"
+            "  1. Limines Stack-Zeiger merken (damit wir ihn hier zeigen können),\n"
+            "  2. auf einen eigenen Stack wechseln — Limines Stack liegt in Speicher, den wir später\n"
+            "     zurückholen und neu vergeben; der Boden würde uns unter den Füßen weggezogen,\n"
+            "  3. rbp = 0 setzen: dort endet jeder Stack-Trace,\n"
+            "  4. kmain() aufrufen — ab hier ist alles C.\n");
+    section("Zustand");
+    kprintf("  Limines Stack beim Eintritt   %#lx\n", es->rsp);
+    kprintf("  void-Stack                    %#lx – %#lx (64 KiB, in .kstack)\n",
+            (uint64_t)kernel_stack_bottom, (uint64_t)kernel_stack_top);
+    kprintf("  Guard-Seite darunter          %#lx – %#lx (nie gemappt: Überlauf -> Page Fault)\n",
+            (uint64_t)rodata_end, (uint64_t)kernel_stack_bottom);
+    kprintf("  RSP gerade jetzt              %#lx (%lu Byte belegt)\n", rsp, (uint64_t)kernel_stack_top - rsp);
+}
+
+static void page_gdt(void) {
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) g;
+    __asm__ volatile ("sgdt %0" : "=m"(g));
+    kprintf("Die GDT stammt aus der Zeit der Segmentierung. Im 64-Bit-Modus haben Segmente keine Basis und\n"
+            "keine Grenze mehr — die CPU verlangt aber trotzdem einen Code- und einen Daten-Eintrag, und das\n"
+            "TSS (mit den Notfall-Stacks) wird ebenfalls hier eingetragen. void braucht nur Ring 0: Programme\n"
+            "laufen später in einer VM, nicht im User-Modus der CPU. Limines GDT lag in Bootloader-Speicher.\n");
+    section("Die GDT, wie die CPU sie gerade benutzt (sgdt)");
+    uint64_t *d = (uint64_t *)g.base;
+    int n = (g.limit + 1) / 8;
+    kprintf("  Basis %#lx, %d Einträge à 8 Byte\n", g.base, n);
+    for (int i = 0; i < n; i++) {
+        uint64_t e = d[i];
+        kprintf("  %#04x  %016lx  ", i * 8, e);
+        if (e == 0) {
+            kprintf("Null-Deskriptor (Pflicht, Selektor 0 = \"kein Segment\")\n");
+            continue;
+        }
+        bool s = (e >> 44) & 1, present = (e >> 47) & 1;
+        unsigned type = (e >> 40) & 0xF, dpl = (e >> 45) & 3;
+        if (s) {
+            if (type & 8) {
+                kprintf("Code, Ring %u, %s, %s\n", dpl, ((e >> 53) & 1) ? "64-Bit (L=1)" : "32-Bit",
+                        present ? "vorhanden" : "fehlt");
+            } else {
+                kprintf("Daten, Ring %u, beschreibbar, %s\n", dpl, present ? "vorhanden" : "fehlt");
+            }
+        } else if (type == 0x9 || type == 0xB) {
+            uint64_t base = ((e >> 16) & 0xFFFFFF) | (((e >> 56) & 0xFF) << 24) | (d[i + 1] << 32);
+            uint64_t limit = (e & 0xFFFF) | (((e >> 48) & 0xF) << 16);
+            kprintf("TSS bei %#lx, %lu Byte, %s (belegt seit ltr)\n", base, limit + 1,
+                    type == 0xB ? "\"busy\"" : "frei");
+            for (int k = 0; k < 3; k++) {
+                uint64_t ist = *(uint64_t *)(base + 36 + 8 * k);
+                static const char *const what[] = { "Double Fault", "NMI", "Machine Check" };
+                kprintf("          IST%d = %#lx  (%s)\n", k + 1, ist, what[k]);
+            }
+            i++;    // TSS-Deskriptor ist 16 Byte lang
+        } else {
+            kprintf("System-Deskriptor Typ %u\n", type);
+        }
+    }
+    uint16_t cs, ds;
+    __asm__ volatile ("mov %%cs, %0; mov %%ds, %1" : "=r"(cs), "=r"(ds));
+    kprintf("  Segmentregister jetzt: CS=%#04x DS=%#04x TR=%#04x\n", cs, ds, read_tr());
+}
+
+static void page_idt(void) {
+    struct { uint16_t limit; uint64_t base; } __attribute__((packed)) g;
+    __asm__ volatile ("sidt %0" : "=m"(g));
+    extern const uint64_t isr_stub_table[256];
+    kprintf("Die IDT hat 256 Einträge, einen pro Vektor: 0–31 sind CPU-Fehler (Exceptions), ab 32 kommen in\n"
+            "Etappe 4 die Hardware-Interrupts. Jeder Eintrag zeigt auf einen kleinen Assembler-Stub (isr.S):\n"
+            "der sichert alle Register, baut ein einheitliches \"Interrupt-Frame\" und ruft interrupt_dispatch()\n"
+            "in C auf. Vorher galt Limines IDT — ein Fehler hätte den PC ohne Meldung neu gestartet.\n");
+    section("Ausgewählte Einträge, wie die CPU sie gerade benutzt (sidt)");
+    kprintf("  Basis %#lx, %u Einträge à 16 Byte\n", g.base, (g.limit + 1) / 16);
+    static const struct { int v; const char *name; } sel[] = {
+        { 0, "Division durch 0" }, { 3, "Breakpoint (int3)" }, { 8, "Double Fault" },
+        { 13, "General Protection" }, { 14, "Page Fault" }, { 32, "erster freier Vektor" },
+    };
+    for (size_t k = 0; k < sizeof sel / sizeof sel[0]; k++) {
+        uint8_t *e = (uint8_t *)g.base + sel[k].v * 16;
+        uint64_t off = *(uint16_t *)e | ((uint64_t)*(uint16_t *)(e + 6) << 16) | ((uint64_t)*(uint32_t *)(e + 8) << 32);
+        unsigned ist = e[4] & 7, attr = e[5];
+        kprintf("  Vektor %3d  %-22s -> %#lx %s  Selektor %#04x  %s%s\n", sel[k].v, sel[k].name, off,
+                off == isr_stub_table[sel[k].v] ? "(isr_stub)" : "(?)", *(uint16_t *)(e + 2),
+                (attr & 0xF) == 0xE ? "Interrupt-Gate" : "Trap-Gate", ist ? ", eigener IST-Stack" : "");
+    }
+    kprintf("\n  Das Frame, das interrupt_dispatch() bekommt (struct interrupt_frame, von oben nach unten):\n"
+            "    ss, rsp, rflags, cs, rip     <- legt die CPU selbst ab\n"
+            "    Fehlercode, Vektor            <- Stub (Fehlercode 0, wenn die CPU keinen liefert)\n"
+            "    rax ... r15                   <- Stub sichert alle 15 Register\n");
+}
+
+static void page_bootinfo(void) {
+    kprintf("Limine hat die Requests aus boot.c beantwortet. Die Antworten liegen aber in Bootloader-Speicher,\n"
+            "den wir bald neu vergeben — deshalb kopiert boot_init() alles, was wir brauchen. Das Wichtigste\n"
+            "ist die Speicherkarte: welche physischen Adressen RAM sind, welche frei, welche belegt, und wo\n"
+            "Geräte liegen. Die Firmware erzeugt sie; Limine ergänzt, was er selbst belegt hat.\n");
+    uint64_t top = 0, ram_top = 0;
+    for (size_t i = 0; i < boot_memmap_count(); i++) {
+        const struct mem_region *r = boot_memmap_entry(i);
+        uint64_t end = r->base + r->length;
+        if (r->type != LIMINE_MEMMAP_RESERVED && r->type != LIMINE_MEMMAP_BAD_MEMORY && end > top) {
+            top = end;
+        }
+        if ((r->type == LIMINE_MEMMAP_USABLE || r->type == LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE
+             || r->type == LIMINE_MEMMAP_EXECUTABLE_AND_MODULES) && end > ram_top) {
+            ram_top = end;
+        }
+    }
+    section("Physischer Adressraum (ohne große reservierte Bereiche am Ende)");
+    memmap_bar(0, align_up(top, 1 << 20));
+    section("Nur der Bereich mit RAM, vergrößert");
+    memmap_bar(0, align_up(ram_top, 1 << 20));
+    memmap_legend();
+    uint64_t sum[16] = { 0 };
+    for (size_t i = 0; i < boot_memmap_count(); i++) {
+        const struct mem_region *r = boot_memmap_entry(i);
+        if (r->type < 16) {
+            sum[r->type] += r->length;
+        }
+    }
+    char a[16], b[16], c[16];
+    kprintf("\n  %lu Bereiche. Frei: %s, Bootloader: %s, Kernel: %s",
+            (uint64_t)boot_memmap_count(), size_str(sum[LIMINE_MEMMAP_USABLE], a, sizeof a),
+            size_str(sum[LIMINE_MEMMAP_BOOTLOADER_RECLAIMABLE], b, sizeof b),
+            size_str(sum[LIMINE_MEMMAP_EXECUTABLE_AND_MODULES], c, sizeof c));
+    kprintf("  (Boot-Eintrag \"void (ausführlich)\" zeigt die Liste)\n");
+}
+
+static void page_console(void) {
+    struct limine_framebuffer *fb = boot_framebuffer();
+    kprintf("Der Bildschirm ist einfach Speicher: Limine hat einen Grafikmodus eingestellt und sagt uns, wo der\n"
+            "\"Framebuffer\" liegt. Pixel (x, y) steht bei Adresse + y * pitch + x * 4. Text gibt es nicht —\n"
+            "console.c malt jedes Zeichen Pixel für Pixel aus einer eingebauten 8x16-Schrift (Terminus).\n"
+            "Dieselben Bytes gehen auch an die serielle Schnittstelle, deshalb sieht das Terminal dasselbe.\n");
+    section("Zustand");
+    if (fb == NULL) {
+        kprintf("  kein Framebuffer — nur serielle Ausgabe\n");
+        return;
+    }
+    kprintf("  Framebuffer  virtuell %#lx (physisch %#lx)\n", (uint64_t)fb->address,
+            virt_to_phys_hhdm(fb->address));
+    kprintf("  Auflösung    %lu x %lu, %u Bit pro Pixel, pitch %lu Byte (= %lu Byte pro Zeile)\n",
+            fb->width, fb->height, fb->bpp, fb->pitch, fb->pitch);
+    kprintf("  Farbformat   Rot ab Bit %u, Grün ab Bit %u, Blau ab Bit %u\n",
+            fb->red_mask_shift, fb->green_mask_shift, fb->blue_mask_shift);
+    kprintf("  Text         %lu x %lu Zeichen\n\n", fb->width / FONT_WIDTH, fb->height / FONT_HEIGHT);
+    kprintf("  So steht das Zeichen 'v' in der Schrift (1 Byte pro Zeile, 1 Bit pro Pixel):\n");
+    const uint8_t *g = font_glyphs['v' - FONT_FIRST];
+    for (int y = 2; y < 13; y++) {
+        kprintf("    %#04x  ", g[y]);
+        for (int x = 0; x < 8; x++) {
+            kprintf("%s", (g[y] & (0x80 >> x)) ? "\x1b[45m  " ANSI_RESET : ANSI_GRAY "··" ANSI_RESET);
+        }
+        kprintf("\n");
+    }
+}
+
+static void page_pmm(void) {
+    uint64_t bphys, bbytes, bpages;
+    pmm_bitmap_info(&bphys, &bbytes, &bpages);
+    struct pmm_stats ps = pmm_stats();
+    kprintf("Der PMM (Physical Memory Manager) führt Buch über jede physische 4-KiB-Seite: 1 Bit pro Seite,\n"
+            "1 = belegt, 0 = frei. Am Anfang ist alles belegt; dann werden nur die Bereiche freigegeben, die die\n"
+            "Speicherkarte als \"frei\" meldet. Bootloader-Speicher bleibt noch belegt — Limines Seitentabellen\n"
+            "und Stack liegen dort, und wir benutzen sie noch. Seite 0 wird nie vergeben (0 heißt \"kein Speicher\").\n");
+    section("Zustand");
+    char a[16], b[16];
+    kprintf("  Bitmap bei phys %#lx, %lu Byte, deckt %lu Seiten (%s) ab\n", bphys, bbytes, bpages,
+            size_str(bpages * PAGE_SIZE, a, sizeof a));
+    kprintf("  Verwaltet %lu Seiten, davon frei %lu (%s)\n", ps.total_pages, ps.free_pages,
+            size_str(ps.free_pages * PAGE_SIZE, b, sizeof b));
+    section("Die echte Bitmap der ersten 1 MiB (eine Zeile = 64 Seiten = 256 KiB)");
+    uint64_t *bm = phys_to_virt(bphys);
+    for (int row = 0; row < 4; row++) {
+        kprintf("  %#08x  ", row * 64 * 4096);
+        uint64_t w = bm[row];
+        for (int i = 0; i < 64; i++) {
+            kprintf("%s", (w >> i) & 1 ? ANSI_RED "#" ANSI_RESET : ANSI_GREEN "." ANSI_RESET);
+        }
+        kprintf("   = %#018lx\n", w);
+    }
+    kprintf("  " ANSI_GREEN "." ANSI_RESET " frei   " ANSI_RED "#" ANSI_RESET
+            " belegt (oder kein RAM: z. B. BIOS-Bereich und Grafikspeicher unter 1 MiB)\n");
+}
+
+static void page_vmm(void) {
+    extern char text_start[], rodata_start[], rodata_end[], kernel_stack_bottom[], data_start[];
+    uint64_t limine = vmm_limine_root(), ours = vmm_root();
+    struct vmm_stats vs = vmm_stats();
+    uint64_t bphys, bbytes, bpages, kphys = 0;
+    pmm_bitmap_info(&bphys, &bbytes, &bpages);
+    vmm_translate((uint64_t)text_start, &kphys);
+    struct limine_framebuffer *fb = boot_framebuffer();
+
+    kprintf("Jede Adresse, die der Kernel benutzt, ist virtuell. Die CPU übersetzt sie über 4 Stufen von\n"
+            "Tabellen (PML4 -> PDPT -> PD -> PT) in eine physische Adresse; CR3 zeigt auf die oberste. Limine\n"
+            "hat großzügige Tabellen gebaut (vieles ist beschreibbar UND ausführbar). void baut eigene: jedes\n"
+            "Kernel-Segment mit passenden Rechten (W^X: nie W und X zugleich), RAM ohne X, Guard-Seiten ungemappt.\n"
+            "Dann: CR3 umschalten. Limines Tabellen existieren noch — nur deshalb können wir sie hier vergleichen.\n");
+
+    uint64_t v = (uint64_t)text_start;
+    section("Wie die CPU eine Adresse zerlegt (Beispiel: Anfang des Kernel-Codes)");
+    kprintf("  %#lx = PML4[%lu] -> PDPT[%lu] -> PD[%lu] -> PT[%lu] + Offset %#lx\n", v,
+            (v >> 39) & 511, (v >> 30) & 511, (v >> 21) & 511, (v >> 12) & 511, v & 0xFFF);
+
+    section("Gleiche Adresse, alte und neue Tabellen");
+    kprintf(ANSI_GRAY "  %-34s %-20s %-22s %s" ANSI_RESET "\n", "Was", "Adresse", "Limine", "void");
+    struct { const char *what; uint64_t addr; } rows[] = {
+        { "Kernel-Code", (uint64_t)text_start },
+        { "Kernel-Konstanten", (uint64_t)rodata_start },
+        { "Guard-Seite unter dem Stack", (uint64_t)rodata_end },
+        { "Kernel-Stack", (uint64_t)kernel_stack_bottom },
+        { "Kernel-Daten", (uint64_t)data_start },
+        { "Kernel-Code über die HHDM", (uint64_t)phys_to_virt(kphys) },
+        { "RAM über die HHDM (PMM-Bitmap)", (uint64_t)phys_to_virt(bphys) },
+        { "Framebuffer", fb ? (uint64_t)fb->address : 0 },
+        { "Adresse 0 (NULL)", 0 },
+    };
+    for (size_t i = 0; i < sizeof rows / sizeof rows[0]; i++) {
+        char l[64], o[64];
+        mapping_str(limine, rows[i].addr, l, sizeof l);
+        mapping_str(ours, rows[i].addr, o, sizeof o);
+        kprintf("  %-34s %#018lx  %-31s %s\n", rows[i].what, rows[i].addr, l, o);
+    }
+    kprintf("  " ANSI_RED "rot" ANSI_RESET " = beschreibbar und ausführbar zugleich (ein Angreifer könnte Code schreiben und ausführen)\n");
+    section("Zustand");
+    kprintf("  CR3: %#lx (Limine) -> %#lx (void)\n", limine, ours);
+    kprintf("  %lu Mappings mit 2-MiB-Seiten, %lu mit 4-KiB-Seiten, %lu Seiten für Tabellen\n",
+            vs.maps_2m, vs.maps_4k, vs.pt_pages);
+}
+
+static uint64_t reclaimed_bytes;
+
+static void page_reclaim(void) {
+    char a[16], b[16];
+    struct pmm_stats ps = pmm_stats();
+    kprintf("Jetzt benutzt void nichts mehr, was Limine gehört: eigener Stack (Schritt 2), eigene GDT und IDT\n"
+            "(3, 4), kopierte Antworten (5), eigene Seitentabellen (8). Erst JETZT darf der Bootloader-Speicher an\n"
+            "den PMM — vorher hätten wir uns die eigenen Seitentabellen oder den Stack unter den Füßen weggezogen.\n"
+            "Limines Tabellen sind damit Geschichte; die Vergleichsspalte aus Schritt 8 gäbe es jetzt nicht mehr.\n");
+    section("Zustand");
+    kprintf("  Zurückgeholt: %s\n", size_str(reclaimed_bytes, a, sizeof a));
+    kprintf("  PMM verwaltet jetzt %lu Seiten, frei %lu (%s)\n", ps.total_pages, ps.free_pages,
+            size_str(ps.free_pages * PAGE_SIZE, b, sizeof b));
+}
+
+static void page_heap(void) {
+    kprintf("kmalloc ist zweigeteilt. Kleine Objekte (bis 1 KiB) kommen aus \"Slabs\": eine Seite voller gleich\n"
+            "großer Fächer (16, 32, ... 1024 Byte), angesprochen über die HHDM. Große Objekte bekommen eigene\n"
+            "Seiten im Heap-Bereich, rechtsbündig vor einer ungemappten Guard-Seite — wer über das Ende schreibt,\n"
+            "löst sofort einen Page Fault aus. Hier ein echtes Beispiel, gerade eben angelegt:\n");
+    uint8_t *small = kmalloc(64);
+    uint8_t *large = kmalloc(5000);
+    uint64_t phys;
+    unsigned size, total, nfree, index;
+
+    section("kmalloc(64)");
+    if (small != NULL && heap_slab_info(small, &size, &total, &nfree, &index)) {
+        uint64_t slab = align_down((uint64_t)small, PAGE_SIZE);
+        vmm_translate(slab, &phys);
+        kprintf("  Adresse %#lx  (HHDM: physisch %#lx)\n", (uint64_t)small, phys + ((uint64_t)small - slab));
+        kprintf("  Slab-Seite %#lx: Kopf, dann %u Fächer à %u Byte, davon %u frei; unser Objekt ist Fach Nr. %u\n",
+                slab, total, size, nfree, index);
+    }
+    section("kmalloc(5000)");
+    if (large != NULL) {
+        uint64_t end = (uint64_t)large + align_up(5000, 16);
+        vmm_translate((uint64_t)large, &phys);
+        char g[64];
+        mapping_str(vmm_root(), end, g, sizeof g);
+        kprintf("  Adresse %#lx  (physisch %#lx — keine HHDM, eigene Abbildung im Heap-Bereich)\n",
+                (uint64_t)large, phys);
+        kprintf("  Ende    %#lx  = Anfang der Guard-Seite: %s\n", end, g);
+        kprintf("  belegt %lu Seiten (5000 Byte + 16 Byte Kopf, aufgerundet)\n",
+                (uint64_t)(align_up(5000 + 16, PAGE_SIZE) / PAGE_SIZE));
+    }
+    kfree(small);
+    kfree(large);
+    struct heap_stats hs = heap_stats();
+    section("Zustand (nach kfree der beiden)");
+    kprintf("  %lu kleine Objekte, %lu große, %lu Slab-Seiten (leere Slabs bleiben als Reserve)\n",
+            hs.small_objects, hs.large_objects, hs.slabs);
+}
+
+static void page_selftest(void) {
+    kprintf("mm_selftest() prüft bei jedem Start, ob die Speicherverwaltung tut, was sie verspricht:\n"
+            "  - PMM: 64 Seiten holen, keine doppelt, Muster schreiben und prüfen, alles zurückgeben\n"
+            "  - Seitentabellen: W^X für jedes Kernel-Segment, Guard-Seite ungemappt, NULL ungemappt,\n"
+            "    Unsinn wird von vmm_map abgelehnt\n"
+            "  - Heap: unmögliche Größen ergeben NULL, Klassengrenzen, 2000 große Zyklen ohne Leck,\n"
+            "    viele zufällige Objekte ohne Überlappung — und die Bilanz geht auf die Seite genau auf\n"
+            "Ein Fehler hier wäre eine Kernel-Panic mit Stack-Trace.\n");
+    struct pmm_stats ps = pmm_stats();
+    section("Zustand");
+    kprintf("  Selbsttest bestanden. PMM frei: %lu Seiten, Seitentabellen: %lu Seiten\n",
+            ps.free_pages, vmm_pt_pages());
+}
+
+static void page_done(void) {
+    kprintf("Das war der Weg von der Firmware bis hierher. Zeiten sind in CPU-Takten (rdtsc); in Etappe 4\n"
+            "misst der Timer, wie viele Takte eine Mikrosekunde sind. Die nächsten Etappen hängen hier ihre\n"
+            "Schritte an: Interrupts, dann die VM, Capabilities, Tasks und Nachrichten — bis zum ersten Programm.\n");
+    section("Zeitleiste");
+    kprintf(ANSI_GRAY "  %-3s %-44s %14s %14s %10s" ANSI_RESET "\n", "#", "Phase", "Start", "Dauer", "Ereign.");
+    kprintf("  %-3d %-44s %14s %14s %10s\n", 1, titles[PH_FIRMWARE], "-", "nicht messbar", "-");
+    for (int p = PH_ENTRY; p < PH_COUNT; p++) {
+        uint64_t start = trace_phase_start(p);
+        if (start == ~0ULL) {
+            continue;
+        }
+        uint64_t next = ~0ULL;
+        for (int q = p + 1; q < PH_COUNT && next == ~0ULL; q++) {
+            next = trace_phase_start(q);
+        }
+        size_t n = 0;
+        for (size_t i = 0; i < trace_count(); i++) {
+            n += trace_get(i)->phase == p;
+        }
+        if (next != ~0ULL) {
+            kprintf("  %-3d %-44s %14lu %14lu %10lu\n", p + 1, titles[p], start,
+                    next - start - trace_phase_paused(p), (uint64_t)n);
+        } else {
+            kprintf("  %-3d %-44s %14lu %14s %10lu\n", p + 1, titles[p], start, "-", (uint64_t)n);
+        }
+    }
+    kprintf("\n  %lu Ereignisse aufgezeichnet%s\n", (uint64_t)trace_count(),
+            trace_dropped() ? " (Puffer voll — spätere fehlen)" : "");
+    kprintf("  Die Dauer ist reine Rechenzeit — die Zeit, die eine Seite auf deine Taste gewartet hat, ist abgezogen.\n"
+            "  \"Start\" enthält sie dagegen, deshalb springen die Startwerte ab Schritt 6.\n");
+}
+
+/* ===== Schnittstelle ======================================================= */
+
+void explain_init(void) {
+    char v[8];
+    enabled = boot_cmdline_get("step", v, sizeof v) && strcmp(v, "1") == 0;
+}
+
+bool explain_enabled(void) {
+    return enabled && !skip_rest;
+}
+
+void explain_set_reclaimed(uint64_t bytes) {
+    reclaimed_bytes = bytes;
+}
+
+void explain_step(enum phase p) {
+    if (!explain_enabled()) {
+        return;
+    }
+    // Anzeigen und Warten zählt nicht zur Laufzeit der Phase, in der wir gerade sind.
+    uint64_t t0 = rdtsc();
+    header(p);
+    switch (p) {
+    case PH_FIRMWARE: page_firmware(); break;
+    case PH_ENTRY:    page_entry();    break;
+    case PH_GDT:      page_gdt();      break;
+    case PH_IDT:      page_idt();      break;
+    case PH_BOOTINFO: page_bootinfo(); break;
+    case PH_CONSOLE:  page_console();  break;
+    case PH_PMM:      page_pmm();      break;
+    case PH_VMM:      page_vmm();      break;
+    case PH_RECLAIM:  page_reclaim();  break;
+    case PH_HEAP:     page_heap();     break;
+    case PH_SELFTEST: page_selftest(); break;
+    case PH_DONE:     page_done();     break;
+    default: break;
+    }
+    if (p != PH_DONE && p != PH_FIRMWARE) {
+        events_of(p);
+    }
+    if (p == PH_DONE) {
+        kprintf("\n");
+        return;     // letzte Seite bleibt einfach stehen
+    }
+    if (wait_key()) {
+        skip_rest = true;
+        kprintf("\x1b[2J\x1b[H");
+    }
+    trace_add_pause(rdtsc() - t0);
+}
