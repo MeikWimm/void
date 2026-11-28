@@ -26,6 +26,9 @@ make run          # QEMU (BIOS), serielle Ausgabe im Terminal
 make run-uefi     # QEMU mit UEFI-Firmware
 make run-headless # ohne Fenster
 make debug        # QEMU wartet auf GDB an :1234
+make trace        # Boot aufzeichnen -> build/trace.html (Viewer im Browser)
+make trace TEST=uaf   # ... mit einem Selbsttest, z. B. einem Absturz
+make trace UEFI=1 MEM=1G
 ```
 
 Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
@@ -39,7 +42,14 @@ Der Eintrag **void (ausführlich)** zeigt zusätzlich die komplette Speicherkart
 Der Eintrag **void (Schritt für Schritt)** hält nach jeder Phase des Starts an — von der Übergabe
 durch Limine über GDT, IDT, Speicherkarte und Seitentabellen bis zum Heap — und zeigt, was passiert
 ist, den Zustand, wie die CPU ihn gerade sieht, und die aufgezeichneten Ereignisse. Weiter mit
-Enter oder Leertaste (im QEMU-Fenster oder im Terminal), `q` bootet ohne Anhalten zu Ende. Adressen aus dem Stack-Trace löst man so auf:
+Enter oder Leertaste (im QEMU-Fenster oder im Terminal), `q` bootet ohne Anhalten zu Ende.
+
+`make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
+Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
+Erklärungen wie im Schritt-Modus, interaktive Speicherkarte, Vergleich der Seitentabellen von
+Limine und void, alle Ereignisse mit Filter (Kerneladressen sind per `addr2line` zu Funktion und
+Zeile aufgelöst) und die Konsolen-Ausgabe. Stürzt der Kernel ab, schickt er den Trace aus der
+Panic heraus — der Viewer zeigt dann die Ursache oben an. Adressen aus dem Stack-Trace löst man so auf:
 
 ```sh
 addr2line -f -i -e build/void.elf 0xffffffff8000245c
@@ -53,7 +63,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 1 | Ausgabe: Text auf dem Framebuffer, `kprintf`, `panic`, Speicherkarte | ✅ |
 | 2 | CPU: eigener Stack, GDT + TSS, IDT, Exceptions mit Register-Dump | ✅ |
 | 3 | Speicher: physischer Allocator (Bitmap), eigene Seitentabellen mit Guard-Seiten und W^X, Kernel-Heap | ✅ |
-| 3.5 | Erklär-Werkzeug: Ereignis-Rekorder ab `_start`, Boot-Eintrag „Schritt für Schritt“, HTML-Viewer | Teil 1 ✅ |
+| 3.5 | Erklär-Werkzeug: Ereignis-Rekorder ab `_start`, Boot-Eintrag „Schritt für Schritt“, HTML-Viewer (`make trace`) | ✅ |
 | 4 | Interrupts, Timer, Tastatur | |
 | 5 | Bytecode-VM (Programmformat, Verifier, Interpreter) | |
 | 6 | Capability-System (Handles, Rechte, Weitergabe) | |
@@ -70,6 +80,8 @@ kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
 kernel/src/         Kernel-Quellcode
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
+tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
+tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
 ```
 
 ## Lizenzen von Drittanteilen

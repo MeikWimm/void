@@ -154,6 +154,7 @@ __attribute__((noreturn)) void kmain(void) {
 
     trace_phase(PH_VMM);
     vmm_init();
+    explain_capture_vmm();
     explain_step(PH_VMM);       // jetzt noch: Limines Tabellen gibt es noch zum Vergleich
 
     trace_phase(PH_RECLAIM);
@@ -182,6 +183,10 @@ __attribute__((noreturn)) void kmain(void) {
         kprintf("\n");
         selftest_run(opt);
     }
+
+    // Trace für tools/trace.py (HTML-Viewer). Erst hier, damit ein Absturz im
+    // Selbsttest oben noch selbst exportieren kann (mit "crashed": true).
+    explain_export(false);
 
     kprintf("\n" ANSI_GREEN "Etappe 3 ok." ANSI_RESET " Nichts mehr zu tun — CPU wird angehalten.\n");
     halt_forever();

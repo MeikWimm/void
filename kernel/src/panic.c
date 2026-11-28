@@ -6,6 +6,7 @@
 #include "kprintf.h"
 #include "serial.h"
 #include "trace.h"
+#include "explain.h"
 
 /* Vom Linker-Skript bzw. entry.S definiert. */
 extern const char text_start[], text_end[];
@@ -200,6 +201,9 @@ bool panic_enter(const char *what, uint64_t where) {
 }
 
 void panic_halt(void) {
+    // Trace für den Viewer mitschicken — er zeigt dann, was bis zum Absturz passiert ist.
+    // Geht dabei etwas schief, greift die Zustandsmaschine oben (PANIC_NESTED).
+    explain_export(true);
     panic_state = HALTED;
     halt_forever();
 }

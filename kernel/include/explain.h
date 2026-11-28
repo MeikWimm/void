@@ -15,3 +15,5 @@ void explain_init(void);            // Kommandozeile lesen (nach boot_init und c
 bool explain_enabled(void);
 void explain_step(enum phase p);
 void explain_set_reclaimed(uint64_t bytes);    // für die Seite "Bootloader-Speicher zurückholen"
+void explain_capture_vmm(void);                // direkt nach vmm_init: Limine- und void-Tabellen vergleichen
+void explain_export(bool crashed);             // kompletten Trace als JSON über COM2 (für tools/trace.py)

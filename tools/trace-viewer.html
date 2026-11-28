@@ -1,0 +1,374 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>void · Boot-Trace</title>
+<!--
+  Vorlage für den Trace-Viewer von void. tools/trace.py setzt unten bei
+  "const TRACE = ..." die Daten aus dem Kernel ein (explain.c, explain_export).
+  Erzeugen mit:  make trace   (oder make trace TEST=uaf)
+-->
+<style>
+  :root {
+    --bg: #120e1c; --panel: #1a1625; --panel2: #221d30; --line: #2e2840;
+    --text: #e6e3ee; --muted: #8d87a3; --accent: #c678dd;
+    --green: #98c379; --yellow: #e5c07b; --blue: #61afef; --cyan: #56b6c2; --red: #e06c75;
+    --mono: ui-monospace, "JetBrains Mono", "Fira Code", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 system-ui, sans-serif; }
+  header { padding: 20px 28px 14px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0 0 6px; font-size: 22px; font-weight: 600; }
+  h1 .void { color: var(--accent); }
+  h2 { font-size: 17px; margin: 0 0 10px; font-weight: 600; }
+  h3 { font-size: 14px; margin: 20px 0 8px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; }
+  .chip { background: var(--panel2); border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; font-size: 13px; color: var(--muted); }
+  .chip b { color: var(--text); font-weight: 500; }
+  .crash { margin: 14px 28px 0; padding: 12px 16px; border: 1px solid var(--red); border-radius: 8px; background: #2a1520; }
+  .crash b { color: var(--red); }
+  main { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; gap: 20px; padding: 20px 28px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; }
+  .phase { display: grid; grid-template-columns: 26px 1fr; gap: 2px 8px; padding: 7px 8px; border-radius: 6px; cursor: pointer; }
+  .phase:hover { background: var(--panel2); }
+  .phase.sel { background: #2b2140; outline: 1px solid var(--accent); }
+  .phase .n { color: var(--muted); font-family: var(--mono); font-size: 13px; text-align: right; }
+  .phase .t { font-size: 14px; }
+  .phase .bar { grid-column: 2; height: 6px; border-radius: 3px; background: var(--accent); opacity: .85; min-width: 2px; }
+  .phase .d { grid-column: 2; font-family: var(--mono); font-size: 12px; color: var(--muted); }
+  .toggle { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+  .toggle label { cursor: pointer; }
+  .intro { white-space: pre-wrap; color: #cfcadd; font-size: 14.5px; }
+  table { border-collapse: collapse; width: 100%; font-size: 13.5px; }
+  th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 8px; border-bottom: 1px solid var(--line); }
+  td { padding: 4px 8px; border-bottom: 1px solid #231e31; vertical-align: top; }
+  td.m, .m { font-family: var(--mono); font-size: 12.5px; }
+  .wx { color: var(--red); font-weight: 600; }
+  .ok { color: var(--green); }
+  .dim { color: var(--muted); }
+  .bits { display: grid; grid-template-columns: 70px 34px 1fr; gap: 2px 10px; font-size: 13.5px; margin: 4px 0 10px; }
+  .bits .on { color: var(--green); font-family: var(--mono); }
+  .bits .off { color: var(--muted); font-family: var(--mono); }
+  .reg { font-family: var(--mono); font-size: 13px; margin-top: 10px; }
+  .mm { position: relative; height: 26px; background: #0d0a14; border-radius: 4px; overflow: hidden; margin: 6px 0 2px; }
+  .mm div { position: absolute; top: 0; bottom: 0; min-width: 2px; }
+  .mm div:hover { outline: 2px solid #fff; z-index: 2; }
+  .axis { display: flex; justify-content: space-between; font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
+  .legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 13px; margin: 8px 0; }
+  .legend span::before { content: ""; display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 6px; vertical-align: -1px; background: var(--c); }
+  .cat { font-family: var(--mono); font-size: 12px; padding: 0 6px; border-radius: 4px; background: var(--panel2); }
+  .cat-boot { color: var(--accent); } .cat-cpu { color: var(--cyan); } .cat-mem { color: var(--green); }
+  .cat-int { color: var(--blue); } .cat-ERR { color: var(--red); } .cat-test { color: var(--yellow); }
+  .sym { color: var(--yellow); font-size: 12px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+  .filters input[type=search] { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 5px 9px; min-width: 220px; }
+  .filters label { font-size: 13px; color: var(--muted); cursor: pointer; }
+  .wide { grid-column: 1 / -1; }
+  pre.console { white-space: pre-wrap; font-family: var(--mono); font-size: 12.5px; color: #cfcadd; max-height: 420px; overflow: auto; margin: 0; }
+  .stat { display: grid; grid-template-columns: max-content 1fr; gap: 3px 18px; font-size: 14px; }
+  .stat dt { color: var(--muted); }
+  .stat dd { margin: 0; font-family: var(--mono); font-size: 13px; }
+  .empty { padding: 40px; text-align: center; color: var(--muted); }
+  #tip { position: fixed; pointer-events: none; background: #000c; border: 1px solid var(--line); padding: 6px 9px; border-radius: 6px; font-size: 12.5px; font-family: var(--mono); display: none; z-index: 10; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="tip"></div>
+<script>
+const TRACE = /*__VOID_TRACE__*/null;
+
+const $ = (tag, attrs = {}, ...kids) => {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") el.className = v;
+    else if (k.startsWith("on")) el.addEventListener(k.slice(2), v);
+    else if (k === "style") el.style.cssText = v;
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) el.append(kid.nodeType ? kid : document.createTextNode(String(kid)));
+  return el;
+};
+const fmt = n => Number(n).toLocaleString("de-DE");
+const B = h => BigInt(h);
+const bit = (v, b) => ((B(v) >> BigInt(b)) & 1n) === 1n;
+const hex = v => "0x" + B(v).toString(16);
+function size(bytes) {
+  const u = ["B", "KiB", "MiB", "GiB", "TiB"]; let x = Number(bytes), i = 0;
+  while (x >= 1024 && i < 4) { x /= 1024; i++; }
+  return (x < 10 && i ? x.toFixed(1).replace(".", ",") : Math.round(x)) + " " + u[i];
+}
+
+const TYPE_COLOR = { 0: "#98c379", 1: "#4a4560", 2: "#61afef", 3: "#61afef", 4: "#e06c75",
+                     5: "#e5c07b", 6: "#56b6c2", 7: "#c678dd", 8: "#5c5770" };
+
+function phaseDurations() {
+  const ph = TRACE.phases;
+  return ph.map((p, i) => {
+    if (p.start == null) return null;
+    const next = ph.slice(i + 1).find(q => q.start != null);
+    return next ? next.start - p.start - p.paused : null;
+  });
+}
+
+function render() {
+  const app = document.getElementById("app");
+  const T = TRACE;
+  const ram = T.recorded ? T.recorded.mem : "?";
+
+  app.append($("header", {},
+    $("h1", {}, $("span", { class: "void" }, "void"), " · Boot-Trace"),
+    $("div", { class: "chips" },
+      $("span", { class: "chip" }, "Firmware ", $("b", {}, T.firmware)),
+      $("span", { class: "chip" }, "Bootloader ", $("b", {}, T.loader + " " + T.loader_version)),
+      $("span", { class: "chip" }, "RAM ", $("b", {}, ram)),
+      $("span", { class: "chip" }, "Kommandozeile ", $("b", {}, T.cmdline || "(leer)")),
+      $("span", { class: "chip" }, "Ereignisse ", $("b", {}, T.events.length + (T.dropped ? ` (+${T.dropped} verloren)` : ""))),
+    )));
+
+  if (T.crashed) {
+    const errs = T.events.filter(e => e.cat === "ERR");
+    app.append($("div", { class: "crash" }, $("b", {}, "Absturz. "),
+      "Der Kernel hat den Trace aus der Panic heraus geschickt. Letzte Fehler-Ereignisse: ",
+      ...errs.slice(-3).map(e => $("div", { class: "m" }, withSymbols(e.text)))));
+  }
+
+  const main = $("main");
+  app.append(main);
+
+  // --- links: Phasen als Zeitleiste
+  const durs = phaseDurations();
+  const left = $("section", { class: "panel" }, $("h2", {}, "Phasen des Starts"));
+  const list = $("div");
+  let logScale = true;
+  const maxD = Math.max(...durs.filter(d => d != null));
+  function drawList(sel) {
+    list.replaceChildren(...T.phases.map((p, i) => {
+      const d = durs[i];
+      const w = d == null ? 0 : logScale ? Math.log10(1 + d) / Math.log10(1 + maxD) : d / maxD;
+      const n = T.events.filter(e => e.phase === i).length;
+      return $("div", { class: "phase" + (i === sel ? " sel" : ""), onclick: () => select(i) },
+        $("span", { class: "n" }, i + 1), $("span", { class: "t" }, p.title),
+        d == null ? null : $("div", { class: "bar", style: `width:${Math.max(1, w * 100)}%` }),
+        $("span", { class: "d" }, d == null ? (i === 0 ? "nicht messbar (vor void)" : "—")
+                                            : `${fmt(d)} Takte · ${n} Ereignis${n === 1 ? "" : "se"}`));
+    }));
+  }
+  left.append(list, $("div", { class: "toggle" }, $("label", {},
+    $("input", { type: "checkbox", checked: "", onchange: e => { logScale = e.target.checked; drawList(current); } }),
+    " logarithmische Balken (Dauern unterscheiden sich um Faktor 1000)")),
+    $("p", { class: "dim", style: "font-size:12.5px" },
+      "Dauer = reine Rechenzeit in CPU-Takten (rdtsc), ohne die Zeit, die der Schritt-Modus auf eine Taste wartet."));
+  main.append(left);
+
+  // --- rechts: Details der gewählten Phase
+  const detail = $("section", { class: "panel" });
+  main.append(detail);
+  let current = 0;
+  function select(i) {
+    current = i; drawList(i);
+    history.replaceState(null, "", "#phase=" + (i + 1));
+    const p = T.phases[i];
+    detail.replaceChildren(
+      $("h2", {}, `Schritt ${i + 1} · ${p.title}`),
+      $("div", { class: "intro" }, p.intro.trimEnd()),
+      ...(VIEWS[i] ? VIEWS[i]() : []),
+      $("h3", {}, "Ereignisse dieser Phase"),
+      eventTable(T.events.filter(e => e.phase === i)));
+  }
+
+  // --- unten: alle Ereignisse + Konsole
+  const all = $("section", { class: "panel wide" }, $("h2", {}, "Alle Ereignisse"));
+  const search = $("input", { type: "search", placeholder: "Text durchsuchen …" });
+  const cats = [...new Set(T.events.map(e => e.cat))];
+  const on = new Set(cats);
+  const tableBox = $("div");
+  const redraw = () => {
+    const q = search.value.toLowerCase();
+    tableBox.replaceChildren(eventTable(T.events.filter(e => on.has(e.cat) && e.text.toLowerCase().includes(q)), true));
+  };
+  search.addEventListener("input", redraw);
+  all.append($("div", { class: "filters" }, search, ...cats.map(c => $("label", {},
+    $("input", { type: "checkbox", checked: "", onchange: e => { e.target.checked ? on.add(c) : on.delete(c); redraw(); } }),
+    " ", $("span", { class: "cat cat-" + c }, c)))), tableBox);
+  redraw();
+  main.append(all);
+
+  if (T.console) {
+    main.append($("section", { class: "panel wide" }, $("h2", {}, "Konsole (COM1)"),
+      $("pre", { class: "console" }, T.console.trim())));
+  }
+  // #phase=8 in der URL wählt Schritt 8 direkt aus (zum Verlinken)
+  const fromHash = location.hash.match(/phase=(\d+)/);
+  select(fromHash ? Math.min(T.phases.length, Math.max(1, +fromHash[1])) - 1 : T.crashed ? T.phases.length - 1 : 0);
+  window.addEventListener("hashchange", () => {
+    const m = location.hash.match(/phase=(\d+)/);
+    if (m) select(Math.min(T.phases.length, Math.max(1, +m[1])) - 1);
+  });
+}
+
+function withSymbols(text) {
+  const parts = [];
+  let last = 0;
+  for (const m of text.matchAll(/0xffffffff8[0-9a-f]{7}/g)) {
+    parts.push(text.slice(last, m.index + m[0].length));
+    const s = TRACE.symbols && TRACE.symbols[m[0]];
+    if (s) parts.push($("span", { class: "sym" }, ` [${s}]`));
+    last = m.index + m[0].length;
+  }
+  parts.push(text.slice(last));
+  return parts;
+}
+
+function eventTable(evs, withPhase) {
+  if (!evs.length) return $("div", { class: "dim" }, "(keine)");
+  return $("table", {},
+    $("tr", {}, $("th", {}, "#"), $("th", {}, "Takte"), withPhase ? $("th", {}, "Phase") : null,
+      $("th", {}, ""), $("th", {}, "Ereignis")),
+    ...evs.map(e => $("tr", {},
+      $("td", { class: "m dim" }, e.seq), $("td", { class: "m dim" }, fmt(e.tsc)),
+      withPhase ? $("td", { class: "dim" }, TRACE.phases[e.phase].title) : null,
+      $("td", {}, $("span", { class: "cat cat-" + e.cat }, e.cat)),
+      $("td", {}, ...withSymbols(e.text)))));
+}
+
+function bits(rows) {
+  return $("div", { class: "bits" }, ...rows.flatMap(([name, on, what]) => [
+    $("span", { class: on ? "on" : "off" }, name), $("span", { class: on ? "on" : "off" }, on ? "1" : "0"),
+    $("span", { class: on ? "" : "dim" }, what)]));
+}
+
+function memmapBar(lo, hi) {
+  const box = $("div", { class: "mm" });
+  const span = Number(hi - lo);
+  for (const r of TRACE.memmap) {
+    const b = B(r.base), e = b + B(r.length);
+    if (e <= lo || b >= hi) continue;
+    const s = b < lo ? lo : b, t = e > hi ? hi : e;
+    const el = $("div", { style: `left:${Number(s - lo) / span * 100}%;width:${Number(t - s) / span * 100}%;background:${TYPE_COLOR[r.type] || "#444"}` });
+    el.addEventListener("mousemove", ev => tip(ev, `${r.name}\n${hex(b)} – ${hex(e - 1n)}\n${size(B(r.length))}`));
+    el.addEventListener("mouseleave", () => tip(null));
+    box.append(el);
+  }
+  return [box, $("div", { class: "axis" }, $("span", {}, hex(lo)), $("span", {}, size(hi - lo)), $("span", {}, hex(hi)))];
+}
+
+function tip(ev, text) {
+  const t = document.getElementById("tip");
+  if (!ev) { t.style.display = "none"; return; }
+  t.textContent = text; t.style.whiteSpace = "pre";
+  t.style.left = ev.clientX + 14 + "px"; t.style.top = ev.clientY + 14 + "px"; t.style.display = "block";
+}
+
+function stats(pairs) {
+  return $("dl", { class: "stat" }, ...pairs.flatMap(([k, v]) => [$("dt", {}, k), $("dd", {}, v)]));
+}
+
+// Pro Phase eine passende Ansicht (Index = enum phase in trace.h)
+const VIEWS = {
+  0: () => {
+    const e = TRACE.entry;
+    return [$("h3", {}, "CPU-Zustand beim Eintritt (von Limine übergeben)"),
+      $("div", { class: "reg" }, `CR0 = ${e.cr0}`),
+      bits([["PE", bit(e.cr0, 0), "Protected Mode"], ["WP", bit(e.cr0, 16), "Schreibschutz gilt auch für den Kernel"],
+            ["PG", bit(e.cr0, 31), "Paging an"]]),
+      $("div", { class: "reg" }, `CR4 = ${e.cr4}`),
+      bits([["PAE", bit(e.cr4, 5), "64-Bit-Seitentabelleneinträge"], ["PGE", bit(e.cr4, 7), "globale Seiten"],
+            ["LA57", bit(e.cr4, 12), "5-stufiges Paging"], ["MCE", bit(e.cr4, 6), "Machine-Check-Exceptions (void schaltet sie später ein)"]]),
+      $("div", { class: "reg" }, `EFER = ${e.efer}`),
+      bits([["LME", bit(e.efer, 8), "Long Mode eingeschaltet"], ["LMA", bit(e.efer, 10), "Long Mode aktiv (64 Bit)"],
+            ["NXE", bit(e.efer, 11), "No-Execute-Bit erlaubt"]]),
+      $("div", { class: "reg" }, `RFLAGS = ${e.rflags}`),
+      bits([["IF", bit(e.rflags, 9), "Interrupts erlaubt"]]),
+      stats([["RSP (Limines Stack)", e.rsp], ["CR3 (Limines Tabellen)", e.cr3], ["HHDM", TRACE.hhdm],
+             ["Kernel", `${TRACE.kernel_virt} = phys ${TRACE.kernel_phys}`]])];
+  },
+  1: () => [$("h3", {}, "Stack"), stats([["Limines Stack beim Eintritt", TRACE.entry.rsp],
+    ["danach", "eigener 64-KiB-Stack in .kstack, darunter eine ungemappte Guard-Seite"]])],
+  2: () => {
+    const ent = TRACE.gdt.entries.map(B);
+    const rows = [];
+    for (let i = 0; i < ent.length; i++) {
+      const d = ent[i], sel = "0x" + (i * 8).toString(16).padStart(2, "0");
+      if (d === 0n) { rows.push([sel, hex(d), "Null-Deskriptor (Pflicht)"]); continue; }
+      const s = (d >> 44n) & 1n, type = Number((d >> 40n) & 0xfn), dpl = (d >> 45n) & 3n;
+      if (s === 1n) {
+        rows.push([sel, hex(d), (type & 8) ? `Code, Ring ${dpl}, ${((d >> 53n) & 1n) ? "64-Bit (L=1)" : "32-Bit"}`
+                                           : `Daten, Ring ${dpl}, beschreibbar`]);
+      } else if (type === 9 || type === 11) {
+        const base = ((d >> 16n) & 0xffffffn) | (((d >> 56n) & 0xffn) << 24n) | ((ent[i + 1] || 0n) << 32n);
+        const limit = (d & 0xffffn) | (((d >> 48n) & 0xfn) << 16n);
+        rows.push([sel, hex(d) + " " + hex(ent[i + 1] || 0n), `TSS bei ${hex(base)}, ${limit + 1n} Byte, ${type === 11 ? "busy (geladen)" : "frei"}`]);
+        i++;
+      } else rows.push([sel, hex(d), `System-Deskriptor Typ ${type}`]);
+    }
+    return [$("h3", {}, `GDT bei ${TRACE.gdt.base} (sgdt am Ende des Starts)`),
+      $("table", {}, $("tr", {}, $("th", {}, "Selektor"), $("th", {}, "Roh"), $("th", {}, "Bedeutung")),
+        ...rows.map(r => $("tr", {}, $("td", { class: "m" }, r[0]), $("td", { class: "m dim" }, r[1]), $("td", {}, r[2]))))];
+  },
+  3: () => [$("h3", {}, "Interrupt-Frame (struct interrupt_frame)"),
+    $("table", {}, $("tr", {}, $("th", {}, "von"), $("th", {}, "Inhalt")),
+      $("tr", {}, $("td", {}, "CPU"), $("td", { class: "m" }, "ss, rsp, rflags, cs, rip")),
+      $("tr", {}, $("td", {}, "Stub (isr.S)"), $("td", { class: "m" }, "Fehlercode (oder 0), Vektor")),
+      $("tr", {}, $("td", {}, "Stub (isr.S)"), $("td", { class: "m" }, "rax … r15 (15 Register)")))],
+  4: () => {
+    let top = 0n, ram = 0n;
+    for (const r of TRACE.memmap) {
+      const e = B(r.base) + B(r.length);
+      if (r.type !== 1 && r.type !== 4 && e > top) top = e;
+      if ([0, 5, 6].includes(r.type) && e > ram) ram = e;
+    }
+    const legend = $("div", { class: "legend" }, ...[[0, "frei"], [5, "Bootloader"], [6, "Kernel"], [7, "Framebuffer"],
+      [2, "ACPI"], [8, "reserviert"]].map(([t, n]) => $("span", { style: `--c:${TYPE_COLOR[t]}` }, n)));
+    return [$("h3", {}, "Physischer Adressraum (Maus drüber für Details)"), ...memmapBar(0n, top),
+      $("h3", {}, "Nur der Bereich mit RAM"), ...memmapBar(0n, ram), legend,
+      $("table", {}, $("tr", {}, $("th", {}, "Anfang"), $("th", {}, "Ende"), $("th", {}, "Größe"), $("th", {}, "Typ")),
+        ...TRACE.memmap.map(r => $("tr", {}, $("td", { class: "m" }, hex(r.base)), $("td", { class: "m" }, hex(B(r.base) + B(r.length) - 1n)),
+          $("td", { class: "m" }, size(B(r.length))), $("td", {}, $("span", { style: `color:${TYPE_COLOR[r.type]}` }, "■ "), r.name))))];
+  },
+  6: () => {
+    const s = TRACE.stats;
+    return [$("h3", {}, "PMM"), stats([["Bitmap", `phys ${s.bitmap_phys}, ${fmt(s.bitmap_bytes)} Byte`],
+      ["verwaltet", `${fmt(s.pmm_total)} Seiten (${size(s.pmm_total * 4096)})`],
+      ["frei (Ende des Starts)", `${fmt(s.pmm_free)} Seiten (${size(s.pmm_free * 4096)})`]])];
+  },
+  7: () => {
+    const v = TRACE.vmm, s = TRACE.stats;
+    return [$("h3", {}, "Gleiche Adresse, alte und neue Tabellen"),
+      $("table", {}, $("tr", {}, $("th", {}, "Was"), $("th", {}, "Adresse"), $("th", {}, "Limine"), $("th", {}, "void")),
+        ...v.rows.map(r => $("tr", {}, $("td", {}, r.what), $("td", { class: "m" }, r.addr),
+          $("td", { class: "m " + (r.limine_wx ? "wx" : "") }, r.limine), $("td", { class: "m " + (r.void_wx ? "wx" : "ok") }, r.void)))),
+      $("p", { class: "dim", style: "font-size:13px" }, $("span", { class: "wx" }, "Rot"),
+        " = beschreibbar und ausführbar zugleich. void hält W^X überall ein."),
+      stats([["CR3", `${v.limine_root} (Limine) → ${v.void_root} (void)`],
+             ["Mappings", `${fmt(s.maps_2m)} × 2 MiB, ${fmt(s.maps_4k)} × 4 KiB`],
+             ["Seitentabellen", `${fmt(s.pt_pages)} Seiten`]])];
+  },
+  8: () => [$("h3", {}, "Zurückgeholt"), stats([["Bootloader-Speicher", size(TRACE.stats.reclaimed)]])],
+  9: () => {
+    const s = TRACE.stats;
+    return [$("h3", {}, "Heap am Ende des Starts"), stats([["Slab-Seiten", fmt(s.heap_slabs)],
+      ["kleine Objekte", fmt(s.heap_small)], ["große Objekte", fmt(s.heap_large)]])];
+  },
+  11: () => {
+    const durs = phaseDurations();
+    return [$("h3", {}, "Zeitleiste"), $("table", {},
+      $("tr", {}, $("th", {}, "#"), $("th", {}, "Phase"), $("th", {}, "Start (Takte)"), $("th", {}, "Dauer (Takte)")),
+      ...TRACE.phases.map((p, i) => $("tr", {}, $("td", { class: "m dim" }, i + 1), $("td", {}, p.title),
+        $("td", { class: "m" }, p.start == null ? "—" : fmt(p.start)),
+        $("td", { class: "m" }, durs[i] == null ? "—" : fmt(durs[i])))))];
+  },
+};
+
+// Erst ganz am Ende starten: VIEWS und alle Funktionen oben müssen schon existieren.
+if (!TRACE) {
+  document.getElementById("app").append($("div", { class: "empty" },
+    "Das ist nur die Vorlage. Einen echten Trace erzeugt: ", $("code", {}, "make trace")));
+} else {
+  render();
+}
+</script>
+</body>
+</html>

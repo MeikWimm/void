@@ -5,6 +5,8 @@
 #   make run-uefi   In QEMU mit UEFI-Firmware (OVMF) starten
 #   make run-headless  Ohne Fenster, nur serielle Ausgabe (gut für Tests)
 #   make debug      QEMU wartet auf GDB (gdb build/void.elf -ex 'target remote :1234')
+#   make trace      Boot aufzeichnen und als build/trace.html anzeigen (Viewer)
+#                   Optionen: TEST=uaf (Selbsttest), UEFI=1, MEM=1G
 #   make clean      Build-Ordner löschen
 
 BUILD   := build
@@ -46,7 +48,7 @@ OBJS  := $(CSRCS:kernel/src/%.c=$(BUILD)/obj/%.o) $(ASRCS:kernel/src/%.S=$(BUILD
 
 QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown
 
-.PHONY: all run run-uefi run-headless debug clean distclean
+.PHONY: all run run-uefi run-headless debug trace clean distclean
 
 all: $(ISO)
 
@@ -76,19 +78,26 @@ limine/limine:
 
 # --- ISO --------------------------------------------------------------------
 
-$(ISO): $(KERNEL) limine.conf limine/limine
-	rm -rf $(BUILD)/iso_root
-	mkdir -p $(BUILD)/iso_root/boot/limine $(BUILD)/iso_root/EFI/BOOT
-	cp $(KERNEL) $(BUILD)/iso_root/boot/void.elf
-	cp limine.conf limine/limine-bios.sys limine/limine-bios-cd.bin \
-	   limine/limine-uefi-cd.bin $(BUILD)/iso_root/boot/limine/
-	cp limine/BOOTX64.EFI $(BUILD)/iso_root/EFI/BOOT/
+# build_iso(limine.conf, ziel.iso): bootfähiges ISO für BIOS und UEFI bauen
+define build_iso
+	rm -rf $(2).root
+	mkdir -p $(2).root/boot/limine $(2).root/EFI/BOOT
+	cp $(KERNEL) $(2).root/boot/void.elf
+	cp $(1) $(2).root/boot/limine/limine.conf
+	cp limine/limine-bios.sys limine/limine-bios-cd.bin \
+	   limine/limine-uefi-cd.bin $(2).root/boot/limine/
+	cp limine/BOOTX64.EFI $(2).root/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin \
 		-no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus \
 		-apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
 		-efi-boot-part --efi-boot-image --protective-msdos-label \
-		$(BUILD)/iso_root -o $@ 2>/dev/null
-	./limine/limine bios-install $@
+		$(2).root -o $(2) 2>/dev/null
+	./limine/limine bios-install $(2) >/dev/null
+	rm -rf $(2).root
+endef
+
+$(ISO): $(KERNEL) limine.conf limine/limine
+	$(call build_iso,limine.conf,$@)
 
 # --- Starten ----------------------------------------------------------------
 
@@ -103,6 +112,17 @@ run-headless: $(ISO)
 
 debug: $(ISO)
 	$(QEMU) $(QEMU_FLAGS) -s -S
+
+# --- Trace-Viewer -----------------------------------------------------------
+# Eigenes ISO ohne Menü (timeout 0), optional mit test=$(TEST); tools/trace.py
+# startet es, fängt den Trace von COM2 auf und baut daraus eine HTML-Seite.
+
+trace: $(KERNEL) limine/limine
+	printf 'timeout: 0\n\n/void\n    protocol: limine\n    path: boot():/boot/void.elf\n    cmdline: %s\n' \
+		"$(if $(TEST),test=$(TEST))" > $(BUILD)/trace.conf
+	$(call build_iso,$(BUILD)/trace.conf,$(BUILD)/trace.iso)
+	python3 tools/trace.py --iso $(BUILD)/trace.iso --elf $(KERNEL) --out $(BUILD)/trace.html \
+		--mem $(or $(MEM),256M) $(if $(UEFI),--uefi --ovmf $(OVMF))
 
 clean:
 	rm -rf $(BUILD)
