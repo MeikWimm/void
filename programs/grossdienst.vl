@@ -1,0 +1,44 @@
+// grossdienst — ein Dienst: empfängt Texte, schreibt sie groß und schickt sie zurück.
+// Handles: 0 Konsole, 1 Empfangsende des Auftragskanals.
+// Wohin die Antwort geht, steht in keiner Adresse: sie geht an das Handle, das im Auftrag mitkam.
+
+import "std.vl";
+
+buf puffer[256];
+
+fn gross(n: int) {
+    let i: int = 0;
+    while i < n {
+        let b: int = puffer[i];
+        if b >= 'a' && b <= 'z' {
+            puffer[i] = b - 32;
+        } else if b == 0xC3 && i + 1 < n {
+            // UTF-8: ä ö ü (und andere Latin-1-Buchstaben) sind 0xC3 + Byte; groß = Byte - 0x20
+            let nb: int = puffer[i + 1];
+            if nb >= 0xA0 && nb <= 0xBE && nb != 0xB7 {
+                puffer[i + 1] = nb - 0x20;
+            }
+            i = i + 1;
+        }
+        i = i + 1;
+    }
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let auftraege: handle = cap(1);
+    let bearbeitet: int = 0;
+    while true {
+        let n: int = recv(auftraege, puffer, size(puffer));
+        if n < 0 {
+            break;                              // kein Sender mehr
+        }
+        gross(n);
+        let rueckweg: handle = take(auftraege, 0);
+        send(rueckweg, text(puffer, n));
+        drop(rueckweg);
+        bearbeitet = bearbeitet + 1;
+    }
+    print(con, "  grossdienst: keine Aufträge mehr\n");
+    return bearbeitet;
+}

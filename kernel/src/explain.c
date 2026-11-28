@@ -47,6 +47,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_VM]       = "VM: Programme prüfen und ausführen",
     [PH_CAPS]     = "Capabilities: was ein Programm darf",
     [PH_TASKS]    = "Tasks ohne fork: der Scheduler",
+    [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
     [PH_DONE]     = "Zusammenfassung",
 };
 
@@ -55,7 +56,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -174,6 +175,13 @@ static const char *const intros[PH_COUNT] = {
         "Timer setzt 100-mal pro Sekunde ein Flag, und der Interpreter gibt beim nächsten Befehl ab. Ein\n"
         "Programm kann das nicht verhindern (präemptiv), und ein Wechsel kostet fast nichts: der ganze\n"
         "Zustand eines Tasks steckt in seiner VM-Struktur. Wer wartet (Taste, Zeit, anderer Task), schläft.\n",
+    [PH_CHANNELS] =
+        "Tasks reden über Kanäle miteinander. Ein Kanal hat ein Empfangsende (chan.new) und beliebig\n"
+        "viele Sendeenden (sender). Eine Nachricht trägt bis zu 256 Bytes und bis zu 4 Handles — so\n"
+        "verteilt man Rechte: der Auftraggeber legt dem Dienst das Sendeende seines Antwortkanals bei,\n"
+        "und der Dienst antwortet genau dorthin. Es gibt keine globalen Namen, keine Prozess-IDs zum\n"
+        "Adressieren: wer kein Handle bekommen hat, kann niemanden erreichen. Ist die Schlange voll,\n"
+        "wartet der Sender; ist sie leer, der Empfänger; gibt es keinen Sender mehr, liefert recv -1.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis hierher: CPU, Speicher, Interrupts, Zeit und Eingabe stehen.\n"
         "Die nächsten Etappen hängen hier ihre Schritte an: die VM, Capabilities, Tasks und Nachrichten —\n"
@@ -1011,6 +1019,7 @@ void explain_step(enum phase p) {
     case PH_VM:       page_vm();       break;
     case PH_CAPS:     page_caps();     break;
     case PH_TASKS:    page_tasks();    break;
+    case PH_CHANNELS: page_tasks();    break;      // dieselbe Tabelle: jetzt mit kanal und grossdienst
     case PH_DONE:     page_done();     break;
     default: break;
     }

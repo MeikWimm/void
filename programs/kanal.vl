@@ -1,0 +1,47 @@
+// kanal — Nachrichten zwischen Tasks.
+// Startet den Dienst "grossdienst" und gibt ihm nur das Empfangsende eines Auftragskanals.
+// Mit jedem Auftrag reist das Sendeende eines Antwortkanals als HANDLE mit: der Dienst
+// kennt keine Namen und keine Absender — er antwortet einfach über das Handle, das er bekommt.
+
+import "std.vl";
+
+buf antwort[256];
+
+fn frage(con: handle, auftrag: handle, antworten: handle, text: str) {
+    print(con, "  kanal       -> ");
+    print(con, text);
+    print(con, "\n");
+    let rueckweg: handle = sender(antworten);
+    send(auftrag, text, rueckweg);          // Text + Handle in einer Nachricht
+    drop(rueckweg);                         // unsere Kopie brauchen wir nicht mehr
+    let n: int = recv(antworten, antwort, size(antwort));
+    if n < 0 {
+        print(con, "  kanal: keine Antwort mehr möglich\n");
+        return;
+    }
+    print(con, "  kanal       <- ");
+    write_bytes(con, antwort, n);
+    print(con, "\n");
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let kat: handle = cap(2);
+
+    let auftraege: handle = channel();              // Empfangsende
+    let auftrag: handle = sender(auftraege);        // Sendeende behalten wir
+    let dienst: handle = spawn(open(kat, "grossdienst"), con, auftraege);
+    drop(auftraege);                                // das Empfangsende gehört jetzt dem Dienst
+
+    let antworten: handle = channel();
+    frage(con, auftrag, antworten, "hallo void");
+    frage(con, auftrag, antworten, "kanäle tragen auch handles");
+    frage(con, auftrag, antworten, "schön, dass es läuft");
+
+    drop(auftrag);      // kein Sender mehr: recv beim Dienst liefert -1, er beendet sich
+    let bearbeitet: int = wait(dienst);
+    print(con, "  kanal: Dienst beendet, ");
+    print_int(con, bearbeitet);
+    print(con, " Aufträge bearbeitet\n");
+    return 0;
+}

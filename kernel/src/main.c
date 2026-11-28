@@ -297,6 +297,12 @@ __attribute__((noreturn)) void kmain(void) {
     run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER);
     explain_step(PH_TASKS);
 
+    // --- Etappe 8: Nachrichten zwischen Tasks ----------------------------------
+    trace_phase(PH_CHANNELS);
+    kprintf("\n" ANSI_BOLD "Kanäle" ANSI_RESET " (Nachrichten mit Text und Handles)\n");
+    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER);
+    explain_step(PH_CHANNELS);
+
     trace_phase(PH_DONE);
     explain_step(PH_DONE);
     kprintf("  Trace        %lu Ereignisse aufgezeichnet (Boot-Eintrag \"void (Schritt für Schritt)\" zeigt alles)\n",
@@ -315,6 +321,6 @@ __attribute__((noreturn)) void kmain(void) {
     if (boot_cmdline_get("run", opt, sizeof opt)) {
         vmboot_run_interactive(opt);
     }
-    kprintf("\n" ANSI_GREEN "Etappe 7 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
+    kprintf("\n" ANSI_GREEN "Etappe 8 ok." ANSI_RESET " void läuft — tippe etwas (Tastatur oder Terminal), Enter schickt die Zeile ab.\n");
     echo_loop();
 }

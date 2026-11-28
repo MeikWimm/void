@@ -97,6 +97,8 @@ struct vm_task {
     enum vm_block_reason block;         // worauf er wartet (bei VM_BLOCKED)
     uint64_t          block_until;      // BLOCK_TIME: Zeitpunkt in µs
     struct kobj      *block_obj;        // BLOCK_WAIT/SEND/RECV: auf welches Objekt
+    cap_handle        inbox[4];         // Handles der zuletzt empfangenen Nachricht (take)
+    uint8_t           inbox_n;
     enum vm_status    status;
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs

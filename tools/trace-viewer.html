@@ -452,6 +452,7 @@ const VIEWS = {
           $("td", { class: "m" }, fmt(r.executed)), $("td", { class: "m" }, (r.us / 1000).toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " ms")))),
       $("p", { class: "dim", style: "font-size:13px" }, `${fmt(TRACE.switches || 0)} Wechsel. „Scheiben“ = wie oft der Task drankam, „unterbrochen“ = wie oft der Timer ihn mitten in der Arbeit abgelöst hat, „wartete“ = wie oft er sich schlafen gelegt hat (Taste, Zeit, anderer Task).`)];
   },
+  channels: () => VIEWS.tasks(),
   done: () => {
     const durs = phaseDurations();
     return [$("h3", {}, "Zeitleiste"), $("table", {},

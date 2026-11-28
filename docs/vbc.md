@@ -88,7 +88,11 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (1 Konsole, 2 Uhr) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal) |
+| `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
+| `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben") |
+| `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
+| `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → []` Nachricht mit bis zu 4 Handles |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -114,6 +118,22 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Konsole | 0 | `write` | Adresse, Länge | geschriebene Bytes (höchstens 4096 pro Aufruf; Steuerzeichen werden zu `?`) |
 | Konsole | 1 | `getc` | – | nächstes Zeichen (Unicode), wartet |
 | Uhr | 0 | `now` | – | Mikrosekunden seit dem Start |
+| Uhr | 1 | `sleep` | Millisekunden | 0 (wartet) |
+| Katalog | 1 | `count` | – | Anzahl startbarer Programme |
+| Katalog | 2 | `name` | i, Adresse, max | Länge des Namens |
+| Katalog | callh 0 | `open` | Adresse, Länge | Programm-Handle (Programm wird geprüft) |
+| Task | 0 | `wait` | – | Exit-Code (wartet; -1 bei Abbruch) |
+| Task | 1 | `status` | – | 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet |
+| Task | 2 | `kill` | – | 0 (braucht Schreibrecht) |
+| Kanal (Empfang) | 1 | `recv` | Adresse, max | Länge (wartet; -1 = keine Sender mehr) |
+| Kanal (Empfang) | 3 | `pending` | – | wartende Nachrichten |
+| Kanal (Empfang) | 4 | `handles` | – | Handles in der zuletzt empfangenen Nachricht |
+| Kanal (Empfang) | callh 1 | `take` | i | i-tes Handle der zuletzt empfangenen Nachricht |
+| Kanal (Empfang) | callh 2 | `sender` | – | neues Sendeende |
+
+Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
+der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung
+wird nach dem Aufwachen wiederholt.
 
 Jedes Handle trägt **Rechte**: lesen (1), schreiben (2), weitergeben (4). `write` braucht
 Schreib-, `getc` und `now` brauchen Leserecht. `cap.restrict` erzeugt ein neues Handle auf

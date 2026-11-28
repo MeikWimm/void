@@ -50,6 +50,7 @@ enum phase {
     PH_VM,          // Etappe 5: Programme prüfen und ausführen
     PH_CAPS,        // Etappe 6: Capabilities
     PH_TASKS,       // Etappe 7: Tasks ohne fork, Scheduler
+    PH_CHANNELS,    // Etappe 8: Nachrichten zwischen Tasks
     PH_DONE,
     PH_COUNT
 };

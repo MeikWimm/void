@@ -347,6 +347,13 @@ BUILTINS = {
     "sleep":    (["handle", "int"], None),      # Uhr: so viele Millisekunden schlafen
     "programs": (["handle"], "int"),            # Katalog: Anzahl Programme
     "program_name": (["handle", "int", "ptr", "int"], "int"),
+    # Etappe 8: Kanäle
+    "channel":  ([], "handle"),                 # neuer Kanal -> Empfangsende
+    "sender":   (["handle"], "handle"),         # Sendeende zu einem Empfangsende
+    "send":     (None, None),                   # send(tx, text, h1, ..., h4): Text + Handles verschicken
+    "recv":     (["handle", "ptr", "int"], "int"),  # in Puffer empfangen -> Länge, -1 = keine Sender mehr
+    "take":     (["handle", "int"], "handle"),  # i-tes Handle der zuletzt empfangenen Nachricht
+    "pending":  (["handle"], "int"),
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
@@ -707,6 +714,15 @@ class Compiler:
                 self.want(a, self.expr(a), "handle")
             self.emit("task.spawn %d" % (len(e.args) - 1))
             return "handle"
+        if name == "send":
+            if not 2 <= len(e.args) <= 6:
+                self.err(e.tok, "send(sendeende, text, h1, ..., h4): höchstens 4 Handles")
+            self.want(e.args[0], self.expr(e.args[0]), "handle")
+            self.want(e.args[1], self.expr(e.args[1]), "str")
+            for a in e.args[2:]:
+                self.want(a, self.expr(a), "handle")
+            self.emit("chan.send %d" % (len(e.args) - 2))
+            return None
         if name in BUILTINS:
             ptys, ret = BUILTINS[name]
             if len(e.args) != len(ptys):
@@ -734,6 +750,8 @@ class Compiler:
                 "open": ["cap.callh 0 2"], "wait": ["cap.call 0 0"], "status": ["cap.call 1 0"],
                 "kill": ["cap.call 2 0", "drop"], "sleep": ["cap.call 1 1", "drop"],
                 "programs": ["cap.call 1 0"], "program_name": ["cap.call 2 3"],
+                "channel": ["chan.new"], "sender": ["cap.callh 2 0"], "recv": ["cap.call 1 2"],
+                "take": ["cap.callh 1 1"], "pending": ["cap.call 3 0"],
             }[name]
             self.emit(*code)
             return ret

@@ -2,6 +2,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "heap.h"
+#include "chan.h"
 #include "input.h"
 #include "keyboard.h"
 #include "kprintf.h"
@@ -22,7 +23,7 @@ enum {
     OP_LOAD8 = 0x50, OP_LOAD64, OP_STORE8, OP_STORE64, OP_MEMSIZE,
     OP_BLOCK = 0x60, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BRIF, OP_RETURN, OP_CALL,
     OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
-    OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77,
+    OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
 };
 
 volatile bool vm_preempt;
@@ -50,6 +51,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_CAPTYPE)         return "cap.type";
     if (op == OP_CAPCALLH)        return "cap.callh";
     if (op == OP_SPAWN)           return "task.spawn";
+    if (op == OP_CHANNEW)         return "chan.new";
+    if (op == OP_CHANSEND)        return "chan.send";
     return NULL;
 }
 
@@ -65,7 +68,7 @@ static int imm_len(uint8_t op) {
     case OP_CAPGET:                                 return 1;
     case OP_TRAP:                                   return 1;
     case OP_CAPCALL: case OP_CAPCALLH:              return 2;
-    case OP_SPAWN:                                  return 1;
+    case OP_SPAWN: case OP_CHANSEND:                return 1;
     default:                                        return vm_op_name(op) ? 0 : -1;
     }
 }
@@ -97,7 +100,7 @@ uint32_t vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len,
         break;
     }
     case OP_CAPCALL: case OP_CAPCALLH: ksnprintf(buf, size, "%s op=%u n=%u", name, im[0], im[1]); break;
-    case OP_SPAWN:   ksnprintf(buf, size, "%s %u", name, im[0]); break;
+    case OP_SPAWN: case OP_CHANSEND: ksnprintf(buf, size, "%s %u", name, im[0]); break;
     default:         ksnprintf(buf, size, "%s", name); break;
     }
     return 1 + (uint32_t)il;
@@ -308,6 +311,15 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
             POP(VM_TYPE_H);
             PUSH(VM_TYPE_H);
+            break;
+        }
+        case OP_CHANNEW: PUSH(VM_TYPE_H); break;
+        case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> []
+            if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
+            for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
+            POP(VM_TYPE_I);
+            POP(VM_TYPE_I);
+            POP(VM_TYPE_H);
             break;
         }
         default:
@@ -849,6 +861,29 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             t->sp -= n + 1;
             S[t->sp++] = out;
+            break;
+        }
+        case OP_CHANNEW: {
+            const char *why;
+            cap_handle h = chan_new(t, &why);
+            if (h == CAP_HANDLE_NONE) {
+                return trap(t, why, fr->func, pc);
+            }
+            S[t->sp++] = h;
+            break;
+        }
+        case OP_CHANSEND: {
+            uint8_t n = im[0];
+            uint64_t *a = &S[t->sp - n - 3];        // [Kanal, Adresse, Länge, Handles...]
+            const char *why = chan_send(t, a[0], a[1], a[2], &a[3], n);
+            if (why == VM_WOULD_BLOCK) {
+                t->status = VM_BLOCKED;
+                return VM_BLOCKED;
+            }
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp -= n + 3;
             break;
         }
         case OP_SPAWN: {
