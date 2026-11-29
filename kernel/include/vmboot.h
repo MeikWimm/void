@@ -9,7 +9,7 @@
  * lassen und zeigen, dass Fehler in Programmen den Kernel nicht berühren.
  */
 
-#define VMBOOT_MAX 32
+#define VMBOOT_MAX 128     // so viele wie initrd.c Dateien kennt
 
 struct vmboot_result {
     char     name[48];

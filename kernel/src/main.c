@@ -24,6 +24,8 @@
 #include "cap.h"
 #include "task.h"
 #include "vmm.h"
+#include "event.h"
+#include "input.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
 static const char *human_size(uint64_t bytes, char *buf, size_t size) {
@@ -92,19 +94,7 @@ __attribute__((noreturn)) static void echo_loop(void) {
     size_t len = 0;
     kprintf(ANSI_MAGENTA "> " ANSI_RESET);
     for (;;) {
-        int32_t c = keyboard_getc();
-        if (c < 0) {
-            int s = serial_poll();
-            if (s >= 0x80) {
-                // Das Terminal schickt UTF-8 Byte für Byte (ä = 0xC3 0xA4): roh weitergeben,
-                // die Konsole setzt die Bytes wieder zusammen. Nur das erste Byte zählt als Zeichen.
-                char raw[2] = { (char)s, 0 };
-                kprintf("%s", raw);
-                len += (s & 0xC0) != 0x80;
-                continue;
-            }
-            c = s == '\r' ? '\n' : s == 0x7F ? '\b' : s;    // Terminal: Enter = CR, Rücktaste = DEL
-        }
+        int32_t c = input_getc();      // Tastatur und Terminal, schon zu Zeichen zusammengesetzt
         if (c < 0) {
             kprintf_flush();
             __asm__ volatile ("hlt");
@@ -133,7 +123,7 @@ __attribute__((noreturn)) static void echo_loop(void) {
  * Den ersten Task starten — der einzige, den der Kernel selbst erzeugt. Er bekommt
  * Konsole, Uhr und Katalog; alles Weitere startet er selbst (ohne fork: mit spawn).
  */
-static enum task_state run_first_task(const char *name, uint32_t console_rights) {
+static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt) {
     char err[128];
     struct kobj *prog = program_open(name, err, sizeof err);
     if (prog == NULL) {
@@ -151,6 +141,10 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights)
     cap_grant(&t->vm->caps, 0, kobj_console(), console_rights);
     cap_grant(&t->vm->caps, 1, kobj_clock(), CAP_R_READ | CAP_R_TRANSFER);
     cap_grant(&t->vm->caps, 2, kobj_catalog(), CAP_R_READ | CAP_R_TRANSFER);
+    if (interrupt) {
+        // Etappe 12: Strg+C — nur lesen (notify), NICHT weitergeben: es gibt genau einen Zuhörer
+        cap_grant(&t->vm->caps, 3, kobj_interrupt(), CAP_R_READ);
+    }
     sched_run();
     // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)
     for (size_t i = task_history_count(); i-- > 0;) {
@@ -313,13 +307,13 @@ __attribute__((noreturn)) void kmain(void) {
     trace_phase(PH_TASKS);
     kprintf("\n" ANSI_BOLD "Tasks" ANSI_RESET " (Scheduler, präemptiv über den Timer)\n");
     task_init();
-    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER);
+    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false);
     explain_step(PH_TASKS);
 
     // --- Etappe 8: Nachrichten zwischen Tasks ----------------------------------
     trace_phase(PH_CHANNELS);
     kprintf("\n" ANSI_BOLD "Kanäle" ANSI_RESET " (Nachrichten mit Text und Handles)\n");
-    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER);
+    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false);
     explain_step(PH_CHANNELS);
 
     trace_phase(PH_SHELL);
@@ -351,7 +345,7 @@ __attribute__((noreturn)) void kmain(void) {
     // Nur "ende" beendet sie wirklich.
     enum task_state how = TASK_FREE;
     for (int tries = 0; tries < 10; tries++) {
-        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true);
         if (how == TASK_DONE || how == TASK_FREE) {
             break;
         }

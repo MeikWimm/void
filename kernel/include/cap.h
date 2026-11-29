@@ -34,6 +34,7 @@ enum kobj_type {
     KOBJ_PROGRAM,       // ein geprüftes Programm, aus dem man Tasks starten kann
     KOBJ_TASK,          // ein laufender (oder beendeter) Task
     KOBJ_CHANNEL,       // Etappe 8: Nachrichtenkanal
+    KOBJ_INTERRUPT,     // Etappe 12: Strg+C (nur die Shell hat ein Handle darauf)
     KOBJ_TYPE_COUNT,
 };
 

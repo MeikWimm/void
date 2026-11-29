@@ -1,0 +1,19 @@
+// zaehler — zählt langsam bis 5 (alle 400 ms) und endet. Gut für den Hintergrund:
+//   run zaehler &     jobs     kill 1
+// Handles: 0 Konsole (schreiben), 1 Uhr.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let i: int = 1;
+    while i <= 5 {
+        sleep(uhr, 400);
+        print(con, "zaehler: ");
+        print_int(con, i);
+        print(con, "\n");
+        i = i + 1;
+    }
+    return 5;
+}

@@ -9,6 +9,7 @@
 #include "timer.h"
 #include "trace.h"
 #include "chan.h"
+#include "event.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -193,6 +194,10 @@ static void task_finish(struct task *t, enum task_state how) {
     record(t);
     TRACE(TC_VM, "Task %lu beendet (Zustand %lu, Exit-Code %ld)", (uint64_t)t->id, (uint64_t)how,
           (uint64_t)t->exit_code);
+    if (t->watch_tx != NULL) {          // notify: Bescheid geben (der Verweis geht an die Nachricht)
+        event_post(t->watch_tx, t->watch_tag);
+        t->watch_tx = NULL;
+    }
     kobj_put(&t->obj);              // der Verweis des Schedulers; Handles anderer halten es am Leben
 }
 
@@ -250,6 +255,19 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     }
     parent->last_err[0] = '\0';
     return NULL;
+}
+
+void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag) {
+    struct task *t = task_obj->data;
+    if (t->state == TASK_DONE || t->state == TASK_TRAPPED || t->state == TASK_KILLED) {
+        event_post(tx, tag);            // schon zu Ende: sofort melden
+        return;
+    }
+    if (t->watch_tx != NULL) {
+        kobj_put(t->watch_tx);          // pro Task eine Bindung: die neue ersetzt die alte
+    }
+    t->watch_tx = tx;
+    t->watch_tag = tag;
 }
 
 /* ===== Operationen auf Katalog, Programm, Task ============================== */
@@ -373,14 +391,52 @@ static bool deadlocked(void) {
             if (t->vm->block == BLOCK_KEY || t->vm->block == BLOCK_TIME) {
                 return false;
             }
+            // Kanal, an den Strg+C gebunden ist: den kann der Mensch an der Tastatur wecken
+            if (t->vm->block == BLOCK_RECV && event_external(t->vm->block_obj)) {
+                return false;
+            }
         }
     }
     return blocked;
 }
 
+/*
+ * Wartekreis: A wartet (wait) auf B, B auf A. Das löst sich nie — egal, was sonst
+ * passiert —, also gleich abbrechen, aber NUR die Tasks im Kreis. Wer bloß auf
+ * einen von ihnen wartet (die Shell auf ihr Kind), wacht danach auf.
+ * Rückgabe: true, wenn Tasks abgebrochen wurden.
+ */
+static bool break_wait_cycles(void) {
+    bool in_cycle[MAX_TASKS] = { false };
+    bool any = false;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *cur = &tasks[i];
+        for (int steps = 0; steps < MAX_TASKS && cur->state == TASK_BLOCKED &&
+                            cur->vm->block == BLOCK_WAIT; steps++) {
+            cur = cur->vm->block_obj->data;
+            if (cur == &tasks[i]) {
+                in_cycle[i] = any = true;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (in_cycle[i]) {
+            struct task *b = &tasks[i];
+            kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: Verklemmung — Tasks warten im Kreis aufeinander (wait)]"
+                    ANSI_RESET "\n", b->id, b->name);
+            b->vm->trap = "Verklemmung: Tasks warten im Kreis aufeinander";
+            task_finish(b, TASK_TRAPPED);
+        }
+    }
+    return any;
+}
+
 void sched_run(void) {
     int cur = -1;
     for (;;) {
+        input_poll();       // auch wenn keiner liest: nur so sieht der Kernel Strg+C
+        event_deliver();    // Kernel-Nachrichten, die beim letzten Mal nicht in ihren Kanal passten
         bool any = false;
         // Blockierte prüfen: ist ihre Bedingung erfüllt?
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -408,32 +464,16 @@ void sched_run(void) {
                 break;
             }
         }
+        if (t == NULL && break_wait_cycles()) {
+            continue;
+        }
         if (t == NULL && deadlocked()) {
-            // Niemand wartet auf Taste oder Zeit, alle warten aufeinander: das löst sich nie.
-            // Zuerst nur die abbrechen, die an Kanälen hängen — wer auf deren Ende wartet
-            // (etwa die Shell), wacht dann auf. Warten alle nur auf Tasks, trifft es alle.
-            // Warten alle nur auf Tasks, gibt es einen Kreis (A wartet auf B, B auf A). Dann nur die
-            // Tasks IM Kreis abbrechen — wer bloß auf einen von ihnen wartet (die Shell auf ihr
-            // Kind), wacht danach auf und darf weiterleben.
-            bool on_chan = false;
-            for (int i = 0; i < MAX_TASKS; i++) {
-                on_chan |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block != BLOCK_WAIT;
-            }
-            bool in_cycle[MAX_TASKS] = { false };
-            for (int i = 0; i < MAX_TASKS && !on_chan; i++) {
-                struct task *cur = &tasks[i];
-                for (int steps = 0; steps < MAX_TASKS && cur->state == TASK_BLOCKED &&
-                                    cur->vm->block == BLOCK_WAIT; steps++) {
-                    cur = cur->vm->block_obj->data;
-                    if (cur == &tasks[i]) {
-                        in_cycle[i] = true;
-                        break;
-                    }
-                }
-            }
+            // Niemand wartet auf Taste, Zeit oder Strg+C, alle warten auf Kanäle (Wartekreise sind
+            // schon aufgelöst): das löst sich nie. Die abbrechen, die an Kanälen hängen — wer auf
+            // deren Ende wartet, wacht dann auf.
             for (int i = 0; i < MAX_TASKS; i++) {
                 struct task *b = &tasks[i];
-                if (b->state == TASK_BLOCKED && (on_chan ? b->vm->block != BLOCK_WAIT : in_cycle[i])) {
+                if (b->state == TASK_BLOCKED && b->vm->block != BLOCK_WAIT) {
                     kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: Verklemmung — alle Tasks warten aufeinander]"
                             ANSI_RESET "\n", b->id, b->name);
                     b->vm->trap = "Verklemmung: alle Tasks warten aufeinander";

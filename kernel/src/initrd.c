@@ -2,8 +2,10 @@
 #include "boot.h"
 #include "kstring.h"
 #include "trace.h"
+#include "kprintf.h"
+#include "console.h"
 
-#define MAX_FILES 64
+#define MAX_FILES 128
 
 static struct initrd_file files[MAX_FILES];
 static size_t nfiles;
@@ -32,7 +34,7 @@ bool initrd_init(void) {
         TRACE(TC_VM, "kein programs.tar unter den Limine-Modulen");
         return false;
     }
-    for (uint64_t off = 0; off + 512 <= mod->size && nfiles < MAX_FILES; ) {
+    for (uint64_t off = 0; off + 512 <= mod->size; ) {
         const char *h = (const char *)mod->data + off;
         if (h[0] == '\0') {
             break;                              // zwei leere Blöcke = Ende des Archivs
@@ -45,6 +47,11 @@ bool initrd_init(void) {
         char type = h[156];
         if (size > mod->size - off - 512) {
             TRACE(TC_VM, "programs.tar: Datei bei Byte %lu ragt über das Ende", off);
+            break;
+        }
+        if ((type == '0' || type == '\0') && nfiles == MAX_FILES) {
+            kprintf(ANSI_YELLOW "  programs.tar: mehr als %d Dateien — der Rest fehlt im Katalog" ANSI_RESET "\n",
+                    MAX_FILES);
             break;
         }
         if (type == '0' || type == '\0') {      // normale Datei (Verzeichnisse überspringen)

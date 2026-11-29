@@ -1,16 +1,34 @@
 // shell — die Kommandozeile von void, ein ganz normales VL-Programm.
 //
-// Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog.
+// Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
+//          3 Unterbrechung (Strg+C; nur die erste Shell hat sie — sonst leer).
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
-// beim Befehl steht:   run NAME [+lesen] [+katalog]
+// beim Befehl steht:   run NAME [+lesen] [+katalog] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
 //   +lesen      die Konsole zusätzlich mit Leserecht (Tastatur)
 //   +katalog    den Katalog — damit darf das Programm selbst Programme starten
+//   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
+//
+// Etappe 12: Die Shell wartet auf mehrere Dinge zugleich — das Ende ihrer Jobs und
+// Strg+C. Beides kommt als Nachricht auf EINEM Kanal an (notify bindet die Quellen
+// daran), also reicht ein einziges recv. Die Marke sagt, woher: 0 = Strg+C, k = Job k.
 
 import "std.vl";
 
 buf zeile[160];
 buf name[48];
+
+// Jobs 1..8: Platz des Task-Handles in der eigenen Handle-Tabelle (0 = frei — Platz 0 ist
+// die Konsole, nie ein Job). VL kann Handles nicht in Puffern ablegen, nur Zahlen; cap_at(platz)
+// holt das Handle wieder (nur aus der EIGENEN Tabelle — fälschen lässt sich damit nichts).
+const JOBS: int = 8;
+const NAMELEN: int = 40;
+buf job_platz[64];          // 8 x 8 Bytes
+buf job_start[64];          // Startzeit in µs
+buf job_hinten[8];          // 1 = im Hintergrund gestartet
+buf job_name[320];          // 8 x 40 Bytes
+buf job_namelen[8];
+buf ereignis_buf[8];        // eine Ereignis-Nachricht: 8 Bytes Marke
 
 // ---------------------------------------------------------------- Eingabe
 
@@ -108,9 +126,12 @@ fn word_end(pos: int, n: int) -> int {
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
     print(con, "  ls                         Programme im Katalog\n");
-    print(con, "  run NAME [+lesen] [+katalog]  Programm starten und warten; es bekommt nur:\n");
+    print(con, "  run NAME [+lesen] [+katalog] [&]  Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
+    print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
+    print(con, "  jobs                       Programme im Hintergrund\n");
+    print(con, "  kill N                     Job N beenden\n");
     print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
@@ -158,17 +179,147 @@ fn zeige_rechte(con: handle, h: handle, was: str) {
     print(con, "\n");
 }
 
-fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
+// ---------------------------------------------------------------- Jobs
+
+fn job_get(k: int) -> int {
+    return load64(job_platz + (k - 1) * 8);
+}
+
+fn job_set(k: int, platz: int) {
+    store64(job_platz + (k - 1) * 8, platz);
+}
+
+fn freier_job() -> int {
+    let k: int = 1;
+    while k <= JOBS {
+        if job_get(k) == 0 {
+            return k;
+        }
+        k = k + 1;
+    }
+    return 0;
+}
+
+fn job_name_print(con: handle, k: int) {
+    write_bytes(con, job_name + (k - 1) * NAMELEN, job_namelen[k - 1]);
+}
+
+// Job k ist zu Ende: melden, Handle schließen, Platz freigeben
+fn job_ende(con: handle, uhr: handle, k: int) {
+    let task: handle = cap_at(job_get(k));
+    let code: int = wait(task);         // wartet nicht: der Task ist schon fertig
+    let st: int = status(task);
+    drop(task);
+    job_set(k, 0);
+    print(con, "  [");
+    if job_hinten[k - 1] == 1 {
+        print_int(con, k);
+        print(con, "] [");
+    }
+    job_name_print(con, k);
+    if st == 1 {
+        print(con, " beendet, Exit-Code ");
+        print_int(con, code);
+    } else if st == 3 {
+        if job_hinten[k - 1] == 1 {
+            print(con, " abgebrochen (kill)");
+        } else {
+            print(con, " abgebrochen (Strg+C)");
+        }
+    } else {
+        print(con, " abgebrochen");
+    }
+    print(con, ", ");
+    print_int(con, (now(uhr) - load64(job_start + (k - 1) * 8)) / 1000);
+    print(con, " ms]\n");
+}
+
+// Nächstes Ereignis abholen (wartet): Marke 0 = Strg+C, k = Job k ist zu Ende
+fn ereignis(ev: handle) -> int {
+    let n: int = recv(ev, ereignis_buf, size(ereignis_buf));
+    if n != 8 {
+        return 0 - 1;
+    }
+    return load64(ereignis_buf);
+}
+
+// Was inzwischen passiert ist (vor jeder Eingabe): fertige Hintergrund-Jobs melden,
+// liegen gebliebenes Strg+C verwerfen
+fn nachholen(con: handle, uhr: handle, ev: handle) {
+    while pending(ev) > 0 {
+        let m: int = ereignis(ev);
+        if m > 0 && m <= JOBS && job_get(m) != 0 {
+            job_ende(con, uhr, m);
+        }
+    }
+}
+
+fn jobs(con: handle, uhr: handle) {
+    let k: int = 1;
+    let leer: bool = true;
+    while k <= JOBS {
+        if job_get(k) != 0 {
+            leer = false;
+            print(con, "  [");
+            print_int(con, k);
+            print(con, "] ");
+            job_name_print(con, k);
+            print(con, "  läuft seit ");
+            print_int(con, (now(uhr) - load64(job_start + (k - 1) * 8)) / 1000);
+            print(con, " ms\n");
+        }
+        k = k + 1;
+    }
+    if leer {
+        print(con, "  keine Jobs\n");
+    }
+}
+
+// Zahl aus zeile[a..b), -1 wenn keine
+fn zahl(a: int, b: int) -> int {
+    if a == b || b - a > 6 {
+        return 0 - 1;
+    }
+    let p: int = a;
+    let z: int = 0;
+    while p < b {
+        if zeile[p] < '0' || zeile[p] > '9' {
+            return 0 - 1;
+        }
+        z = z * 10 + (zeile[p] - '0');
+        p = p + 1;
+    }
+    return z;
+}
+
+fn kill_job(con: handle, n: int, pos: int) {
+    let a: int = skip_spaces(pos, n);
+    let k: int = zahl(a, word_end(a, n));
+    if k < 1 || k > JOBS {
+        print(con, "  kill N   (N aus jobs)\n");
+        return;
+    }
+    if job_get(k) == 0 {
+        print(con, "  Job ");
+        print_int(con, k);
+        print(con, " gibt es nicht (jobs zeigt alle)\n");
+        return;
+    }
+    kill(cap_at(job_get(k)));     // das Ende kommt als Ereignis und wird vor der nächsten Eingabe gemeldet
+}
+
+fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: int, pos: int) {
     let a: int = skip_spaces(pos, n);
     let b: int = word_end(a, n);
     if a == b {
-        print(con, "  run NAME [+lesen] [+katalog]\n");
+        print(con, "  run NAME [+lesen] [+katalog] [&]\n");
         return;
     }
     let prog: str = text(zeile + a, b - a);
     // Optionen lesen
     let lesen: bool = false;
     let katalog: bool = false;
+    let hinten: bool = false;
     let p: int = skip_spaces(b, n);
     while p < n {
         let e: int = word_end(p, n);
@@ -176,6 +327,8 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
             lesen = true;
         } else if str_eq(text(zeile + p, e - p), "+katalog") {
             katalog = true;
+        } else if str_eq(text(zeile + p, e - p), "&") {
+            hinten = true;
         } else {
             print(con, "  unbekannte Option: ");
             print(con, text(zeile + p, e - p));
@@ -184,10 +337,14 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
         }
         p = skip_spaces(e, n);
     }
-    // Nur die Rechte geben, die der Befehl verlangt
-    let maske: int = R_WRITE | R_TRANSFER;
-    if lesen {
-        maske = maske | R_READ;
+    if hinten && lesen {
+        print(con, "  & und +lesen gehen nicht zusammen: im Hintergrund darf niemand die Tastatur lesen\n");
+        return;
+    }
+    let k: int = freier_job();
+    if k == 0 {
+        print(con, "  schon 8 Jobs (jobs zeigt sie, kill N beendet einen)\n");
+        return;
     }
     // open liefert ein leeres Handle, wenn es das Programm nicht gibt oder der Verifier es ablehnt
     let programm: handle = open(kat, prog);
@@ -196,8 +353,13 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
         print(con, "  (ls zeigt alle Programme)\n");
         return;
     }
+    // Nur die Rechte geben, die der Befehl verlangt
+    let maske: int = R_WRITE | R_TRANSFER;
+    if lesen {
+        maske = maske | R_READ;
+    }
     let konsole: handle = restrict(con, maske);
-    let start: int = now(uhr);
+    nachholen(con, uhr, ev_rx);         // ein altes Strg+C soll den neuen Job nicht gleich beenden
     let task: handle = none();
     if katalog {
         task = spawn(programm, konsole, uhr, kat);
@@ -210,29 +372,59 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
         zeige_fehler(con, "spawn");
         return;
     }
-    let code: int = wait(task);
-    let st: int = status(task);
-    drop(task);
-    print(con, "  [");
-    print(con, prog);
-    if st == 1 {
-        print(con, " beendet, Exit-Code ");
-        print_int(con, code);
-    } else {
-        print(con, " abgebrochen");
+    // Job eintragen: Platz des Handles, Name, Startzeit — und das Ende als Ereignis bestellen
+    job_set(k, slot_of(task));
+    store64(job_start + (k - 1) * 8, now(uhr));
+    let i: int = 0;
+    while i < b - a {
+        job_name[(k - 1) * NAMELEN + i] = zeile[a + i];
+        i = i + 1;
     }
-    print(con, ", ");
-    print_int(con, (now(uhr) - start) / 1000);
-    print(con, " ms]\n");
+    job_namelen[k - 1] = b - a;
+    notify(task, ev_tx, k);
+    if hinten {
+        job_hinten[k - 1] = 1;
+        print(con, "  [");
+        print_int(con, k);
+        print(con, "] ");
+        print(con, prog);
+        print(con, " läuft im Hintergrund\n");
+        return;
+    }
+    job_hinten[k - 1] = 0;
+    // Vordergrund: warten, bis genau dieser Job endet. Strg+C beendet ihn; endet derweil
+    // ein Hintergrund-Job, wird er gleich gemeldet.
+    let abgebrochen: bool = false;
+    while job_get(k) != 0 {
+        let m: int = ereignis(ev_rx);
+        if m == 0 {
+            if !abgebrochen {
+                print(con, "^C\n");
+                kill(task);
+                abgebrochen = true;
+            }
+        } else if m > 0 && m <= JOBS && job_get(m) != 0 {
+            job_ende(con, uhr, m);
+        }
+    }
 }
 
 fn main() -> int {
     let con: handle = cap(0);
     let uhr: handle = cap(1);
     let kat: handle = cap(2);
+    let unt: handle = cap_at(3);        // Unterbrechung — nur die erste Shell hat sie
+
+    // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
+    let ev_rx: handle = channel();
+    let ev_tx: handle = sender(ev_rx);
+    if kind(unt) == T_INTERRUPT {
+        notify(unt, ev_tx, 0);
+    }
 
     print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
     while true {
+        nachholen(con, uhr, ev_rx);
         print(con, "void> ");
         let n: int = read_line(con);
         let a: int = skip_spaces(0, n);
@@ -250,11 +442,18 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, n, b);
+            run(con, uhr, kat, ev_rx, ev_tx, n, b);
+        } else if str_eq(befehl, "jobs") {
+            jobs(con, uhr);
+        } else if str_eq(befehl, "kill") {
+            kill_job(con, n, b);
         } else if str_eq(befehl, "rechte") {
             zeige_rechte(con, con, "Konsole");
             zeige_rechte(con, uhr, "Uhr");
             zeige_rechte(con, kat, "Katalog");
+            if kind(unt) == T_INTERRUPT {
+                zeige_rechte(con, unt, "Unterbrechung (Strg+C)");
+            }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;
             print(con, "  ");

@@ -1,0 +1,44 @@
+#pragma once
+#include <stdbool.h>
+#include <stdint.h>
+#include "cap.h"
+#include "vm.h"
+
+/*
+ * Ereignisse als Nachrichten (Etappe 12).
+ *
+ * Ein Programm, das auf mehrere Dinge zugleich warten will (Ende eines Tasks,
+ * Strg+C), bindet jede Quelle mit notify(quelle, sendeende, marke) an einen
+ * eigenen Kanal. Tritt das Ereignis ein, schickt der KERNEL eine Nachricht mit
+ * der Marke (8 Bytes, little-endian, keine Handles) — und das Programm wartet
+ * mit einem einzigen recv auf alles. Quellen:
+ *
+ *   Task           einmal, wenn er endet (ist er schon zu Ende: sofort)
+ *   Unterbrechung  bei jedem Strg+C (nur wer ein Handle darauf hat: die Shell)
+ *
+ * Pro Quelle gibt es höchstens eine Bindung; neues notify ersetzt die alte.
+ * Ist die Schlange des Kanals voll, wartet die Nachricht im Kernel, bis Platz ist.
+ */
+
+struct kobj *kobj_interrupt(void);
+
+/* notify: Quelle h (Leserecht) an Sendeende tx (Schreibrecht) binden. NULL oder Fehlertext. */
+const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t tag);
+
+/* Nachricht für tx vormerken; übernimmt den Verweis auf tx. */
+void event_post(struct kobj *tx, uint64_t tag);
+
+/* Strg+C: an die Bindung schicken. false = niemand hört zu (dann ist es ein normales Zeichen). */
+bool event_interrupt(void);
+
+/* Vorgemerkte Nachrichten zustellen (Scheduler, in jeder Runde). */
+void event_deliver(void);
+
+/* Kann der Kanal hinter diesem Empfangsende von außen geweckt werden (Strg+C)? */
+bool event_external(const struct kobj *rx);
+
+struct event_stats {
+    uint64_t posted, delivered, dropped, interrupts;
+    bool     listening;         // hört gerade jemand auf Strg+C?
+};
+const struct event_stats *event_stats(void);

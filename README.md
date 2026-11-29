@@ -94,7 +94,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 9 | Shell als VL-Programm (`programs/shell.vl`): `ls`, `run NAME [+lesen] [+katalog]`, `rechte`, `zeit`, `echo` — gibt gestarteten Programmen nur die genannten Rechte | ✅ |
 | 10 | Fundament: `make test` (Boot-Tests in QEMU inkl. Bildschirmvergleich), Ausgabe über einen Ring mit eingeschalteten Interrupts, Schattenbild im RAM, NMI über LINT1 | ✅ |
 | 11 | Fehler als Rückgabewert: `open`/`spawn` liefern bei Fehlern ein leeres Handle (`none`, `is_none`, `last_error`; Beispiel `programs/grenzen.vl`) | ✅ |
-| 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill`, Ctrl-C (nur für Halter eines „Unterbrechungs“-Handles) | |
+| 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill N`, Strg+C — Ereignisse (Task-Ende, Strg+C) kommen als Nachrichten (`notify`), Strg+C nur an den Halter des Unterbrechungs-Handles | ✅ |
 | 13 | Capabilities widerrufen (Caretaker) | |
 | 14 | PCI und virtio-blk: eine Platte als Capability-Objekt | |
 | 15 | Persistenz: orthogonal wie EROS — alle Tasks, Kanäle und Handles überleben einen Neustart | |
@@ -163,4 +163,10 @@ nachvollziehen oder ändern kann.
 | 11 | Leeres Handle = bisheriger Wert für "ungesetzt" (`UINT64_MAX`); `cap.type`/`cap.rights` liefern 0, `drop` tut nichts | kein neuer Typ im Verifier nötig; ein Programm kann "leer" prüfen, ohne abzubrechen |
 | 11 | Leeres Handle nur bei Fehlern, die der Aufrufer nicht in der Hand hat; fehlende Rechte brechen weiter ab | Rechte-Fehler sind Programmierfehler (oder Angriffe) — die sollen laut scheitern |
 | 11 | Grund als Text über eine eigene Anweisung `err.text` statt Fehlercodes | die Shell kann ihn direkt zeigen; Codes müsste jedes Programm selbst übersetzen |
+| 12 | Ereignisse (Task-Ende, Strg+C) als Kernel-Nachrichten an einen Kanal, gebunden mit `notify` | ein Programm wartet mit einem `recv` auf mehrere Dinge; kein eigenes `select` nötig, Kanäle gibt es schon |
+| 12 | Strg+C über ein Kernel-Objekt „Unterbrechung“: nur die erste Shell bekommt es, ohne Weitergaberecht | entschieden: Variante (b) — Strg+C ist ein Recht wie jedes andere, kein Sonderweg im Kernel |
+| 12 | Der Scheduler holt in jeder Runde die Eingaben ab (Ring in `input.c`) | sonst sähe der Kernel Strg+C nicht, solange ein Programm in einer Endlosschleife hängt |
+| 12 | `cap_at(i)`/`slot_of(h)`: eigene Handles über die Platznummer | VL kann Handles nicht in Puffern speichern (sie würden fälschbar); eine Platznummer gilt nur in der eigenen Tabelle — wie CPtrs in seL4 |
+| 12 | Strg+C an der Eingabezeile der Shell wird verworfen | die Shell wartet dort in `getc` und sieht die Nachricht erst danach; ein altes Strg+C darf den nächsten Job nicht beenden |
+| 12 | Wartekreise (`wait`) werden aufgelöst, sobald niemand mehr bereit ist — unabhängig von anderen Wartenden | die Shell wartet jetzt auf einen Kanal, an den Strg+C gebunden ist; ohne das bliebe ein Kreis für immer hängen |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

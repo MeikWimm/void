@@ -453,6 +453,98 @@ def t_kreis(vm):
         raise Failed("die Shell wurde mit abgebrochen")
 
 
+@test("jobs", "")
+def t_jobs(vm):
+    """Etappe 12: run ... &, jobs, kill N; fertige Hintergrund-Jobs werden vor der nächsten Eingabe gemeldet."""
+    boot_to_shell(vm)
+    vm.line("run zaehler &")
+    if "[1] zaehler läuft im Hintergrund" not in vm.text():
+        raise Failed("run zaehler & startet nicht im Hintergrund")
+    vm.line("jobs")
+    if not re.search(r"\[1\] zaehler  läuft seit \d+ ms", vm.text()):
+        raise Failed("jobs zeigt den Hintergrund-Job nicht")
+    vm.line("run hello")                # Vordergrund, während der Hintergrund-Job weiterläuft
+    if not re.search(r"\[hello beendet, Exit-Code 0", vm.text()):
+        raise Failed("Vordergrund-Job neben Hintergrund-Job")
+    vm.expect(r"zaehler: 5", 30)
+    time.sleep(0.3)
+    vm.line("")                         # leere Eingabe: davor kommt die Meldung
+    if not re.search(r"\[1\] \[zaehler beendet, Exit-Code 5, \d+ ms\]", vm.text()):
+        raise Failed("Ende des Hintergrund-Jobs nicht gemeldet")
+    vm.line("jobs")
+    if "keine Jobs" not in vm.text()[-200:]:
+        raise Failed("jobs nach dem Ende nicht leer")
+    # kill
+    vm.line("run zaehler &")
+    vm.line("run zaehler &")
+    if "[2] zaehler läuft im Hintergrund" not in vm.text():
+        raise Failed("zweiter Hintergrund-Job bekommt nicht Nummer 2")
+    vm.line("kill 2")
+    if not re.search(r"\[2\] \[zaehler abgebrochen \(kill\)", vm.text()):
+        raise Failed("kill 2 nicht gemeldet")
+    vm.line("kill 7")
+    if "Job 7 gibt es nicht" not in vm.text():
+        raise Failed("kill auf einen freien Job")
+    vm.line("kill x")
+    vm.line("run echo +lesen &")
+    if "& und +lesen gehen nicht zusammen" not in vm.text():
+        raise Failed("+lesen im Hintergrund wird nicht abgelehnt")
+    vm.line("kill 1")
+    vm.line("jobs")
+    if "keine Jobs" not in vm.text()[-200:]:
+        raise Failed("Jobs bleiben nach kill stehen")
+    vm.expect_not(NO_CRASH)
+    if "Shell abgebrochen" in vm.text():
+        raise Failed("die Shell brach ab")
+
+
+@test("strgc", "")
+def t_strgc(vm):
+    """Etappe 12: Strg+C beendet den Vordergrund-Job — über das Terminal und über die PS/2-Tastatur."""
+    boot_to_shell(vm)
+    if not re.search(r"Unterbrechung \(Strg\+C\): lesen *\n", vm.line("rechte")):
+        raise Failed("die Shell hat kein Unterbrechungs-Handle")
+    # 1. Terminal: Byte 3
+    vm.send("run endlos\r")
+    vm.expect(r"endlos: rechne ohne Pause", 30)
+    time.sleep(0.5)
+    vm.send("\x03")
+    vm.expect(r"\^C\n  \[endlos abgebrochen \(Strg\+C\), \d+ ms\]", 30)
+    vm.expect(r"\nvoid> ", 30)
+    # 2. PS/2-Tastatur (QEMU-Monitor): Strg+C als Tastendruck
+    vm.send("run endlos\r")
+    vm.expect(r"endlos: rechne ohne Pause", 30)
+    time.sleep(0.5)
+    vm.monitor("sendkey ctrl-c")
+    vm.expect(r"\[endlos abgebrochen \(Strg\+C\)", 30)
+    vm.expect(r"\nvoid> ", 30)
+    # 3. Ein Programm, das gerade auf die Tastatur wartet
+    vm.send("run echo +lesen\r")
+    vm.expect(r"Wie heißt du\? ", 30)
+    vm.send("\x03")
+    vm.expect(r"\[echo abgebrochen \(Strg\+C\)", 30)
+    vm.expect(r"\nvoid> ", 30)
+    # 4. Strg+C an der Eingabe darf den NÄCHSTEN Job nicht treffen
+    vm.send("\x03")
+    time.sleep(0.3)
+    vm.line("run hello")
+    if not re.search(r"\[hello beendet, Exit-Code 0", vm.text()[-400:]):
+        raise Failed("ein altes Strg+C hat den nächsten Job beendet")
+    # 5. Verschachtelte Shell: sie hat keine Unterbrechung — Strg+C beendet sie als Job der äußeren
+    vm.send("run shell +lesen +katalog\r")
+    vm.expect(r"void-Shell[^\n]*\nvoid> ", 30)
+    vm.send("run endlos\r")
+    vm.expect(r"endlos: rechne ohne Pause", 30)
+    time.sleep(0.3)
+    vm.send("\x03")
+    vm.expect(r"\[shell abgebrochen \(Strg\+C\)", 30)
+    vm.expect(r"\nvoid> ", 30)
+    vm.line("zeit")
+    vm.expect_not(NO_CRASH)
+    if "Shell abgebrochen" in vm.text():
+        raise Failed("die äußere Shell brach ab")
+
+
 @test("step-q", "step=1")
 def t_step_q(vm):
     """Schritt-Modus mit q: bootet ohne weiteres Anhalten zu Ende."""

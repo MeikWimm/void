@@ -464,7 +464,9 @@ const VIEWS = {
   shell: () => [$("h3", {}, "Was die Shell weitergibt"),
     $("table", {}, $("tr", {}, $("th", {}, "Befehl"), $("th", {}, "das Programm bekommt")),
       ...[["run hello", "Konsole (schreiben, weitergeben) + Uhr"], ["run echo +lesen", "zusätzlich Leserecht auf der Konsole (Tastatur)"],
-          ["run tasks +katalog", "zusätzlich den Katalog — darf selbst Programme starten"], ["run tasks", "keinen Katalog — tasks bricht beim Zugriff ab"]]
+          ["run tasks +katalog", "zusätzlich den Katalog — darf selbst Programme starten"], ["run tasks", "keinen Katalog — tasks bricht beim Zugriff ab"],
+          ["run zaehler &", "läuft im Hintergrund; jobs zeigt ihn, kill N beendet ihn"],
+          ["run endlos, dann Strg+C", "der Kernel schickt Strg+C als Nachricht an die Shell, sie beendet den Job"]]
         .map(([b, w]) => $("tr", {}, $("td", { class: "m" }, b), $("td", {}, w))))],
   done: () => {
     const durs = phaseDurations();

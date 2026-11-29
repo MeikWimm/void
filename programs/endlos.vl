@@ -1,0 +1,16 @@
+// endlos — rechnet ohne Pause und ohne Ausgabe, für immer. Ein Programm, das auf
+// nichts reagiert: genau dafür gibt es Strg+C (Etappe 12). Der Scheduler löst es
+// trotzdem regelmäßig ab, die Shell bleibt also bedienbar.
+// Handles: 0 Konsole (schreiben).
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    print(con, "endlos: rechne ohne Pause — Strg+C beendet mich\n");
+    let i: int = 0;
+    while true {
+        i = i + 1;
+    }
+    return i;
+}

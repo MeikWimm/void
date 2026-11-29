@@ -29,6 +29,7 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_PROGRAM: return "Programm";
     case KOBJ_TASK:    return "Task";
     case KOBJ_CHANNEL: return "Kanal";
+    case KOBJ_INTERRUPT: return "Unterbrechung";
     default:           return "?";
     }
 }

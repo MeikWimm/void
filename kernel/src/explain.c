@@ -198,14 +198,19 @@ static const char *const intros[PH_COUNT] = {
         "wartet der Sender; ist sie leer, der Empfänger; gibt es keinen Sender mehr, liefert recv -1.\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
-        "Sie bekommt vom Kernel drei Handles: Konsole (lesen, schreiben, weitergeben), Uhr und Katalog.\n"
+        "Sie bekommt vom Kernel vier Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog und die\n"
+        "Unterbrechung (Strg+C, nur lesen — sie kann sie nicht weitergeben, es gibt genau einen Zuhörer).\n"
         "Startet sie ein Programm, gibt sie ihm nur, was im Befehl steht:\n"
         "    run hello                Konsole zum Schreiben + Uhr (beide mit Weitergaberecht)\n"
         "    run echo +lesen          ... und die Tastatur\n"
         "    run tasks +katalog       ... und den Katalog: das Programm darf selbst Programme starten\n"
+        "    run zaehler &            im Hintergrund; jobs zeigt, kill N beendet\n"
         "Fehlt ein Recht, scheitert das Programm — nicht der Kernel. Gibt es ein Programm nicht oder sind\n"
-        "alle Plätze belegt, liefern open/spawn ein leeres Handle (Etappe 11): die Shell fragt mit is_none\n"
-        "und last_error nach und meldet den Grund, statt abzubrechen. \"hilfe\" zeigt alles.\n",
+        "alle Plätze belegt, liefern open/spawn ein leeres Handle (Etappe 11).\n"
+        "Etappe 12: Die Shell wartet auf mehrere Dinge zugleich — Ende ihrer Jobs und Strg+C. Mit\n"
+        "notify(quelle, sendeende, marke) bindet sie jede Quelle an EINEN Kanal; der Kernel schickt beim\n"
+        "Ereignis eine Nachricht mit der Marke, und ein recv wartet auf alles. Strg+C sieht der Kernel auch,\n"
+        "wenn das Programm in einer Endlosschleife hängt: der Scheduler holt in jeder Runde die Eingaben ab.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis zur Shell: CPU, Speicher, Interrupts, Zeit, Eingabe, die VM\n"
         "mit Verifier, Capabilities, Tasks ohne fork und Nachrichten. Ab hier gehört der Rechner der Shell.\n",

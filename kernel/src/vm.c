@@ -3,6 +3,7 @@
 #include "cpu.h"
 #include "heap.h"
 #include "chan.h"
+#include "event.h"
 #include "input.h"
 #include "keyboard.h"
 #include "kprintf.h"
@@ -24,7 +25,7 @@ enum {
     OP_BLOCK = 0x60, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BRIF, OP_RETURN, OP_CALL,
     OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
-    OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B,
+    OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
 };
 
 volatile bool vm_preempt;
@@ -56,6 +57,9 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_CHANSEND)        return "chan.send";
     if (op == OP_CAPNONE)         return "cap.none";
     if (op == OP_ERRTEXT)         return "err.text";
+    if (op == OP_EVBIND)          return "ev.bind";
+    if (op == OP_CAPAT)           return "cap.at";
+    if (op == OP_CAPSLOT)         return "cap.slot";
     return NULL;
 }
 
@@ -322,6 +326,9 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_CHANNEW: PUSH(VM_TYPE_H); break;
         case OP_CAPNONE: PUSH(VM_TYPE_H); break;                                        // [] -> [leeres Handle]
         case OP_ERRTEXT: POP(VM_TYPE_I); POP(VM_TYPE_I); PUSH(VM_TYPE_I); break;      // [Adresse, max] -> [Länge]
+        case OP_EVBIND: POP(VM_TYPE_I); POP(VM_TYPE_H); POP(VM_TYPE_H); break;        // [Quelle, Sendeende, Marke] -> []
+        case OP_CAPAT: POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;                         // [Platz] -> [h]
+        case OP_CAPSLOT: POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;                       // [h] -> [Platz]
         case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
             if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
@@ -1058,6 +1065,29 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             memcpy(t->mem + adr, t->last_err, len);
             S[t->sp - 1] = len;
+            break;
+        }
+        case OP_EVBIND: {           // notify(quelle, sendeende, marke)
+            uint64_t tag = S[t->sp - 1];
+            const char *why = event_bind(t, S[t->sp - 3], S[t->sp - 2], tag);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp -= 3;
+            break;
+        }
+        case OP_CAPAT: {            // eigenes Handle über die Platznummer (wie eine CPtr in seL4)
+            uint64_t slot = S[t->sp - 1];
+            S[t->sp - 1] = slot < CAP_SLOTS ? cap_from_slot(&t->caps, (uint32_t)slot) : CAP_HANDLE_NONE;
+            break;
+        }
+        case OP_CAPSLOT: {
+            struct cap_entry *e;
+            const char *err = cap_lookup(&t->caps, S[t->sp - 1], 0, &e);
+            if (err != NULL) {
+                return trap(t, err, fr->func, pc);
+            }
+            S[t->sp - 1] = S[t->sp - 1] & 0xFF;
             break;
         }
         default:

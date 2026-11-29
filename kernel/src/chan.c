@@ -250,6 +250,39 @@ const char *chan_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
     return "Kanal kennt diese Operation nicht";
 }
 
+/* ===== Nachrichten vom Kernel (event.c): 8 Bytes Marke, keine Handles ======= */
+
+bool chan_is_tx(const struct kobj *o) {
+    return o->type == KOBJ_CHANNEL && o == &((const struct chan *)o->data)->tx;
+}
+
+bool chan_same(const struct kobj *a, const struct kobj *b) {
+    return a->type == KOBJ_CHANNEL && b->type == KOBJ_CHANNEL && a->data == b->data;
+}
+
+bool chan_kernel_alive(const struct kobj *tx) {
+    return ((const struct chan *)tx->data)->rx_alive;
+}
+
+int chan_kernel_send(struct kobj *tx, uint64_t tag) {
+    struct chan *c = tx->data;
+    if (!c->rx_alive) {
+        return -1;
+    }
+    if (c->count == QUEUE) {
+        return 1;
+    }
+    struct msg *m = &c->q[(c->head + c->count) % QUEUE];
+    m->len = 8;
+    for (int i = 0; i < 8; i++) {
+        m->data[i] = (uint8_t)(tag >> (8 * i));
+    }
+    m->nh = 0;
+    c->count++;
+    c->sent++;
+    return 0;
+}
+
 bool chan_wakeable(struct vm_task *t) {
     if (t->block != BLOCK_SEND && t->block != BLOCK_RECV) {
         return false;

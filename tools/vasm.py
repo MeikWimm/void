@@ -54,6 +54,7 @@ OPS = {
     "cap.callh": (0x76, "capcall"), "task.spawn": (0x77, "u8"),
     "chan.new": (0x78, ""), "chan.send": (0x79, "u8"),
     "cap.none": (0x7A, ""), "err.text": (0x7B, ""),
+    "ev.bind": (0x7C, ""), "cap.at": (0x7D, ""), "cap.slot": (0x80, ""),
 }
 CAP_OPS = {"write": 0, "getc": 1, "now": 0}
 CONSTS_BUILTIN = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2}

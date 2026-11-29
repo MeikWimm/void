@@ -88,13 +88,16 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben") |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
 | `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` Nachricht mit bis zu 4 Handles; 0 gesendet, -1 niemand empfängt mehr. Empfangsenden dürfen nicht mitreisen |
 | `0x7A` | `cap.none` | | `[] → [h]` das leere Handle |
 | `0x7B` | `err.text` | | `[i Adresse, i max] → [i Länge]` Grund, warum das letzte `open`/`spawn` ein leeres Handle lieferte (0 = keiner) |
+| `0x7C` | `ev.bind` | | `[h Quelle, h Sendeende, i Marke] → []` Ereignis der Quelle als Nachricht an den Kanal (siehe unten) |
+| `0x7D` | `cap.at` | | `[i Platz] → [h]` eigenes Handle in diesem Platz (leer, wenn dort keins liegt) |
+| `0x80` | `cap.slot` | | `[h] → [i]` Platz eines eigenen Handles |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -144,6 +147,19 @@ Name ungültig, Handle-Tabelle voll, alle Task-Plätze belegt, kein Speicher. De
 außerhalb des Speichers — brechen weiterhin ab. Nur `open` und `spawn` liefern leere Handles:
 `chan.new`, `sender` und `cap.restrict` brechen bei voller Handle-Tabelle weiterhin ab (32 Plätze
 reichen jedem Programm, das seine Handles schließt).
+
+**Ereignisse als Nachrichten** (Etappe 12). `ev.bind` bindet eine Quelle (Leserecht) an ein
+Sendeende (Schreibrecht). Tritt das Ereignis ein, schickt der *Kernel* eine Nachricht: 8 Bytes, die
+Marke little-endian, keine Handles. So wartet ein Programm mit einem `recv` auf mehrere Dinge.
+Quellen: ein **Task** meldet einmal sein Ende (ist er schon zu Ende: sofort); die **Unterbrechung**
+(Typ 7, nur die erste Shell hat ein Handle darauf, ohne Weitergaberecht) meldet jedes Strg+C —
+solange sie gebunden ist, kommt Strg+C (Zeichen 3) nicht mehr bei `getc` an. Pro Quelle eine
+Bindung, ein neues `ev.bind` ersetzt die alte. Ist die Schlange voll, hält der Kernel die Nachricht
+zurück, bis Platz ist. Der Kernel hält einen Verweis auf das Sendeende, solange die Bindung besteht.
+
+**Handles über die Platznummer**: `cap.at` und `cap.slot` erlauben, eigene Handles über ihren Platz in
+der Handle-Tabelle anzusprechen (wie eine CPtr in seL4) — etwa, um sich in einem Puffer zu merken,
+welcher Task welcher Job ist. Fälschen lässt sich damit nichts: erreichbar ist nur die eigene Tabelle.
 
 Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
 der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung
