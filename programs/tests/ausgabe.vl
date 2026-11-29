@@ -1,13 +1,23 @@
 // Etappe 10: was ein Programm ausgeben darf. Überlange UTF-8-Formen (E0 80 8A wäre ein
-// verkapptes \n), C1-Steuerzeichen (C2 9B wirkt in manchen Terminals wie ESC [), ein halbes
-// Zeichen am Ende — alles wird zu '?'. Die Rücktaste am Zeilenanfang darf nicht in die
+// verkapptes \n), C1-Steuerzeichen (C2 9B wirkt in manchen Terminals wie ESC [), Surrogate —
+// alles wird zu '?'. Ein Zeichen, das über zwei write verteilt ist, setzt der Kernel wieder
+// zusammen; bricht es ab, wird es zu '?'. Die Rücktaste am Zeilenanfang darf nicht in die
 // vorige Zeile (dort steht vielleicht eine Kernel-Meldung).
 
 fn main() -> int {
     let con: handle = cap(0);
     write(con, "utf8: A\xE0\x80\x8AB C\xC2\x9BD E\xED\xA0\x80F gut: \xC3\xA4\xE2\x82\xAC\n");
     write(con, "\b\b\bzeile2\n");
-    write(con, "halb: \xC3");
-    write(con, "\xA4|\n");
+    write(con, "geteilt: \xC3");
+    write(con, "\xA4|");
+    let t: str = "\xE2\x82\xAC";
+    let i: int = 0;
+    while i < len(t) {
+        write_bytes(con, addr(t) + i, 1);      // Byte für Byte
+        i = i + 1;
+    }
+    write(con, "|\n");
+    write(con, "abgebrochen: \xE2\x82");
+    write(con, "X\n");
     return 0;
 }

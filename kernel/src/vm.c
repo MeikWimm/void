@@ -517,52 +517,108 @@ void vm_task_free(struct vm_task *t) {
 /*
  * Text aus einem Programm ist nicht vertrauenswürdig: Steuerzeichen und
  * Escape-Sequenzen könnten die Konsole umstellen oder Kernel-Meldungen
- * fälschen. Erlaubt sind druckbare Zeichen, \n, \t, \b und vollständige
- * UTF-8-Zeichen (ohne die Steuerzeichen U+0080–U+009F); alles andere wird
- * zu '?'. Ein Zeichen, das am Ende des Textes nur halb da ist, ebenfalls —
- * sonst verschluckte die Konsole damit den Anfang der nächsten Ausgabe.
+ * fälschen. Erlaubt sind druckbare Zeichen, \n, \t, \b und vollständige,
+ * gültige UTF-8-Zeichen (RFC 3629, ohne die Steuerzeichen U+0080–U+009F);
+ * alles andere wird zu '?'.
+ *
+ * Endet ein write mitten in einem Zeichen, hebt der Task den Anfang auf
+ * (t->u8) und setzt es mit dem nächsten write zusammen — so darf ein Programm
+ * Byte für Byte schreiben. Auf die Konsole kommt nie ein halbes Zeichen: es
+ * würde sonst den Anfang der nächsten (Kernel-)Ausgabe verschlucken.
  */
-static int utf8_len(const uint8_t *s, uint64_t left) {
-    uint8_t c = s[0];
-    int len = c >= 0xC2 && c <= 0xDF ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
-    if (len == 0 || (uint64_t)len > left) {
-        return 0;
+static int utf8_need(uint8_t c) {
+    return c >= 0xC2 && c <= 0xDF ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+}
+
+/* Könnten die k Bytes ab s der Anfang eines gültigen Zeichens sein (k kleiner als nötig)? */
+static bool utf8_prefix_ok(const uint8_t *s, int k) {
+    int need = utf8_need(s[0]);
+    if (need == 0 || k >= need) {
+        return false;
     }
-    for (int k = 1; k < len; k++) {
-        if ((s[k] & 0xC0) != 0x80) {
-            return 0;
+    for (int j = 1; j < k; j++) {
+        if ((s[j] & 0xC0) != 0x80) {
+            return false;
         }
     }
-    // RFC 3629: keine überlangen Formen (E0 80 8A wäre sonst ein verkapptes \n), keine
-    // Surrogate (ED A0..), nichts über U+10FFFF (F4 90..)
-    if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] > 0x9F) || (c == 0xF0 && s[1] < 0x90) ||
-        (c == 0xF4 && s[1] > 0x8F)) {
+    if (k >= 2) {   // RFC 3629: zweites Byte eingeschränkt (keine überlangen Formen, Surrogate, > U+10FFFF)
+        uint8_t c = s[0];
+        if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] > 0x9F) || (c == 0xF0 && s[1] < 0x90) ||
+            (c == 0xF4 && s[1] > 0x8F)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* Länge des gültigen Zeichens ab s (2–4), 0 = ungültig oder unvollständig */
+static int utf8_len(const uint8_t *s, uint64_t left) {
+    int len = utf8_need(s[0]);
+    if (len == 0 || (uint64_t)len > left || !utf8_prefix_ok(s, len - 1)) {
         return 0;
     }
-    if (c == 0xC2 && s[1] < 0xA0) {
+    if ((s[len - 1] & 0xC0) != 0x80) {
+        return 0;
+    }
+    if (s[0] == 0xC2 && s[1] < 0xA0) {
         return 0;       // U+0080–U+009F: C1-Steuerzeichen (0x9B wirkt in manchen Terminals wie ESC [)
     }
     return len;
 }
 
-static void console_write_untrusted(const uint8_t *s, uint64_t n) {
+static void console_write_untrusted(struct vm_task *t, const uint8_t *s, uint64_t n) {
     char buf[64];
     size_t k = 0;
-    for (uint64_t i = 0; i < n; ) {
+    uint64_t i = 0;
+
+    // 1. Ein Zeichen vom letzten write fertig machen
+    if (t->u8n > 0) {
+        int need = utf8_need(t->u8[0]);
+        while (t->u8n < need && i < n && (s[i] & 0xC0) == 0x80) {
+            t->u8[t->u8n++] = s[i++];
+        }
+        if (t->u8n < need && i == n && utf8_prefix_ok(t->u8, t->u8n)) {
+            return;                             // immer noch nicht komplett: weiter aufheben
+        }
+        if (utf8_len(t->u8, t->u8n) == t->u8n) {
+            for (int j = 0; j < t->u8n; j++) {
+                buf[k++] = (char)t->u8[j];
+            }
+        } else {
+            for (int j = 0; j < t->u8n; j++) {
+                buf[k++] = '?';
+            }
+        }
+        t->u8n = 0;
+    }
+
+    // 2. Der Rest
+    while (i < n) {
         uint8_t c = s[i];
-        int len = c < 0x80 ? 1 : utf8_len(s + i, n - i);
         if (k + 4 > sizeof buf) {
             kwrite(buf, k);
             k = 0;
         }
-        if (len > 1) {
+        if (c < 0x80) {
+            buf[k++] = (c >= 0x20 && c != 0x7F) || c == '\n' || c == '\t' || c == '\b' ? (char)c : '?';
+            i++;
+            continue;
+        }
+        int len = utf8_len(s + i, n - i);
+        if (len > 0) {
             for (int j = 0; j < len; j++) {
                 buf[k++] = (char)s[i + j];
             }
             i += (uint64_t)len;
             continue;
         }
-        buf[k++] = len == 1 && ((c >= 0x20 && c != 0x7F) || c == '\n' || c == '\t' || c == '\b') ? (char)c : '?';
+        if (utf8_prefix_ok(s + i, (int)(n - i))) {     // Anfang eines Zeichens ganz am Ende: aufheben
+            while (i < n) {
+                t->u8[t->u8n++] = s[i++];
+            }
+            break;
+        }
+        buf[k++] = '?';
         i++;
     }
     kwrite(buf, k);
@@ -624,7 +680,7 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         if (op == 0 && n == 2) {            // write(adr, len)
             if (!mem_range(t, a[0], a[1])) return "write: Text liegt außerhalb des Programmspeichers";
             uint64_t len = a[1] < VM_WRITE_MAX ? a[1] : VM_WRITE_MAX;   // Rest: nächster Aufruf
-            console_write_untrusted(t->mem + a[0], len);
+            console_write_untrusted(t, t->mem + a[0], len);
             t->charge += len;       // Ausgabe kostet Budget: sonst flutet eine Schleife die Konsole
             *out = len;
             return NULL;

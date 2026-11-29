@@ -137,7 +137,7 @@ class Vm:
     def line(self, cmd, prompt="void> ", timeout=60):
         """Einen Shell-Befehl eintippen und warten, bis die Shell wieder bereit ist."""
         self.send(cmd + "\r")
-        self.expect(re.escape(prompt), timeout)
+        self.expect(r"(?:^|\n)" + re.escape(prompt), timeout)     # Prompt am Zeilenanfang
         return self.text()
 
     def monitor(self, cmd):
@@ -190,6 +190,8 @@ def font():
 def screendump(vm):
     """Bildschirm über den QEMU-Monitor holen: (Breite, Höhe, Pixel als bytes RGB)."""
     path = os.path.join(vm.tmp, "screen.ppm")
+    if os.path.exists(path):
+        os.remove(path)             # sonst läse ein zweiter Aufruf das alte Bild
     vm.monitor("screendump " + path)
     last = -1
     for _ in range(100):            # fertig, wenn die Datei da ist und nicht mehr wächst
@@ -198,8 +200,11 @@ def screendump(vm):
             break
         last = size
         time.sleep(0.1)
-    with open(path, "rb") as f:
-        data = f.read()
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        raise Failed("screendump: kein Bild bekommen")
     m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s", data)
     if not m:
         raise Failed("screendump lieferte kein PPM-Bild")
@@ -207,14 +212,15 @@ def screendump(vm):
     return w, h, data[m.end():m.end() + w * h * 3]
 
 
-def check_screen(vm, nlines=4):
+def check_screen(vm, nlines=4, lines=None):
     """Die letzten Zeilen der seriellen Ausgabe müssen auf dem Bildschirm stehen — Pixel für Pixel,
     untereinander, und darunter nur noch leere Zeilen (nach "Bildschirm löschen" steht der Text oben)."""
     time.sleep(0.3)
     w, h, px = screendump(vm)
     rows, cols = h // 16, w // 8
     bg = px[(h - 1) * w * 3 + (w - 1) * 3:(h - 1) * w * 3 + (w - 1) * 3 + 3]   # Ecke unten rechts: Rand
-    expected = vm.text().split("\n")[-nlines:]
+    expected = lines if lines is not None else vm.text().split("\n")[-nlines:]
+    nlines = len(expected)
     glyphs = font()
 
     def row_matches(row, text):
@@ -295,7 +301,8 @@ def t_boot(vm):
         if not m or not re.search(want, m.group(1)):
             raise Failed("tests/%s.vbc: erwartet %r, war %r" % (name, want, m.group(0) if m else None))
     # Programmtext wird gefiltert: überlang/C1/Surrogat -> '?', gültige Zeichen bleiben
-    if "utf8: A???B C??D E???F gut: ä€\n" not in t or "halb: ??|" not in t:
+    if ("utf8: A???B C??D E???F gut: ä€\n" not in t or "geteilt: ä|€|\n" not in t
+            or "abgebrochen: ??X\n" not in t):
         raise Failed("tests/ausgabe.vbc: Filter für Programmtext stimmt nicht")
     for name in ("hello", "fib", "caps", "primzahlen", "sprache"):
         if not re.search(r"%s\.vbc\s+geprüft.*läuft:" % name, t):
@@ -305,6 +312,12 @@ def t_boot(vm):
     c2 = vm.com2_text()
     if TRACE_END not in c2 or '"crashed": false' not in c2.replace('"crashed":false', '"crashed": false'):
         raise Failed("Trace-Export auf COM2 fehlt oder meldet einen Absturz")
+    # Etappe 10: Schattenbild und Ring sind wirklich in Benutzung, nichts verworfen
+    m1, m2 = re.search(r'"shadow_bytes":\s*(\d+)', c2), re.search(r'"out_dropped":\s*(\d+)', c2)
+    if not m1 or int(m1.group(1)) == 0:
+        raise Failed("kein Schattenbild in Benutzung")
+    if not m2 or int(m2.group(1)) != 0:
+        raise Failed("Ausgabe-Ring hat Bytes verworfen")
 
 
 @test("shell", "")
@@ -396,6 +409,7 @@ def t_screen(vm):
     vm.expect(r"void> ", 30)
     if "\nax\n" not in vm.text():
         raise Failed("Rücktaste: Shell gab nicht 'ax' aus")
+    check_screen(vm, lines=["void> echo ax", "ax", "void> "])
 
 
 @test("grenzen", "")
@@ -432,7 +446,7 @@ def t_kreis(vm):
     vm.line("run kreis +katalog", timeout=60)
     t = vm.text()[before:]
     if len(re.findall(r"kreis_kind\.vbc abgebrochen: Verklemmung", t)) != 2:
-        raise Failed("nicht genau die zwei Tasks im Kreis abgebrochen")
+        raise Failed("nicht genau die zwei Tasks im Kreis abgebrochen: %r" % t[-600:])
     if "kreis: beide abgebrochen, kreis läuft weiter" not in t or "[kreis beendet, Exit-Code 0" not in t:
         raise Failed("kreis lief nach der Verklemmung nicht weiter")
     if "shell.vbc abgebrochen" in t or "Shell abgebrochen" in t:
@@ -531,6 +545,9 @@ def t_ticks(vm):
     """Lange Ausgaben (15 kprintf mit je 6 KiB) dürfen keine Timer-Interrupts verschlucken."""
     m = vm.expect(r"Ausgabe-Test: (\d+) ms, (\d+) Timer-Interrupts, erwartet (\d+) -> verloren: (\d+)", 120)
     lost, expected = int(m.group(4)), int(m.group(3))
+    lines = re.findall(r"^[a-z]{150}$", vm.text(), re.M)
+    if len(lines) != 15 * 40:
+        raise Failed("Ausgabe unvollständig: %d von 600 Zeilen angekommen" % len(lines))
     if lost > 1 + expected // 50:       # Messungenauigkeit: höchstens 1 Tick + 2 %
         raise Failed("%d von %d Timer-Interrupts verloren" % (lost, expected))
     boot_to_shell(vm)

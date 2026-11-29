@@ -156,7 +156,8 @@ nachvollziehen oder ändern kann.
 | 8 | Handles einer empfangenen Nachricht holt man mit take(i) | `recv` liefert nur eine Zahl; so bleibt der Verifier-Typ "Handle" erhalten |
 | 10 | Ausgabe: formatieren in einen Ring (Interrupts kurz aus), leeren mit Interrupts an | lange Ausgaben verschluckten Timer-Ticks (gemessen: 12 von 72); Handler reihen nur ein, damit sie kurz bleiben |
 | 10 | Schattenbild im RAM, Zeilen als Ring; auf den Bildschirm nur geänderte Stellen | Framebuffer lesen ist sehr langsam (write-combining); Scrollen kopiert dann nichts mehr |
-| 10 | Programmtext: halbe UTF-8-Zeichen am Ende werden zu `?` (statt den Dekoder der Konsole zurückzusetzen) | mit dem Ring kommt die Ausgabe später an der Konsole an — ein Zurücksetzen wirkte zur falschen Zeit |
+| 10 | Programmtext: ein Zeichen, das ein `write` abschneidet, hebt der Task auf und setzt es mit dem nächsten zusammen; auf die Konsole kommen nur ganze, gültige Zeichen (RFC 3629) | Programme dürfen Byte für Byte schreiben, aber ein halbes Zeichen darf nie die nächste Kernel-Ausgabe verschlucken (Test-Fund) |
+| 10 | Rücktaste geht nur über automatische Umbrüche zurück | sonst könnte ein Programm ältere Kernel-Meldungen auf dem Bildschirm überschreiben (Review-Fund) |
 | 10 | NMI-Eingang aus der MADT (sonst LINT1), NMI bleibt fatal | ein maskiertes LINT1 verschluckt Hardwarefehler stillschweigend |
 | 10 | Schritt-Modus verwirft alte Tasten *vor* der Aufforderung, nicht danach | sonst gingen Tasten verloren, die man direkt nach der Aufforderung drückt (fand `make test`) |
 | 11 | Leeres Handle = bisheriger Wert für "ungesetzt" (`UINT64_MAX`); `cap.type`/`cap.rights` liefern 0, `drop` tut nichts | kein neuer Typ im Verifier nötig; ein Programm kann "leer" prüfen, ohne abzubrechen |

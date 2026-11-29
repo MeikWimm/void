@@ -100,6 +100,8 @@ struct vm_task {
     cap_handle        inbox[4];         // Handles der zuletzt empfangenen Nachricht (take)
     uint8_t           inbox_n;
     uint64_t          charge;           // noch abzurechnende Kosten (Ausgabe: 1 pro Byte)
+    uint8_t           u8[4];            // Anfang eines UTF-8-Zeichens, das das letzte write abschnitt
+    uint8_t           u8n;
     const struct kobj *inbox_from;      // Empfangsende, von dem die Nachricht kam (nur Vergleich)
     enum vm_status    status;
     int64_t           exit_code;

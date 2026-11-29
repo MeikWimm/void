@@ -17,11 +17,15 @@ fn main() -> int {
     }
     let c1: handle = channel();
     let c2: handle = channel();
+    // Sendeenden VOR dem Start anlegen: ein Kind, das recv ruft, solange es noch keinen
+    // Sender gibt, bekäme sofort -1 ("keine Sender") statt zu warten
+    let s1: handle = sender(c1);
+    let s2: handle = sender(c2);
     let a: handle = spawn(kind, c1);
     let b: handle = spawn(kind, c2);
     // a bekommt das Handle von b und umgekehrt: a wartet auf b, b auf a
-    _ = send(sender(c1), "", b);
-    _ = send(sender(c2), "", a);
+    _ = send(s1, "", b);
+    _ = send(s2, "", a);
     print(con, "kreis: a wartet auf b, b wartet auf a ...\n");
     let ea: int = wait(a);
     let eb: int = wait(b);
