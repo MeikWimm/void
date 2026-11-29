@@ -61,7 +61,7 @@
   .cat { font-family: var(--mono); font-size: 12px; padding: 0 6px; border-radius: 4px; background: var(--panel2); }
   .cat-boot { color: var(--accent); } .cat-cpu { color: var(--cyan); } .cat-mem { color: var(--green); }
   .cat-int { color: var(--blue); } .cat-ERR { color: var(--red); } .cat-test { color: var(--yellow); }
-  .cat-vm { color: #e09cf5; }
+  .cat-vm { color: #e09cf5; } .cat-dev { color: var(--cyan); }
   .sym { color: var(--yellow); font-size: 12px; }
   .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
   .filters input[type=search] { background: var(--panel2); border: 1px solid var(--line); color: var(--text); border-radius: 6px; padding: 5px 9px; min-width: 220px; }
@@ -461,6 +461,33 @@ const VIEWS = {
       $("p", { class: "dim", style: "font-size:13px" }, `${fmt(TRACE.switches || 0)} Wechsel. „Scheiben“ = wie oft der Task drankam, „unterbrochen“ = wie oft der Timer ihn mitten in der Arbeit abgelöst hat, „wartete“ = wie oft er sich schlafen gelegt hat (Taste, Zeit, anderer Task).`)];
   },
   channels: () => VIEWS.tasks(),
+  pci: () => {
+    const devs = TRACE.pci || [], disks = TRACE.disks || [];
+    return [$("h3", {}, "Geräte am PCI-Bus"),
+      $("table", {}, $("tr", {}, ...["Adresse", "Hersteller:Gerät", "Klasse", "BARs (wo die Register liegen)", "Treiber"].map(h => $("th", {}, h))),
+        ...devs.map(d => $("tr", {}, $("td", { class: "m" }, d.bdf), $("td", { class: "m" }, d.id), $("td", {}, d.class),
+          $("td", { class: "m" }, d.bars.map(b => `${b.n}: ${b.io ? "Port " : ""}${b.base} +${fmt(b.size)}`).join("  ")),
+          $("td", {}, d.driver ? $("span", { class: "ok" }, d.driver) : "")))),
+      $("h3", {}, "Platten (virtio-blk)"),
+      disks.length ? $("table", {}, $("tr", {}, ...["#", "Sektoren", "Interrupt", "Warteschlange", "Aufträge lesen / schreiben", "Sektoren gelesen / geschrieben", "Fehler", "höchstens gleichzeitig"].map(h => $("th", {}, h))),
+        ...disks.map((d, i) => $("tr", {}, $("td", { class: "m" }, i), $("td", { class: "m" }, fmt(d.sectors) + (d.readonly ? " (schreibgeschützt)" : "")),
+          $("td", {}, d.msix ? "MSI-X" : "abgefragt"), $("td", { class: "m" }, d.queue), $("td", { class: "m" }, `${fmt(d.reads)} / ${fmt(d.writes)}`),
+          $("td", { class: "m" }, `${fmt(d.sectors_read)} / ${fmt(d.sectors_written)}`), $("td", { class: "m" }, d.errors), $("td", { class: "m" }, d.max_inflight))))
+        : $("p", { class: "dim" }, "keine Platte (QEMU ohne -device virtio-blk-pci)"),
+      $("table", {}, $("tr", {}, $("th", {}, "Teil der Virtqueue"), $("th", {}, "wer schreibt"), $("th", {}, "Inhalt")),
+        ...[["Deskriptoren", "Treiber", "Adresse + Länge + „Gerät darf hineinschreiben“ + nächster; pro Auftrag: Kopf, Daten, Status"],
+            ["avail-Ring", "Treiber", "„diese Ketten sind neu“ — danach eine Zahl ins Notify-Register"],
+            ["used-Ring", "Gerät", "„diese Ketten sind fertig“ — dazu ein MSI-X-Interrupt (ein Schreibzugriff auf 0xFEE00000)"]]
+          .map(r => $("tr", {}, ...r.map((c, k) => $("td", k ? {} : { class: "m" }, c)))))];
+  },
+  disk: () => [$("h3", {}, "Die Platte für Programme"),
+    $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "Recht"), $("th", {}, "Ergebnis")),
+      ...[["disk_size(p)", "–", "Sektoren in diesem Ausschnitt"],
+          ["disk_read(p, sektor, puffer, n)", "lesen", "gelesene Sektoren (höchstens 8), -1 außerhalb, -2 Gerätefehler"],
+          ["disk_write(p, sektor, puffer, n)", "schreiben", "geschriebene Sektoren, -1, -2 wie oben"],
+          ["slice(p, erster, anzahl)", "–", "Handle auf den Ausschnitt: dessen Sektor 0 ist Sektor „erster“; gleiche Rechte und Widerrufer"]]
+        .map(r => $("tr", {}, ...r.map((c, k) => $("td", k === 0 ? { class: "m" } : {}, c))))),
+    ...VIEWS.tasks()],
   revoke: () => {
     const r = TRACE.revoke;
     return [$("h3", {}, "Widerrufer"),

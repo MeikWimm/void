@@ -41,7 +41,13 @@ make trace TEST=uaf   # ... mit einem Selbsttest, z. B. einem Absturz
 make trace UEFI=1 MEM=1G
 make test         # alle Boot-Tests in QEMU (ohne Fenster), dauert ~1 Minute
 make test ONLY="shell nmi"   # nur diese Tests; python3 tools/test.py -l listet alle
+make disk-reset   # die Platte build/disk.img leeren
 ```
+
+Seit Etappe 14 hängt `make run` eine Platte an: `build/disk.img` (8 MiB, virtio-blk). Sie bleibt
+zwischen zwei Starts erhalten — `run notiz +platte +lesen` in der Shell speichert eine Notiz, die
+nach dem nächsten `make run` noch da ist. `make clean` löscht sie mit. Die Tests bekommen jeweils
+eine eigene, frische Platte.
 
 `make test` startet void für jeden Test in einem eigenen QEMU (parallel), tippt über die serielle
 Schnittstelle Befehle ein und prüft die Ausgabe, den Trace auf COM2 und — per `screendump` aus dem
@@ -97,7 +103,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill N`, Strg+C — Ereignisse (Task-Ende, Strg+C) kommen als Nachrichten (`notify`), Strg+C nur an den Halter des Unterbrechungs-Handles | ✅ |
 | 12.5 | Taskliste: `ps` in der Shell zeigt alle Tasks — nur wer ein Handle auf die Taskliste hat (die erste Shell), und nur ansehen | ✅ |
 | 13 | Capabilities widerrufen (Caretaker): Handles über einen Widerrufer verleihen; umlegen nimmt alle Kopien zurück, überall | ✅ |
-| 14 | PCI und virtio-blk: eine Platte als Capability-Objekt | |
+| 14 | PCI und virtio-blk: Geräte am PCI-Bus finden, virtio-blk mit Virtqueue und MSI-X; die Platte als Capability-Objekt mit Ausschnitten (`slice`), `run … +platte`, `notiz` überlebt den Neustart | ✅ |
 | 15 | Persistenz: orthogonal wie EROS — alle Tasks, Kanäle und Handles überleben einen Neustart | |
 
 ## Aufbau
@@ -107,7 +113,7 @@ Makefile            Build, ISO, QEMU-Targets
 limine.conf         Boot-Menü
 kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
-kernel/src/         Kernel-Quellcode
+kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -185,4 +191,13 @@ nachvollziehen oder ändern kann.
 | 13 | Grabstein statt sofort freier Platz: der alte Wert meldet „widerrufen“, bis der Platz neu gebraucht wird | ein rätselhaftes „geschlossen“ wäre schwer zu verstehen — wer abbricht, soll erfahren, warum |
 | 13 | Wer über ein abgeschnittenes Handle wartet, wird geweckt und bricht dann ab | sonst zeigte er auf ein Objekt, das gerade freigegeben wird — und wartete für immer |
 | 13 | `wrap` braucht Leserecht auf den Widerrufer, `revoke` Schreibrecht | so kann man jemandem erlauben, Dinge widerrufbar zu machen, ohne dass er sie selbst zurücknehmen kann |
+| 14 | virtio-blk über die moderne Schnittstelle (virtio 1.x, `disable-legacy=on`) statt der alten über I/O-Ports | die Register stehen in PCI-Capabilities, die Spezifikation ist aktuell, und genau so arbeiten Cloud-Hypervisoren |
+| 14 | PCI über die I/O-Ports 0xCF8/0xCFC, alle 256 Busse durchprobieren | kein ACPI-MCFG nötig; virtio und MSI-X liegen in den ersten 256 Bytes des Konfigurationsraums |
+| 14 | Interrupt über MSI-X statt über die INTx-Leitung | welche Leitung am I/O APIC ankommt, stünde in ACPI-Bytecode (AML, `_PRT`) — den liest void nicht. Ohne MSI-X fragt der Scheduler den used-Ring ab |
+| 14 | 8 Aufträge gleichzeitig, jeder mit eigenem 4-KiB-Puffer im Kernel (Bounce-Puffer), höchstens 8 Sektoren pro Aufruf | kein DMA in den Speicher eines Programms, das inzwischen beendet sein kann; ein beendeter Task lässt seine Aufträge zurück, ihr Platz wird beim Eintreffen frei |
+| 14 | Sektor außerhalb liefert -1, Gerätefehler -2 — fehlendes Recht oder Puffer außerhalb des Programmspeichers brechen ab | wie bei `recv`: was von Daten abhängt, ist ein Rückgabewert, Programmierfehler sind Abbrüche |
+| 14 | Ausschnitte (`slice`) statt Partitionstabelle oder Dateisystem im Kernel | eine Capability, die nur einen Teil zeigt, reicht zum Verteilen; ein Dateisystem kann später ein ganz normales Programm sein |
+| 14 | Ausschnitte erben Rechte und Widerrufer | ein Ausschnitt ist nicht mehr wert als das Ganze — wer eine geliehene Platte zerteilt, verliert die Teile beim Widerruf mit (wie `sender`) |
+| 14 | `spawn` nimmt das leere Handle als Platzhalter | so liegt die Platte bei `run … +platte` immer in Platz 3, mit oder ohne Katalog in Platz 2 |
+| 14 | Platte für die Vorführung beim Start: die letzten 16 Sektoren, darin ein Startzähler | zeigt beim Booten, dass die Platte einen Neustart überlebt, ohne Daten am Anfang der Platte (`notiz`: Sektor 0) zu berühren |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

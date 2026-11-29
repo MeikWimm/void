@@ -27,6 +27,7 @@ enum trace_cat {
     TC_ERR,     // Exceptions, Panic
     TC_TEST,    // Selbsttests
     TC_VM,      // Bytecode-VM: Verifier, Programme
+    TC_DEV,     // Etappe 14: Geräte (PCI, virtio)
     TC_COUNT
 };
 
@@ -48,11 +49,13 @@ enum phase {
     PH_APIC,        // Interrupt-Controller
     PH_TIMER,       // Zeit messen, Timer-Interrupt
     PH_KEYBOARD,    // Tastatur per Interrupt
+    PH_PCI,         // Etappe 14: PCI absuchen, virtio-blk in Betrieb nehmen
     PH_VM,          // Etappe 5: Programme prüfen und ausführen
     PH_CAPS,        // Etappe 6: Capabilities
     PH_TASKS,       // Etappe 7: Tasks ohne fork, Scheduler
     PH_CHANNELS,    // Etappe 8: Nachrichten zwischen Tasks
     PH_REVOKE,      // Etappe 13: Handles verleihen und zurücknehmen
+    PH_DISK,        // Etappe 14: die Platte als Capability
     PH_SHELL,       // Etappe 9: die Shell
     PH_DONE,
     PH_COUNT

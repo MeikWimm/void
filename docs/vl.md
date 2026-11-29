@@ -52,8 +52,8 @@ Es gibt **keine stillen Umwandlungen**: `1 + true`, `if 1`, `let h: handle = 0;`
 - `cap(n)` nimmt nur eine feste Zahl 0–31.
 
 Zur **Laufzeit** prüft VL zusätzlich jeden Zugriff `puffer[i]` gegen die Puffergröße, bei
-`recv`, `program_name` und `last_error` mit einem Puffernamen als Ziel, dass `max` in den Puffer
-passt, und jeden Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Die VM selbst
+`recv`, `program_name`, `last_error` und `task_list` mit einem Puffernamen als Ziel, dass `max` in den Puffer
+passt, bei `disk_read`/`disk_write`, dass n ganze Sektoren hineinpassen, und jeden Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Die VM selbst
 prüft nur gegen den ganzen Programmspeicher — ohne diese Prüfung könnte ein Programm über
 das Ende eines Puffers in den nächsten schreiben.
 
@@ -93,7 +93,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
 | `size(puffer) -> int` | Größe eines Puffers |
@@ -118,6 +118,10 @@ Kommentare `// ...`.
 | `wrap(h, w) -> handle` | Kopie von h, die an Widerrufer w hängt — zum Verleihen |
 | `revoke(w) -> int` | alle Kopien weg, die an w hängen, überall; 1 = umgelegt, 0 = war es schon |
 | `revoked(w) -> bool` | ist w schon umgelegt? |
+| `disk_size(p) -> int` | Sektoren (à 512 Bytes, `SECTOR`) in diesem Ausschnitt der Platte (Etappe 14) |
+| `disk_read(p, sektor, puffer, n) -> int` | bis zu n Sektoren lesen (höchstens 8 pro Aufruf, nur bis zum Ende); -1 = außerhalb, -2 = Gerätefehler. Der Task schläft, bis die Platte fertig ist |
+| `disk_write(p, sektor, puffer, n) -> int` | wie `disk_read`, schreibt (braucht Schreibrecht) |
+| `slice(p, erster, anzahl) -> handle` | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster` von p; gleiche Rechte und Widerrufer |
 
 ### Verleihen und zurücknehmen
 
@@ -136,6 +140,20 @@ bricht ab ("Handle wurde widerrufen"). Wer vorsichtig ist, prüft vorher mit `is
 Kopien (`restrict`, `spawn`, `send`, auch `sender` auf ein geliehenes Empfangsende) hängen
 immer an denselben Widerrufern wie das Original. Was man mit einem geliehenen Handle *Neues*
 bekommt — ein Programm aus `open`, einen Task aus `spawn` — gehört einem selbst.
+
+### Die Platte verteilen
+
+```
+let platte: handle = cap_at(3);                     // so gibt die Shell sie weiter: run NAME +platte
+let wiese: handle = slice(platte, 1000, 16);        // nur die Sektoren 1000..1015
+let blick: handle = restrict(wiese, R_READ | R_TRANSFER);
+let k: handle = spawn(open(kat, "leser"), con, uhr, none(), blick);   // Platz 2 leer, Platte in 3
+_ = disk_write(wiese, 0, puffer, 1);                // Sektor 1000 der Platte
+```
+
+`leser` sieht eine Platte mit 16 Sektoren, kann sie lesen, aber nicht beschreiben, und kommt nicht
+über Sektor 15 hinaus (`disk_read` liefert -1). Es gibt kein Dateisystem und keine Gerätenamen:
+wer welchen Teil der Platte bekommt, entscheidet allein, wer ihn weitergibt.
 
 ### Auf mehrere Dinge warten
 

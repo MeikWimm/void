@@ -178,6 +178,31 @@ bool vmm_map(uint64_t virt, uint64_t phys, unsigned flags) {
     return r == MAP_OK;
 }
 
+void *vmm_map_mmio(uint64_t phys, uint64_t len, bool *cached) {
+    uint64_t start = align_down(phys, PAGE_SIZE);
+    uint64_t end = align_up(phys + len, PAGE_SIZE);
+    *cached = false;
+    if (len == 0 || end <= start || end > KHEAP_BASE - hhdm_offset) {
+        return NULL;    // läuft über oder ragt aus der HHDM hinaus (in den Heap)
+    }
+    for (uint64_t p = start; p < end; p += PAGE_SIZE) {
+        uint64_t virt = p + hhdm_offset, have, size;
+        unsigned flags;
+        if (!vmm_translate(virt, &have)) {
+            if (!vmm_map(virt, p, VMM_WRITE | VMM_UC)) {
+                return NULL;
+            }
+        } else if (have != p) {
+            return NULL;
+        } else if (vmm_lookup_in(vmm_root(), virt, &have, &flags, &size) && !(flags & VMM_UC)) {
+            // Schon (gecacht) über die HHDM gemappt — meist gleicht das die Firmware über
+            // die MTRRs aus, aber verlassen sollte man sich darauf nicht.
+            *cached = true;
+        }
+    }
+    return phys_to_virt(phys);
+}
+
 static bool table_empty(const uint64_t *tbl) {
     for (int i = 0; i < 512; i++) {
         if (tbl[i] != 0) {

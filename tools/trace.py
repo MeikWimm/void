@@ -32,6 +32,12 @@ def run_qemu(args, workdir):
            "-serial", "file:" + com1, "-serial", "file:" + com2]
     if args.uefi:
         cmd += ["-drive", "if=pflash,unit=0,format=raw,file=%s,readonly=on" % args.ovmf]
+    # Etappe 14: eine frische Platte (virtio-blk) für diesen Lauf
+    disk = os.path.join(workdir, "disk.img")
+    with open(disk, "wb") as f:
+        f.truncate(8 << 20)
+    cmd += ["-drive", "file=%s,if=none,format=raw,id=platte" % disk,
+            "-device", "virtio-blk-pci,drive=platte,disable-legacy=on"]
     proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     deadline = time.time() + args.timeout
     text = ""

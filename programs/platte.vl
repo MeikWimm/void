@@ -1,0 +1,96 @@
+// platte — die Platte als Capability (Etappe 14), läuft beim Start.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog, 3 Platte.
+//
+// Wir nehmen uns die letzten 16 Sektoren der Platte als Spielwiese (slice). In ihrem Sektor 1
+// steht ein Zähler: wie oft void diese Platte schon gestartet hat — er überlebt den Neustart.
+// In Sektor 0 schreiben wir einen Gruß und geben dem Kind "platte_kind" davon genau EINEN
+// Sektor, nur zum Lesen. Für das Kind ist das die ganze Platte: Sektor 0, sonst nichts.
+
+import "std.vl";
+
+buf sektor[512];
+buf zaehler[512];
+
+// Text an den Anfang eines Puffers kopieren, Rest mit Nullen
+fn fuelle(p: ptr, platz: int, s: str) {
+    let i: int = 0;
+    while i < platz {
+        if i < len(s) {
+            store8(p + i, load8(addr(s) + i));
+        } else {
+            store8(p + i, 0);
+        }
+        i = i + 1;
+    }
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    let platte: handle = cap_at(3);
+    if kind(platte) != T_DISK || kind(kat) != T_CATALOG {
+        print(con, "  platte braucht die Platte und den Katalog: run platte +platte +katalog\n");
+        return 1;
+    }
+    let n: int = disk_size(platte);
+    print(con, "  platte: ");
+    print_int(con, n);
+    print(con, " Sektoren (");
+    print_int(con, n / 2);
+    print(con, " KiB)\n");
+    if n < 16 {
+        print(con, "  platte: zu klein für die Spielwiese\n");
+        return 1;
+    }
+    let wiese: handle = slice(platte, n - 16, 16);
+    print(con, "  platte: Spielwiese = slice(platte, ");
+    print_int(con, n - 16);
+    print(con, ", 16) -> ");
+    print_int(con, disk_size(wiese));
+    print(con, " Sektoren, Sektor 0 der Spielwiese ist Sektor ");
+    print_int(con, n - 16);
+    print(con, " der Platte\n");
+
+    // Startzähler in Sektor 1: lesen, eins weiter, zurückschreiben
+    if disk_read(wiese, 1, zaehler, 1) != 1 {
+        print(con, "  platte: Sektor 1 nicht lesbar\n");
+        return 1;
+    }
+    let starts: int = 0;
+    if str_eq(text(zaehler, 8), "VOIDZAHL") {
+        starts = load64(zaehler + 8);
+    }
+    starts = starts + 1;
+    fuelle(zaehler, 512, "VOIDZAHL");
+    store64(zaehler + 8, starts);
+    let w: int = disk_write(wiese, 1, zaehler, 1);
+    print(con, "  platte: Start Nr. ");
+    print_int(con, starts);
+    print(con, " mit dieser Platte (Zähler in Sektor 1 der Spielwiese");
+    if w != 1 {
+        print(con, " — schreiben ging nicht: ");
+        print_int(con, w);
+    }
+    print(con, ")\n");
+
+    // Gruß in Sektor 0, und das Kind bekommt nur diesen einen Sektor, nur lesen
+    fuelle(sektor, 512, "Hallo vom Elternteil, aus Sektor 0 der Spielwiese");
+    _ = disk_write(wiese, 0, sektor, 1);
+    let ein_sektor: handle = slice(wiese, 0, 1);
+    let blick: handle = restrict(ein_sektor, R_READ | R_TRANSFER);
+    drop(ein_sektor);
+    // Platz 2 bleibt leer (kein Katalog) — die Platte liegt wie bei der Shell in Platz 3
+    let k: handle = spawn(open(kat, "platte_kind"), con, uhr, none(), blick);
+    drop(blick);
+    if is_none(k) {
+        print(con, "  platte: platte_kind ließ sich nicht starten\n");
+        return 1;
+    }
+    let code: int = wait(k);
+    print(con, "  platte: platte_kind endete mit Exit-Code ");
+    print_int(con, code);
+    print(con, "\n");
+    drop(wiese);
+    return 0;
+}

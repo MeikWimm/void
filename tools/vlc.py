@@ -377,11 +377,16 @@ BUILTINS = {
     "wrap":     (["handle", "handle"], "handle"),   # wrap(h, w): Kopie von h, die an w hängt
     "revoke":   (["handle"], "int"),            # alle Kopien weg, die an w hängen -> 1 (0: war es schon)
     "revoked":  (["handle"], "bool"),           # ist w schon umgelegt?
+    # Etappe 14: Platte
+    "disk_size":  (["handle"], "int"),          # Sektoren (à 512 Bytes) in diesem Ausschnitt
+    "disk_read":  (["handle", "int", "ptr", "int"], "int"),   # (platte, sektor, puffer, n) -> gelesen, -1 außerhalb, -2 Fehler
+    "disk_write": (["handle", "int", "ptr", "int"], "int"),   # wie disk_read, braucht Schreibrecht
+    "slice":      (["handle", "int", "int"], "handle"),       # (platte, erster, anzahl) -> Ausschnitt
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
-                  "T_REVOKER": 9}
+                  "T_REVOKER": 9, "T_DISK": 10, "SECTOR": 512}
 
 
 class Var:
@@ -768,12 +773,15 @@ class Compiler:
             # Builtins, die der Kernel in einen Puffer schreiben lässt (Ziel, max = letztes Argument):
             # die VM prüft nur den ganzen Programmspeicher — ist das Ziel ein Puffername, prüft VL
             # hier, dass max hineinpasst (sonst schriebe der Kernel in den nächsten Puffer).
-            target = {"recv": 1, "program_name": 2, "last_error": 0, "task_list": 1}.get(name)
+            target = {"recv": 1, "program_name": 2, "last_error": 0, "task_list": 1,
+                      "disk_read": 2, "disk_write": 2}.get(name)
             if target is not None:
                 a = e.args[target]
                 if a.kind == "var" and a.name in self.bufs:
+                    # Platte: das letzte Argument zählt Sektoren — so viele ganze passen in den Puffer
+                    room = self.bufs[a.name] // 512 if name in ("disk_read", "disk_write") else self.bufs[a.name]
                     t = self.temp()
-                    self.emit("local.tee " + t, "push %d" % self.bufs[a.name], "gt_u",
+                    self.emit("local.tee " + t, "push %d" % room, "gt_u",
                               "if", "trap 1", "end", "local.get " + t)
             code = {
                 "write": ["cap.call write 2", "drop"], "write_bytes": ["cap.call write 2", "drop"],
@@ -791,6 +799,8 @@ class Compiler:
                 "task_list": ["cap.call 0 2"],
                 "revoker": ["cap.revoker"], "wrap": ["cap.wrap"], "revoke": ["cap.call 0 0"],
                 "revoked": ["cap.call 1 0"],
+                "disk_size": ["cap.call 0 0"], "disk_read": ["cap.call 1 3"], "disk_write": ["cap.call 2 3"],
+                "slice": ["cap.callh 0 2"],
             }[name]
             self.emit(*code)
             return ret

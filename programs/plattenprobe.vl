@@ -1,0 +1,78 @@
+// plattenprobe — Grenzfälle der Platte (Etappe 14, für make test).
+// Handles: 0 Konsole, 1 Uhr, 3 Platte.   In der Shell: run plattenprobe +platte
+// Jede Prüfung gibt "ok:" oder "FEHLER:" aus; am Ende bricht ein write ohne Schreibrecht ab.
+
+import "std.vl";
+
+buf s1[512];
+buf s2[512];
+buf gross[4096];
+
+fn pruefe(con: handle, gut: bool, was: str) {
+    if gut {
+        print(con, "  ok: ");
+    } else {
+        print(con, "  FEHLER: ");
+    }
+    print(con, was);
+    print(con, "\n");
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let p: handle = cap_at(3);
+    if kind(p) != T_DISK {
+        print(con, "plattenprobe braucht die Platte: run plattenprobe +platte\n");
+        return 1;
+    }
+    let n: int = disk_size(p);
+    pruefe(con, n > 200, "size > 200");
+    pruefe(con, disk_read(p, n, s1, 1) == -1, "read hinter dem Ende -> -1");
+    pruefe(con, disk_read(p, -1, s1, 1) == -1, "read Sektor -1 -> -1");
+    pruefe(con, disk_read(p, n - 1, gross, 8) == 1, "read am Ende: nur bis zum Ende (1)");
+    // gross + 0: kein Puffername — sonst prüfte schon VL, dass 20 Sektoren nicht hineinpassen
+    pruefe(con, disk_read(p, 0, gross + 0, 20) == 8, "read 20 Sektoren -> höchstens 8");
+    pruefe(con, disk_read(p, 0, s1, 0) == 0, "read 0 Sektoren -> 0");
+
+    // Ausschnitt: Sektor 3 von slice(p, 100, 10) ist Sektor 103 der Platte
+    let s: handle = slice(p, 100, 10);
+    pruefe(con, kind(s) == T_DISK && disk_size(s) == 10, "slice(p, 100, 10): Platte mit 10 Sektoren");
+    pruefe(con, rights(s) == rights(p), "slice behält die Rechte");
+    let i: int = 0;
+    while i < 512 {
+        s1[i] = (i * 7 + 3) & 0xFF;
+        i = i + 1;
+    }
+    pruefe(con, disk_write(s, 3, s1, 1) == 1, "write in den Ausschnitt");
+    _ = disk_read(p, 103, s2, 1);
+    let gleich: bool = true;
+    i = 0;
+    while i < 512 {
+        if s1[i] != s2[i] {
+            gleich = false;
+        }
+        i = i + 1;
+    }
+    pruefe(con, gleich, "Sektor 3 des Ausschnitts = Sektor 103 der Platte");
+    let s3: handle = slice(s, 2, 5);
+    _ = disk_read(s3, 1, s2, 1);
+    pruefe(con, s2[1] == s1[1] && s2[511] == s1[511], "Ausschnitt vom Ausschnitt: Sektor 1 = Sektor 103");
+    pruefe(con, disk_read(s3, 5, s2, 1) == -1 && disk_read(s, 10, s2, 1) == -1, "aus dem Ausschnitt hinaus -> -1");
+    pruefe(con, disk_read(s, 8, gross, 8) == 2, "read am Ende des Ausschnitts: nur 2");
+    pruefe(con, disk_size(slice(p, n, 0)) == 0, "leerer Ausschnitt am Ende");
+
+    // Widerruf: ein Ausschnitt hängt an denselben Widerrufern wie sein Ursprung
+    let w: handle = revoker();
+    let geliehen: handle = wrap(p, w);
+    let teil: handle = slice(geliehen, 0, 4);
+    _ = revoke(w);
+    pruefe(con, is_none(teil) && is_none(geliehen) && !is_none(p), "revoke nimmt auch den Ausschnitt weg");
+
+    let nur_lesen: handle = restrict(s, R_READ);
+    pruefe(con, rights(nur_lesen) == R_READ, "restrict: nur lesen");
+    pruefe(con, disk_read(nur_lesen, 0, s2, 1) == 1, "lesen geht");
+    print(con, "  jetzt write ohne Schreibrecht:\n");
+    _ = disk_write(nur_lesen, 0, s1, 1);
+    print(con, "  FEHLER: write ohne Schreibrecht lief durch\n");
+    return 1;
+}

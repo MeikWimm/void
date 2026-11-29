@@ -23,22 +23,15 @@ static int nioapics;
 
 /* Geräteregister über die HHDM-Adresse ansprechen, aber ungecacht gemappt. */
 static void *map_mmio(uint64_t phys) {
-    uint64_t virt = (uint64_t)phys_to_virt(align_down(phys, PAGE_SIZE));
-    uint64_t check, size;
-    unsigned flags;
-    if (virt >= KHEAP_BASE) {
-        panic("apic: MMIO bei %#lx liegt außerhalb des HHDM-Bereichs", phys);
+    bool cached;
+    void *p = vmm_map_mmio(phys, 4, &cached);
+    if (p == NULL) {
+        panic("apic: MMIO bei %#lx nicht mappbar (außerhalb der HHDM?)", phys);
     }
-    if (!vmm_translate(virt, &check)) {
-        if (!vmm_map(virt, align_down(phys, PAGE_SIZE), VMM_WRITE | VMM_UC)) {
-            panic("apic: MMIO bei %#lx nicht mappbar", phys);
-        }
-    } else if (vmm_lookup_in(vmm_root(), virt, &check, &flags, &size) && !(flags & VMM_UC)) {
-        // Schon (gecacht) über die HHDM gemappt — meist gleicht das die Firmware über
-        // die MTRRs aus, aber verlassen sollte man sich darauf nicht.
+    if (cached) {
         TRACE(TC_INT, "Warnung: MMIO %#lx ist nicht ungecacht gemappt", phys);
     }
-    return (void *)(virt + (phys & (PAGE_SIZE - 1)));
+    return p;
 }
 
 uint32_t lapic_read(uint32_t reg)              { return lapic[reg / 4]; }

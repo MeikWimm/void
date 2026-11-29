@@ -31,6 +31,9 @@ bool     vmm_map(uint64_t virt, uint64_t phys, unsigned flags);   // eine 4-KiB-
 uint64_t vmm_unmap(uint64_t virt);                                // Rückgabe: physische Adresse oder 0
 bool     vmm_translate(uint64_t virt, uint64_t *phys);            // false = nicht gemappt
 bool     vmm_query(uint64_t virt, uint64_t *phys, unsigned *flags); // wie translate, plus VMM_WRITE/VMM_EXEC
+/* Geräteregister (MMIO) ungecacht über ihre HHDM-Adresse erreichbar machen — auch mehrere Seiten.
+   NULL: liegt außerhalb der HHDM oder ist nicht mappbar. *cached: war schon gecacht gemappt. */
+void    *vmm_map_mmio(uint64_t phys, uint64_t len, bool *cached);
 uint64_t vmm_pt_pages(void);                                      // Seiten für Seitentabellen (Statistik)
 
 /* Für den Schritt-Modus: in beliebigen Tabellen nachsehen (auch Limines, solange es sie gibt). */

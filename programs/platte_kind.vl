@@ -1,0 +1,41 @@
+// platte_kind — bekommt von "platte" einen einzigen Sektor, nur zum Lesen (Etappe 14).
+// Handles: 0 Konsole, 1 Uhr, 3 Platte (ein Ausschnitt). Platz 2 ist leer.
+
+import "std.vl";
+
+buf sektor[512];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let p: handle = cap_at(3);
+    if kind(p) != T_DISK {
+        print(con, "  platte_kind: keine Platte in Platz 3\n");
+        return 1;
+    }
+    print(con, "  platte_kind: meine Platte hat ");
+    print_int(con, disk_size(p));
+    print(con, " Sektor(en), Rechte ");
+    if (rights(p) & R_READ) != 0 {
+        print(con, "lesen");
+    }
+    if (rights(p) & R_WRITE) != 0 {
+        print(con, " schreiben");
+    }
+    print(con, "\n");
+    if disk_read(p, 0, sektor, 1) == 1 {
+        let n: int = 0;
+        while n < 80 && sektor[n] != 0 {
+            n = n + 1;
+        }
+        print(con, "  platte_kind: Sektor 0 = \"");
+        write_bytes(con, sektor, n);
+        print(con, "\"\n");
+    }
+    print(con, "  platte_kind: Sektor 1 -> ");
+    print_int(con, disk_read(p, 1, sektor, 1));
+    print(con, " (außerhalb: der Rest der Platte existiert für mich nicht)\n");
+    if (rights(p) & R_WRITE) == 0 {
+        print(con, "  platte_kind: schreiben darf ich nicht — write würde mich abbrechen\n");
+    }
+    return 0;
+}

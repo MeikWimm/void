@@ -88,9 +88,9 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
-| `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben") |
+| `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
 | `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` Nachricht mit bis zu 4 Handles; 0 gesendet, -1 niemand empfängt mehr. Empfangsenden dürfen nicht mitreisen |
 | `0x7A` | `cap.none` | | `[] → [h]` das leere Handle |
@@ -140,6 +140,10 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Taskliste | 0 | `task_list` | Adresse, max | Anzahl Einträge: Schnappschuss aller Tasks, 64 Bytes pro Task (siehe unten) |
 | Widerrufer | 0 | `revoke` | – | 1 umgelegt, 0 war es schon (braucht Schreibrecht) |
 | Widerrufer | 1 | `revoked` | – | 1 umgelegt, 0 nicht |
+| Platte | 0 | `size` | – | Sektoren (à 512 Bytes) in diesem Ausschnitt; braucht kein Recht |
+| Platte | 1 | `read` | Sektor, Adresse, n | gelesene Sektoren: höchstens 8 (4 KiB) pro Aufruf und nur bis zum Ende des Ausschnitts; -1 = Sektor liegt außerhalb, -2 = Gerätefehler (wartet; braucht Leserecht) |
+| Platte | 2 | `write` | Sektor, Adresse, n | geschriebene Sektoren, sonst wie `read` (braucht Schreibrecht; schreibgeschützte Platte: -2) |
+| Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.
 Ungesetzte Handle-Locals enthalten es, `cap.none` legt es auf den Stapel. `cap.type` liefert

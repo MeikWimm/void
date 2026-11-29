@@ -26,6 +26,9 @@
 #include "vmm.h"
 #include "event.h"
 #include "input.h"
+#include "pci.h"
+#include "blk.h"
+#include "disk.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
 static const char *human_size(uint64_t bytes, char *buf, size_t size) {
@@ -85,6 +88,28 @@ static void print_memory_status(uint64_t reclaimed) {
             (void *)(read_cr3() & ~0xFFFULL));
 }
 
+/* Etappe 14: was am PCI-Bus hängt, und die Platten */
+static void print_devices(void) {
+    kprintf("  PCI          %u Gerät(e):", pci_count());
+    for (uint32_t i = 0; i < pci_count(); i++) {
+        const struct pci_device *d = pci_get(i);
+        kprintf("%s %s", i == 0 ? "" : ",", d->driver ? d->driver : pci_class_name(d));
+    }
+    kprintf("\n");
+    if (blk_count() == 0) {
+        kprintf("  Platte       %s\n", blk_init_error() ? blk_init_error() : "keine (virtio-blk nicht gefunden)");
+        return;
+    }
+    for (uint32_t i = 0; i < blk_count(); i++) {
+        struct blk_dev *b = blk_get(i);
+        char size[16];
+        kprintf("  Platte %u     virtio-blk, %s (%lu Sektoren à 512 Byte)%s, %s\n", i,
+                human_size(blk_sectors(b) * 512, size, sizeof size), blk_sectors(b),
+                blk_readonly(b) ? ", schreibgeschützt" : "",
+                blk_uses_msix(b) ? "Interrupt über MSI-X" : "ohne Interrupt (abgefragt)");
+    }
+}
+
 /*
  * Kleine Eingabe-Schleife, bis es eine Shell gibt (Etappe 9): Zeichen von der
  * Tastatur (Interrupt) und vom Terminal (seriell, abgefragt) anzeigen. Zwischen
@@ -123,7 +148,14 @@ __attribute__((noreturn)) static void echo_loop(void) {
  * Den ersten Task starten — der einzige, den der Kernel selbst erzeugt. Er bekommt
  * Konsole, Uhr und Katalog; alles Weitere startet er selbst (ohne fork: mit spawn).
  */
-static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt) {
+/* Rechte auf die Platte: alles, außer sie ist schreibgeschützt */
+static uint32_t disk_rights(void) {
+    return blk_readonly(blk_get(0)) ? CAP_R_READ | CAP_R_TRANSFER : CAP_R_ALL;
+}
+
+/* shell: die erste Shell — sie bekommt zusätzlich Strg+C, die Taskliste und die Platte (Platz 3–5).
+   disk: Platte in Platz 3 (für das Vorführprogramm beim Start). */
+static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt, bool disk) {
     char err[128];
     struct kobj *prog = program_open(name, err, sizeof err);
     if (prog == NULL) {
@@ -146,6 +178,13 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         cap_grant(&t->vm->caps, 3, kobj_interrupt(), CAP_R_READ);
         // Etappe 12.5: alle Tasks ansehen (ps) — ebenfalls nur lesen, nicht weitergeben
         cap_grant(&t->vm->caps, 4, kobj_tasklist(), CAP_R_READ);
+        // Etappe 14: die Platte — mit Weitergaberecht: die Shell verteilt sie (run ... +platte)
+        if (kobj_disk(0) != NULL) {
+            cap_grant(&t->vm->caps, 5, kobj_disk(0), disk_rights());
+        }
+    }
+    if (disk && kobj_disk(0) != NULL) {
+        cap_grant(&t->vm->caps, 3, kobj_disk(0), disk_rights());
     }
     sched_run(id);
     // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)
@@ -285,6 +324,13 @@ __attribute__((noreturn)) void kmain(void) {
     keyboard_init();
     explain_step(PH_KEYBOARD);
 
+    // --- Etappe 14: Geräte am PCI-Bus, virtio-blk -------------------------------
+    trace_phase(PH_PCI);
+    pci_init();
+    blk_init();
+    disk_init();
+    explain_step(PH_PCI);
+
     const struct acpi_info *ai = acpi_info();
     kprintf("\n" ANSI_BOLD "Interrupts und Zeit" ANSI_RESET "\n");
     kprintf("  ACPI         Revision %u, %d Tabellen, %d CPU(s), %d I/O APIC(s)\n", ai->revision, ai->ntables,
@@ -292,6 +338,7 @@ __attribute__((noreturn)) void kmain(void) {
     kprintf("  APIC         Local APIC ID %u, alter PIC stummgeschaltet\n", apic_state()->lapic_id);
     kprintf("  Timer        TSC %lu MHz, %d Interrupts pro Sekunde\n", timer_tsc_hz() / 1000000, TIMER_HZ);
     kprintf("  Tastatur     %s\n", keyboard_ready() ? "PS/2, deutsches Layout" : "keine");
+    print_devices();
 
     // --- Etappe 5: Programme in der VM ---------------------------------------
     trace_phase(PH_VM);
@@ -309,20 +356,30 @@ __attribute__((noreturn)) void kmain(void) {
     trace_phase(PH_TASKS);
     kprintf("\n" ANSI_BOLD "Tasks" ANSI_RESET " (Scheduler, präemptiv über den Timer)\n");
     task_init();
-    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false);
+    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
     explain_step(PH_TASKS);
 
     // --- Etappe 8: Nachrichten zwischen Tasks ----------------------------------
     trace_phase(PH_CHANNELS);
     kprintf("\n" ANSI_BOLD "Kanäle" ANSI_RESET " (Nachrichten mit Text und Handles)\n");
-    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false);
+    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
     explain_step(PH_CHANNELS);
 
     // --- Etappe 13: Widerruf ----------------------------------------------------
     trace_phase(PH_REVOKE);
     kprintf("\n" ANSI_BOLD "Widerruf" ANSI_RESET " (Handles verleihen und zurücknehmen)\n");
-    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false);
+    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
     explain_step(PH_REVOKE);
+
+    // --- Etappe 14: die Platte als Capability --------------------------------------
+    trace_phase(PH_DISK);
+    kprintf("\n" ANSI_BOLD "Platte" ANSI_RESET " (ein Handle, Ausschnitte davon, Rechte)\n");
+    if (kobj_disk(0) != NULL) {
+        run_first_task("platte", CAP_R_WRITE | CAP_R_TRANSFER, false, true);
+    } else {
+        kprintf("  keine Platte — Vorführung übersprungen (QEMU: -drive ... -device virtio-blk-pci)\n");
+    }
+    explain_step(PH_DISK);
 
     trace_phase(PH_SHELL);
     explain_step(PH_SHELL);
@@ -353,7 +410,7 @@ __attribute__((noreturn)) void kmain(void) {
     // Nur "ende" beendet sie wirklich.
     enum task_state how = TASK_FREE;
     for (int tries = 0; tries < 10; tries++) {
-        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true);
+        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true, false);
         if (how == TASK_DONE || how == TASK_FREE) {
             break;
         }

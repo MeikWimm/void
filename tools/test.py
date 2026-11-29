@@ -71,17 +71,30 @@ def build_iso(cmdline, path):
 class Vm:
     """Ein laufendes void in QEMU. COM1 = stdin/stdout, COM2 = Datei, Monitor = Unix-Socket."""
 
-    def __init__(self, iso, uefi=False, mem="256M"):
+    def __init__(self, iso, uefi=False, mem="256M", disk="fresh"):
+        """disk: "fresh" = neue, leere 8-MiB-Platte; None = keine; sonst Pfad eines Abbilds."""
         # Kurzer Pfad: Unix-Sockets dürfen höchstens 108 Zeichen lang sein
         self.tmp = tempfile.mkdtemp(prefix="vt-", dir="/tmp" if os.path.isdir("/tmp") else None)
         self.mon_path = os.path.join(self.tmp, "m")
         self.com2 = os.path.join(self.tmp, "com2")
+        self.iso, self.uefi = iso, uefi
         cmd = ["qemu-system-x86_64", "-M", "q35", "-m", mem, "-cdrom", iso, "-boot", "d",
                "-display", "none", "-no-reboot", "-no-shutdown",
                "-serial", "stdio", "-serial", "file:" + self.com2,
                "-monitor", "unix:%s,server=on,wait=off" % self.mon_path]
         if uefi:
             cmd += ["-drive", "if=pflash,unit=0,format=raw,file=%s,readonly=on" % OVMF]
+        # Etappe 14: Platte (virtio-blk, nur die moderne Schnittstelle)
+        self.disk = None
+        if disk == "fresh":
+            self.disk = os.path.join(self.tmp, "disk.img")
+            with open(self.disk, "wb") as f:
+                f.truncate(8 << 20)
+        elif disk is not None:
+            self.disk = disk
+        if self.disk is not None:
+            cmd += ["-drive", "file=%s,if=none,format=raw,id=platte" % self.disk,
+                    "-device", "virtio-blk-pci,drive=platte,disable-legacy=on"]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
         self.raw = bytearray()
@@ -165,10 +178,14 @@ class Vm:
                 return t
             time.sleep(0.1)
 
-    def close(self):
+    def stop(self):
+        """QEMU beenden, aber die Dateien (Platte) behalten — für einen zweiten Start."""
         if self.proc.poll() is None:
             self.proc.kill()
         self.proc.wait()
+
+    def close(self):
+        self.stop()
         shutil.rmtree(self.tmp, ignore_errors=True)
 
 
@@ -254,9 +271,10 @@ def check_screen(vm, nlines=4, lines=None):
 TESTS = []      # (name, kommandozeile, funktion, optionen)
 
 
-def test(name, cmdline="", uefi=False, needs=None):
+def test(name, cmdline="", uefi=False, needs=None, disk="fresh"):
     def deco(fn):
-        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "doc": (fn.__doc__ or "").strip()}))
+        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "disk": disk,
+                                          "doc": (fn.__doc__ or "").strip()}))
         return fn
     return deco
 
@@ -740,6 +758,131 @@ def t_uefi(vm):
     vm.expect(r"Firmware: UEFI", 120)
     boot_to_shell(vm)
     vm.expect_not(NO_CRASH)
+    # Etappe 14: OVMF legt die BARs anders (oft über 4 GiB) — die Platte muss trotzdem gehen
+    if not re.search(r"Platte 0 +virtio-blk, 8 MiB .*MSI-X", vm.text()):
+        raise Failed("virtio-blk unter UEFI nicht in Betrieb")
+    if "platte_kind endete mit Exit-Code 0" not in vm.text():
+        raise Failed("Platten-Vorführung unter UEFI gescheitert")
+
+
+# ============================================================ Etappe 14: Platte
+
+def disk_bytes(vm, sector, n=512):
+    with open(vm.disk, "rb") as f:
+        f.seek(sector * 512)
+        return f.read(n)
+
+
+@test("platte", "")
+def t_platte(vm):
+    """Etappe 14: virtio-blk + Vorführung beim Start, notiz schreibt, ein Neustart liest es wieder."""
+    boot_to_shell(vm)
+    t = vm.text()
+    for want in (r"PCI +\d+ Gerät\(e\):.*, virtio-blk,",
+                 r"Platte 0 +virtio-blk, 8 MiB \(16384 Sektoren à 512 Byte\), Interrupt über MSI-X",
+                 r"platte: Spielwiese = slice\(platte, 16368, 16\) -> 16 Sektoren",
+                 r"platte: Start Nr\. 1 mit dieser Platte",
+                 r"platte_kind: meine Platte hat 1 Sektor\(en\), Rechte lesen\n",
+                 r'platte_kind: Sektor 0 = "Hallo vom Elternteil, aus Sektor 0 der Spielwiese"',
+                 r"platte_kind: Sektor 1 -> -1",
+                 r"platte: platte_kind endete mit Exit-Code 0"):
+        if not re.search(want, t):
+            raise Failed("beim Start fehlt: %r" % want)
+    vm.expect_not(NO_CRASH)
+    # Der Zähler steht wirklich auf der Platte (Abbild auf dem Host): Sektor 16368 + 1
+    raw = disk_bytes(vm, 16369, 16)
+    if raw[:8] != b"VOIDZAHL" or int.from_bytes(raw[8:16], "little") != 1:
+        raise Failed("Startzähler steht nicht im Abbild: %r" % raw)
+    if "Platte: 16384 Sektoren à 512 Bytes (8 MiB)" not in vm.line("platte"):
+        raise Failed("Befehl platte")
+    if "Platte: lesen schreiben weitergeben" not in vm.line("rechte"):
+        raise Failed("rechte zeigt die Platte nicht")
+    if "notiz braucht die Platte" not in vm.line("run notiz"):
+        raise Failed("notiz ohne +platte bekam trotzdem eine Platte")
+    vm.send("run notiz +platte +lesen\r")
+    vm.expect(r"Noch keine Notiz auf dieser Platte\.\nNeue Notiz \(Enter allein = alte behalten\): ", 30)
+    vm.send("Hallo Platte, grüß dich\r")
+    vm.expect(r"gespeichert — überlebt den Neustart\n", 30)
+    vm.expect(r"void> ", 30)
+    if "Notiz (zum 1. Mal gelesen): Hallo Platte, grüß dich" not in vm.line("run notiz +platte"):
+        raise Failed("notiz liest die eigene Notiz nicht")
+    if disk_bytes(vm, 0, 8) != b"VOIDNOTZ" or "grüß dich".encode() not in disk_bytes(vm, 0):
+        raise Failed("die Notiz steht nicht in Sektor 0 des Abbilds")
+    # Neustart mit derselben Platte
+    vm.stop()
+    vm2 = Vm(vm.iso, disk=vm.disk)
+    try:
+        boot_to_shell(vm2)
+        if "platte: Start Nr. 2 mit dieser Platte" not in vm2.text():
+            raise Failed("Startzähler hat den Neustart nicht überlebt")
+        if "Notiz (zum 2. Mal gelesen): Hallo Platte, grüß dich" not in vm2.line("run notiz +platte"):
+            raise Failed("Notiz hat den Neustart nicht überlebt")
+        vm2.expect_not(NO_CRASH)
+        c2 = vm2.com2_text()
+        m = re.search(r'"disks":\[\{"sectors":16384,"readonly":false,"msix":true,.*?"writes":(\d+)', c2)
+        if not m or int(m.group(1)) == 0:
+            raise Failed("Trace-Export: Platte fehlt oder keine Schreibaufträge")
+    finally:
+        vm2.close()
+
+
+@test("platte-last", "")
+def t_platte_last(vm):
+    """Etappe 14: 10 Tasks gleichzeitig auf eigenen Ausschnitten; kill mitten in Aufträgen; ps."""
+    boot_to_shell(vm)
+    t = vm.line("run plattenlast +katalog +platte", timeout=120)
+    if "plattenlast: 10 Kinder fertig, 0 mit Fehlern" not in t:
+        raise Failed("plattenlast meldet Fehler oder endete nicht")
+    # Im Hintergrund starten und mitten in der Arbeit beenden: laufende Aufträge verwaisen
+    vm.line("run plattenlast +katalog +platte &")
+    time.sleep(0.3)
+    t = vm.line("ps")
+    if not re.search(r"plattenlast_k", t):
+        raise Failed("ps zeigt die Kinder nicht")
+    vm.line("kill 1")
+    for _ in range(100):        # die Meldung kommt als Ereignis, vor oder nach dem Prompt
+        if "[1] [plattenlast abgebrochen (kill)" in vm.text():
+            break
+        time.sleep(0.1)
+    else:
+        raise Failed("kill 1 hat plattenlast nicht beendet")
+    # Danach muss alles wieder gehen (verwaiste Plätze wurden frei)
+    t = vm.line("run plattenlast +katalog +platte", timeout=120)
+    if "plattenlast: 10 Kinder fertig, 0 mit Fehlern" not in t:
+        raise Failed("nach kill: plattenlast scheitert (Plätze nicht frei?)")
+    vm.expect_not(NO_CRASH)
+    # Mehr Aufträge als Plätze: manche mussten warten (Trace-Export am Ende hat die Zahl nicht —
+    # aber höchstens 8 dürfen gleichzeitig unterwegs gewesen sein)
+
+
+@test("platte-grenzen", "")
+def t_platte_grenzen(vm):
+    """Etappe 14: Grenzfälle — außerhalb, abgeschnitten, Ausschnitte, Widerruf, Rechte."""
+    boot_to_shell(vm)
+    t = vm.line("run plattenprobe +platte")
+    if "FEHLER" in t:
+        raise Failed("plattenprobe: " + "; ".join(l.strip() for l in t.splitlines() if "FEHLER" in l))
+    if t.count("  ok: ") < 17:
+        raise Failed("plattenprobe: nur %d Prüfungen ok" % t.count("  ok: "))
+    if not re.search(r"\[Task \d+ plattenprobe(?:\.vbc)? abgebrochen: Handle hat kein Schreibrecht\]", t):
+        raise Failed("write ohne Schreibrecht hat nicht abgebrochen")
+    vm.expect_not(NO_CRASH)
+
+
+@test("ohne-platte", "", disk=None)
+def t_ohne_platte(vm):
+    """Etappe 14: ohne Platte startet alles, die Shell sagt es."""
+    boot_to_shell(vm)
+    t = vm.text()
+    if not re.search(r"Platte +keine \(virtio-blk nicht gefunden\)", t):
+        raise Failed("Startmeldung ohne Platte fehlt")
+    if "keine Platte — Vorführung übersprungen" not in t:
+        raise Failed("Vorführung nicht übersprungen")
+    if "keine Platte" not in vm.line("platte"):
+        raise Failed("Befehl platte ohne Platte")
+    if "+platte: diese Shell hat keine Platte" not in vm.line("run notiz +platte"):
+        raise Failed("run +platte ohne Platte")
+    vm.expect_not(NO_CRASH)
 
 
 # Selbsttests: (Name, was in der Ausgabe stehen muss)
@@ -818,7 +961,7 @@ def t_nmi(vm):
 
 def run_one(entry, isos, verbose):
     name, cmdline, fn, opt = entry
-    vm = Vm(isos[cmdline], uefi=opt["uefi"])
+    vm = Vm(isos[cmdline], uefi=opt["uefi"], disk=opt["disk"])
     t0 = time.time()
     try:
         fn(vm)

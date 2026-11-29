@@ -16,6 +16,9 @@
 #include "cap.h"
 #include "task.h"
 #include "revoke.h"
+#include "pci.h"
+#include "blk.h"
+#include "disk.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -46,11 +49,13 @@ static const char *const titles[PH_COUNT] = {
     [PH_APIC]     = "Interrupt-Controller: PIC aus, APIC an",
     [PH_TIMER]    = "Timer: drei Uhren und eine Messung",
     [PH_KEYBOARD] = "Tastatur: vom Tastendruck zum Zeichen",
+    [PH_PCI]      = "PCI und virtio-blk: Geräte finden, eine Platte ansprechen",
     [PH_VM]       = "VM: Programme prüfen und ausführen",
     [PH_CAPS]     = "Capabilities: was ein Programm darf",
     [PH_TASKS]    = "Tasks ohne fork: der Scheduler",
     [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
     [PH_REVOKE]   = "Widerruf: Handles verleihen und zurücknehmen",
+    [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
     [PH_DONE]     = "Zusammenfassung",
 };
@@ -60,7 +65,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_DISK] = "disk", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -206,6 +211,25 @@ static const char *const intros[PH_COUNT] = {
         "richten unterwegs, in notify-Bindungen. Auch Kopien von Kopien — restrict, spawn und send geben\n"
         "die Widerrufer mit, ein Handle kann sich nicht von ihnen lösen. Das Objekt verliert diese Verweise\n"
         "sofort; der alte Handle-Wert bleibt als Grabstein: is_none ist wahr, benutzen bricht ab.\n",
+    [PH_PCI] =
+        "Tastatur, Timer und APIC sind \"schon immer\" an festen Adressen. Alles andere steckt am PCI-Bus,\n"
+        "und der Kernel muss erst nachsehen, was da ist: jedes Gerät hat einen Konfigurationsraum mit\n"
+        "Hersteller, Gerätenummer, Klasse und BARs — dort steht, wo die Firmware seine Register hingelegt\n"
+        "hat. Erreichbar ist er über zwei I/O-Ports (0xCF8 Adresse, 0xCFC Daten); void probiert alle\n"
+        "256 Busse × 32 Steckplätze durch.\n"
+        "Die Platte ist ein virtio-blk-Gerät: kein nachgebauter Festplatten-Controller, sondern eine\n"
+        "Schnittstelle für virtuelle Maschinen. Aufträge liegen in einer VIRTQUEUE im RAM — Deskriptoren\n"
+        "(Kopf, Daten, Status), ein avail-Ring (Treiber -> Gerät) und ein used-Ring (Gerät -> Treiber).\n"
+        "Das Gerät holt sie per DMA ab und meldet sich per MSI-X: ein Interrupt, der keine Leitung braucht —\n"
+        "das Gerät SCHREIBT den Vektor an die Adresse des Local APIC (0xFEE00000).\n",
+    [PH_DISK] =
+        "Für Programme ist die Platte ein Handle wie jedes andere — kein Gerätename, keine Dateirechte.\n"
+        "read(h, sektor, puffer, n) und write(...) brauchen die Rechte lesen bzw. schreiben, size(h) keins.\n"
+        "slice(h, erster, anzahl) liefert ein Handle auf einen AUSSCHNITT: dessen Sektor 0 ist Sektor\n"
+        "`erster` des Ganzen, und wer nur den Ausschnitt hat, kommt nicht hinaus (-1). So verteilt man eine\n"
+        "Platte an mehrere Programme, ohne Dateisystem und ohne dass der Kernel wissen müsste, wem was\n"
+        "gehört. Ausschnitte behalten Rechte und Widerrufer; restrict nimmt das Schreibrecht weg.\n"
+        "Während das Gerät arbeitet, schläft der Task (wartet auf Platte) — die anderen laufen weiter.\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
         "Sie bekommt vom Kernel fünf Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
@@ -215,6 +239,7 @@ static const char *const intros[PH_COUNT] = {
         "    run echo +lesen          ... und die Tastatur\n"
         "    run tasks +katalog       ... und den Katalog: das Programm darf selbst Programme starten\n"
         "    run zaehler &            im Hintergrund; jobs zeigt, kill N beendet\n"
+        "    run notiz +platte        ... und die Platte (Etappe 14; die Shell hat sie in Platz 5)\n"
         "Fehlt ein Recht, scheitert das Programm — nicht der Kernel. Gibt es ein Programm nicht oder sind\n"
         "alle Plätze belegt, liefern open/spawn ein leeres Handle (Etappe 11).\n"
         "Etappe 12: Die Shell wartet auf mehrere Dinge zugleich — Ende ihrer Jobs und Strg+C. Mit\n"
@@ -990,6 +1015,66 @@ static void page_caps(void) {
     }
 }
 
+static void page_pci(void) {
+    section("Geräte am PCI-Bus");
+    kprintf(ANSI_GRAY "  %-8s %-10s %-20s %s" ANSI_RESET "\n", "Adresse", "ID", "Klasse", "BARs (Register)");
+    for (uint32_t i = 0; i < pci_count(); i++) {
+        const struct pci_device *d = pci_get(i);
+        kprintf("  %02x:%02x.%x  %04x:%04x  %-20s", d->bus, d->dev, d->fn, d->vendor, d->device, pci_class_name(d));
+        for (int b = 0; b < 6; b++) {
+            if (d->bar[b].size != 0) {
+                kprintf(" %d:%s%#lx+%#lx", b, d->bar[b].io ? "Port " : "", d->bar[b].base, d->bar[b].size);
+            }
+        }
+        kprintf("%s\n", d->driver ? ANSI_GREEN "  <- virtio-blk" ANSI_RESET : "");
+    }
+    if (blk_count() == 0) {
+        kprintf("\n  Keine Platte in Betrieb%s%s.\n", blk_init_error() ? ": " : "",
+                blk_init_error() ? blk_init_error() : "");
+        return;
+    }
+    struct blk_dev *b = blk_get(0);
+    section("virtio-blk, Platte 0");
+    kprintf("  %lu Sektoren à 512 Byte%s; Warteschlange %u Einträge, %d Aufträge gleichzeitig\n",
+            blk_sectors(b), blk_readonly(b) ? ", schreibgeschützt" : "", blk_queue_size(b), BLK_SLOTS);
+    kprintf("  Interrupt: %s; Schreibcache leeren (flush): %s\n",
+            blk_uses_msix(b) ? "MSI-X -> Vektor 0x58" : "keiner, der Scheduler fragt ab",
+            blk_has_flush(b) ? "ja" : "nein");
+    static uint8_t sec[512];
+    if (blk_rw_sync(b, false, 0, 1, sec)) {
+        kprintf("  Sektor 0, gerade gelesen (synchron: Auftrag abschicken, used-Ring abfragen):\n");
+        for (int r = 0; r < 4; r++) {
+            kprintf("    %03x ", r * 16);
+            for (int k = 0; k < 16; k++) {
+                kprintf(" %02x", sec[r * 16 + k]);
+            }
+            kprintf("  ");
+            for (int k = 0; k < 16; k++) {
+                uint8_t c = sec[r * 16 + k];
+                kprintf("%c", c >= 0x20 && c < 0x7F ? c : '.');
+            }
+            kprintf("\n");
+        }
+    } else {
+        kprintf(ANSI_YELLOW "  Sektor 0 ließ sich nicht lesen" ANSI_RESET "\n");
+    }
+}
+
+static void page_disk(void) {
+    if (blk_count() == 0) {
+        section("Keine Platte");
+        kprintf("  (Mit make run hängt QEMU build/disk.img als virtio-blk an.)\n");
+        return;
+    }
+    const struct blk_stats *s = blk_stats(blk_get(0));
+    section("Platte 0 bisher");
+    kprintf("  %lu Lese- und %lu Schreibaufträge (%lu / %lu Sektoren), %lu Fehler\n", s->reads, s->writes,
+            s->sectors_read, s->sectors_written, s->errors);
+    kprintf("  %lu Interrupts, %lu fertige Aufträge, höchstens %u gleichzeitig unterwegs, %lu-mal alle Plätze belegt\n",
+            s->irqs, s->completions, s->max_inflight, s->slot_waits);
+    kprintf("  %u Ausschnitt(e) leben noch\n", disk_views());
+}
+
 static void page_revoke(void) {
     section("Live vorgeführt mit einer frischen Handle-Tabelle");
     static struct cap_table t;
@@ -1132,6 +1217,8 @@ void explain_step(enum phase p) {
     case PH_TASKS:    page_tasks();    break;
     case PH_CHANNELS: page_tasks();    break;      // dieselbe Tabelle: jetzt mit kanal und grossdienst
     case PH_REVOKE:   page_revoke(); page_tasks(); break;
+    case PH_PCI:      page_pci();      break;
+    case PH_DISK:     page_disk(); page_tasks(); break;
     case PH_DONE:     page_done();     break;
     default: break;
     }
@@ -1332,6 +1419,34 @@ void explain_export(bool crashed) {
        ks->drains, ks->dropped, ks->max_used, ks->ring_size);
     jf("\"shadow_bytes\":%lu,\"glyphs\":%lu,\"scrolls\":%lu,\"flushes\":%lu,\"pixels_copied\":%lu}",
        cs->shadow_bytes, cs->glyphs, cs->scrolls, cs->flushes, cs->pixels_copied);
+    jraw(",\"pci\":[");
+    for (uint32_t i = 0; i < pci_count(); i++) {
+        const struct pci_device *d = pci_get(i);
+        jf("%s{\"bdf\":\"%02x:%02x.%x\",\"id\":\"%04x:%04x\",\"class\":", i ? "," : "", d->bus, d->dev, d->fn,
+           d->vendor, d->device);
+        jstr(pci_class_name(d));
+        jf(",\"driver\":%s,\"bars\":[", d->driver ? "\"virtio-blk\"" : "null");
+        bool first = true;
+        for (int b = 0; b < 6; b++) {
+            if (d->bar[b].size != 0) {
+                jf("%s{\"n\":%d,\"io\":%s,\"base\":\"%#lx\",\"size\":%lu}", first ? "" : ",", b,
+                   d->bar[b].io ? "true" : "false", d->bar[b].base, d->bar[b].size);
+                first = false;
+            }
+        }
+        jraw("]}");
+    }
+    jraw("],\"disks\":[");
+    for (uint32_t i = 0; i < blk_count(); i++) {
+        struct blk_dev *b = blk_get(i);
+        const struct blk_stats *s = blk_stats(b);
+        jf("%s{\"sectors\":%lu,\"readonly\":%s,\"msix\":%s,\"queue\":%u,\"reads\":%lu,\"writes\":%lu,"
+           "\"sectors_read\":%lu,\"sectors_written\":%lu,\"errors\":%lu,\"irqs\":%lu,\"max_inflight\":%u}",
+           i ? "," : "", blk_sectors(b), blk_readonly(b) ? "true" : "false", blk_uses_msix(b) ? "true" : "false",
+           blk_queue_size(b), s->reads, s->writes, s->sectors_read, s->sectors_written, s->errors, s->irqs,
+           s->max_inflight);
+    }
+    jraw("]");
     const struct revoke_stats *rs = revoke_stats();
     jf(",\"revoke\":{\"created\":%lu,\"revoked\":%lu,\"cut\":%lu,\"passes\":%lu}", rs->created, rs->revoked,
        rs->cut, rs->passes);

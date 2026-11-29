@@ -1,0 +1,115 @@
+// notiz — eine Notiz auf der Platte, die jeden Neustart überlebt (Etappe 14).
+// Handles: 0 Konsole, 1 Uhr, 3 Platte.   In der Shell: run notiz +platte
+//                                         neue Notiz eintippen: run notiz +platte +lesen
+// Sektor 0: "VOIDNOTZ" (8 Bytes), wie oft gelesen (8), Länge (8), Text (bis 488 Bytes).
+
+import "std.vl";
+
+const PLATZ: int = 488;
+
+buf sektor[512];
+
+fn utf8(n: int, c: int) -> int {
+    if c < 0x80 {
+        if n + 1 > PLATZ {
+            return n;
+        }
+        sektor[24 + n] = c;
+        return n + 1;
+    }
+    if c < 0x800 {
+        if n + 2 > PLATZ {
+            return n;
+        }
+        sektor[24 + n] = 0xC0 | (c >> 6);
+        sektor[25 + n] = 0x80 | (c & 0x3F);
+        return n + 2;
+    }
+    if c >= 0x10000 || n + 3 > PLATZ {
+        return n;                       // (Zeichen jenseits von U+FFFF lassen wir weg)
+    }
+    sektor[24 + n] = 0xE0 | (c >> 12);
+    sektor[25 + n] = 0x80 | ((c >> 6) & 0x3F);
+    sektor[26 + n] = 0x80 | (c & 0x3F);
+    return n + 3;
+}
+
+// Neue Notiz eintippen (Enter beendet, Rücktaste löscht ein Zeichen) -> Länge in Bytes
+fn eingabe(con: handle) -> int {
+    let n: int = 0;
+    while true {
+        let c: int = getc(con);
+        if c == '\n' || c == '\r' {
+            print(con, "\n");
+            return n;
+        }
+        if c == '\b' || c == 0x7F {
+            if n > 0 {
+                n = n - 1;
+                while n > 0 && (sektor[24 + n] & 0xC0) == 0x80 {
+                    n = n - 1;          // Folgebytes eines UTF-8-Zeichens mit weg
+                }
+                print(con, "\b \b");
+            }
+        } else if c >= 0x20 {
+            let neu: int = utf8(n, c);
+            write_bytes(con, sektor + 24 + n, neu - n);
+            n = neu;
+        }
+    }
+    return n;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let p: handle = cap_at(3);
+    if kind(p) != T_DISK {
+        print(con, "notiz braucht die Platte: run notiz +platte (mit +lesen: neue Notiz eintippen)\n");
+        return 1;
+    }
+    if disk_read(p, 0, sektor, 1) != 1 {
+        print(con, "notiz: Sektor 0 nicht lesbar\n");
+        return 1;
+    }
+    let gelesen: int = 0;
+    if str_eq(text(sektor, 8), "VOIDNOTZ") && load64(sektor + 16) <= PLATZ {
+        gelesen = load64(sektor + 8) + 1;
+        print(con, "Notiz (zum ");
+        print_int(con, gelesen);
+        print(con, ". Mal gelesen): ");
+        write_bytes(con, sektor + 24, load64(sektor + 16));
+        print(con, "\n");
+    } else {
+        print(con, "Noch keine Notiz auf dieser Platte.\n");
+    }
+    let laenge: int = load64(sektor + 16);
+    if (rights(con) & R_READ) != 0 {
+        print(con, "Neue Notiz (Enter allein = alte behalten): ");
+        let n: int = eingabe(con);
+        if n > 0 {
+            laenge = n;
+            gelesen = 0;
+        }
+    }
+    if gelesen == 0 && laenge == 0 {
+        return 0;                       // nichts zu speichern
+    }
+    let i: int = 0;
+    while i < 8 {
+        sektor[i] = load8(addr("VOIDNOTZ") + i);
+        i = i + 1;
+    }
+    store64(sektor + 8, gelesen);
+    store64(sektor + 16, laenge);
+    let w: int = disk_write(p, 0, sektor, 1);
+    if w != 1 {
+        print(con, "notiz: schreiben ging nicht (");
+        print_int(con, w);
+        print(con, ") — fehlt das Schreibrecht?\n");
+        return 1;
+    }
+    if gelesen == 0 {
+        print(con, "gespeichert — überlebt den Neustart\n");
+    }
+    return 0;
+}

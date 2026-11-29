@@ -1,0 +1,51 @@
+// plattenlast_kind — schreibt Muster in seinen Ausschnitt und liest sie zurück (Etappe 14).
+// Handles: 0 Konsole, 1 Uhr, 3 Platte (64 Sektoren). Exit-Code = Anzahl falscher Blöcke.
+
+import "std.vl";
+
+const RUNDEN: int = 10;
+buf muster[4096];
+buf zurueck[4096];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let p: handle = cap_at(3);
+    if disk_size(p) != 64 {
+        print(con, "plattenlast_kind: Ausschnitt hat nicht 64 Sektoren\n");
+        return 99;
+    }
+    let saat: int = now(uhr);
+    let falsch: int = 0;
+    let r: int = 0;
+    while r < RUNDEN {
+        let j: int = 0;
+        while j < 8 {
+            let k: int = 0;
+            while k < 512 {
+                store64(muster + k * 8, saat * 31 + r * 1000003 + j * 7919 + k);
+                k = k + 1;
+            }
+            if disk_write(p, j * 8, muster, 8) != 8 || disk_read(p, j * 8, zurueck, 8) != 8 {
+                falsch = falsch + 1;
+            } else {
+                k = 0;
+                while k < 512 {
+                    if load64(zurueck + k * 8) != load64(muster + k * 8) {
+                        falsch = falsch + 1;
+                        break;
+                    }
+                    k = k + 1;
+                }
+            }
+            j = j + 1;
+        }
+        r = r + 1;
+    }
+    if falsch != 0 {
+        print(con, "plattenlast_kind: ");
+        print_int(con, falsch);
+        print(con, " Block/Blöcke falsch\n");
+    }
+    return falsch;
+}

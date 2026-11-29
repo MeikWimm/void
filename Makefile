@@ -8,7 +8,8 @@
 #   make trace      Boot aufzeichnen und als build/trace.html anzeigen (Viewer)
 #                   Optionen: TEST=uaf (Selbsttest), UEFI=1, MEM=1G
 #   make test       Automatische Boot-Tests in QEMU (tools/test.py), ONLY="shell nmi" für eine Auswahl
-#   make clean      Build-Ordner löschen
+#   make disk-reset Platte (build/disk.img) leeren
+#   make clean      Build-Ordner löschen (samt Platte)
 
 BUILD   := build
 KERNEL  := $(BUILD)/void.elf
@@ -54,9 +55,13 @@ VL_SRCS   := $(shell find programs -name '*.vl' -not -path 'programs/lib/*')
 VBC       := $(VASM_SRCS:programs/%.vasm=$(BUILD)/programs/%.vbc) $(VL_SRCS:programs/%.vl=$(BUILD)/programs/%.vbc)
 PROGRAMS  := $(BUILD)/programs.tar
 
-QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown
+# Etappe 14: eine Platte (virtio-blk) — build/disk.img, 8 MiB, bleibt zwischen zwei Starts erhalten
+# (make clean löscht sie). disable-legacy=on: nur die moderne virtio-1.x-Schnittstelle.
+DISK       := $(BUILD)/disk.img
+DISK_FLAGS := -drive file=$(DISK),if=none,format=raw,id=platte -device virtio-blk-pci,drive=platte,disable-legacy=on
+QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown $(DISK_FLAGS)
 
-.PHONY: all run run-uefi run-headless debug trace check-vl test clean distclean
+.PHONY: all run run-uefi run-headless debug trace check-vl test clean distclean disk-reset
 
 all: $(ISO)
 
@@ -132,18 +137,29 @@ endef
 $(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 	$(call build_iso,limine.conf,$@)
 
+# --- Platte -------------------------------------------------------------------
+
+# Nur anlegen, wenn es sie noch nicht gibt — ihr Inhalt soll Neustarts überleben
+$(DISK):
+	@mkdir -p $(BUILD)
+	truncate -s 8M $@
+
+disk-reset:
+	rm -f $(DISK)
+	truncate -s 8M $(DISK)
+
 # --- Starten ----------------------------------------------------------------
 
-run: $(ISO)
+run: $(ISO) $(DISK)
 	$(QEMU) $(QEMU_FLAGS)
 
-run-uefi: $(ISO)
+run-uefi: $(ISO) $(DISK)
 	$(QEMU) $(QEMU_FLAGS) -drive if=pflash,unit=0,format=raw,file=$(OVMF),readonly=on
 
-run-headless: $(ISO)
+run-headless: $(ISO) $(DISK)
 	$(QEMU) $(QEMU_FLAGS) -display none
 
-debug: $(ISO)
+debug: $(ISO) $(DISK)
 	$(QEMU) $(QEMU_FLAGS) -s -S
 
 # --- Trace-Viewer -----------------------------------------------------------

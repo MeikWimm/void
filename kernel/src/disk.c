@@ -1,0 +1,166 @@
+#include "disk.h"
+#include "blk.h"
+#include "cpu.h"
+#include "heap.h"
+#include "kprintf.h"
+#include "kstring.h"
+#include "trace.h"
+
+/* Ein Platten-Objekt: Gerät + Ausschnitt. Die ganze Platte ist der Ausschnitt 0..Größe. */
+struct disk_view {
+    struct kobj       obj;
+    struct blk_dev   *dev;
+    uint32_t          devno;
+    uint64_t          first, count;
+    struct disk_view *parent;       // hält einen Verweis darauf (NULL: ganze Platte, lebt immer)
+};
+
+static struct disk_view roots[BLK_MAX];
+static uint32_t nroots;
+static uint32_t live_views;
+
+void disk_init(void) {
+    nroots = 0;
+    for (uint32_t i = 0; i < blk_count() && i < BLK_MAX; i++) {
+        struct disk_view *v = &roots[i];
+        v->dev = blk_get(i);
+        v->devno = i;
+        v->first = 0;
+        v->count = blk_sectors(v->dev);
+        v->parent = NULL;
+        v->obj = (struct kobj){ .type = KOBJ_DISK, .refs = 1, .name = "Platte", .data = v };
+        nroots++;
+    }
+}
+
+struct kobj *kobj_disk(uint32_t i) {
+    return i < nroots ? &roots[i].obj : NULL;
+}
+
+uint32_t disk_views(void) {
+    return live_views;
+}
+
+void disk_view_info(const struct kobj *o, uint64_t *first, uint64_t *count, uint32_t *dev) {
+    const struct disk_view *v = o->data;
+    *first = v->first;
+    *count = v->count;
+    *dev = v->devno;
+}
+
+static void view_release(struct kobj *o) {
+    struct disk_view *v = o->data;
+    struct disk_view *p = v->parent;
+    live_views--;
+    kfree(v);
+    kobj_put(&p->obj);
+}
+
+bool disk_wakeable(const struct vm_task *t) {
+    struct blk_dev *d = t->disk_dev;
+    if (d == NULL) {
+        return true;
+    }
+    return t->disk_slot >= 0 ? blk_done(d, t->disk_slot) : blk_slot_available(d);
+}
+
+/* read/write: der Task gibt den Auftrag ab und schläft; die Anweisung läuft nach dem Aufwachen noch
+   einmal — dann holt sie das Ergebnis ab (wie sleep). */
+static const char *rw(struct vm_task *t, struct disk_view *v, bool write, const uint64_t *a, uint64_t *out) {
+    if (t->block == BLOCK_DISK && t->disk_slot >= 0) {
+        // Zweiter Durchlauf: ist der Auftrag fertig?
+        struct blk_dev *d = t->disk_dev;
+        if (!blk_done(d, t->disk_slot)) {
+            return VM_WOULD_BLOCK;
+        }
+        uint32_t k = t->disk_n;
+        bool ok = blk_finish(d, t->disk_slot, write ? NULL : t->mem + a[1], k);
+        t->disk_slot = -1;
+        t->disk_dev = NULL;
+        t->block = BLOCK_NONE;
+        *out = ok ? k : (uint64_t)-2;
+        return NULL;
+    }
+    if ((int64_t)a[2] < 0) {
+        return write ? "write: Anzahl der Sektoren ist negativ" : "read: Anzahl der Sektoren ist negativ";
+    }
+    if (a[0] >= v->count) {
+        t->block = BLOCK_NONE;
+        *out = (uint64_t)-1;            // außerhalb des Ausschnitts: kein Abbruch, das Programm entscheidet
+        return NULL;
+    }
+    uint64_t k = a[2] < BLK_SLOT_SECTORS ? a[2] : BLK_SLOT_SECTORS;
+    if (k > v->count - a[0]) {
+        k = v->count - a[0];            // nur bis zum Ende des Ausschnitts
+    }
+    if (!vm_mem_range(t, a[1], k * DISK_SECTOR)) {
+        return write ? "write: Puffer liegt außerhalb des Programmspeichers"
+                     : "read: Puffer liegt außerhalb des Programmspeichers";
+    }
+    if (k == 0) {
+        t->block = BLOCK_NONE;
+        *out = 0;
+        return NULL;
+    }
+    if (write && blk_readonly(v->dev)) {
+        t->block = BLOCK_NONE;
+        *out = (uint64_t)-2;            // Platte ist schreibgeschützt: wie ein Gerätefehler
+        return NULL;
+    }
+    uint64_t sector = v->first + a[0];
+    if (t->owner == NULL) {
+        // Ohne Scheduler (Boot-Programm): aktiv warten
+        bool ok = blk_rw_sync(v->dev, write, sector, (uint32_t)k, t->mem + a[1]);
+        *out = ok ? k : (uint64_t)-2;
+        return NULL;
+    }
+    int s = blk_submit(v->dev, write, sector, (uint32_t)k, write ? t->mem + a[1] : NULL, t);
+    t->block = BLOCK_DISK;
+    t->disk_dev = v->dev;
+    t->disk_slot = (int8_t)s;           // -1: alle Plätze belegt — warten, bis einer frei wird
+    t->disk_n = (uint32_t)k;
+    return VM_WOULD_BLOCK;
+}
+
+const char *disk_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                      uint64_t *out) {
+    struct disk_view *v = e->obj->data;
+    if (op == 0 && n == 0) {
+        *out = v->count;
+        return NULL;
+    }
+    if ((op == 1 || op == 2) && n == 3) {
+        return rw(t, v, op == 2, a, out);
+    }
+    return "Platte kennt diese Operation nicht";
+}
+
+const char *disk_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                       cap_handle *out) {
+    struct disk_view *v = e->obj->data;
+    if (op == 0 && n == 2) {                // slice(erster, anzahl)
+        if (a[0] > v->count || a[1] > v->count - a[0]) {
+            return "slice: der Ausschnitt ragt über die Platte hinaus";
+        }
+        struct disk_view *s = kmalloc(sizeof *s);
+        if (s == NULL) {
+            return "slice: kein Speicher";
+        }
+        *s = (struct disk_view){ .dev = v->dev, .devno = v->devno, .first = v->first + a[0], .count = a[1],
+                                 .parent = v };
+        s->obj = (struct kobj){ .type = KOBJ_DISK, .refs = 0, .name = "Platte (Ausschnitt)",
+                                .release = view_release, .data = s };
+        kobj_get(&v->obj);
+        live_views++;
+        // Gleiche Rechte, gleiche Widerrufer: ein Ausschnitt ist nicht mehr wert als das Ganze
+        *out = cap_install_like(&t->caps, &s->obj, e->rights, e);
+        if (*out == CAP_HANDLE_NONE) {
+            kobj_get(&s->obj);
+            kobj_put(&s->obj);              // niemand hat ihn genommen: gleich wieder weg
+            return "Handle-Tabelle ist voll";
+        }
+        TRACE(TC_DEV, "Platte: Ausschnitt ab Sektor %lu, %lu Sektoren", s->first, s->count);
+        return NULL;
+    }
+    return "Platte kennt diese Operation nicht";
+}

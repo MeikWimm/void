@@ -1,12 +1,13 @@
 // shell — die Kommandozeile von void, ein ganz normales VL-Programm.
 //
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
-//          3 Unterbrechung (Strg+C), 4 Taskliste (ps) — beide hat nur die erste Shell, sonst leer.
+//          3 Unterbrechung (Strg+C), 4 Taskliste (ps), 5 Platte — hat nur die erste Shell, sonst leer.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
-// beim Befehl steht:   run NAME [+lesen] [+katalog] [&]
+// beim Befehl steht:   run NAME [+lesen] [+katalog] [+platte] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
 //   +lesen      die Konsole zusätzlich mit Leserecht (Tastatur)
 //   +katalog    den Katalog — damit darf das Programm selbst Programme starten
+//   +platte     die Platte (Etappe 14), immer in Platz 3 — ohne +katalog bleibt Platz 2 leer
 //   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
 //
 // Etappe 12: Die Shell wartet auf mehrere Dinge zugleich — das Ende ihrer Jobs und
@@ -131,14 +132,16 @@ fn word_end(pos: int, n: int) -> int {
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
     print(con, "  ls                         Programme im Katalog\n");
-    print(con, "  run NAME [+lesen] [+katalog] [&]  Programm starten; es bekommt nur:\n");
-    print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten\n");
+    print(con, "  run NAME [+lesen] [+katalog] [+platte] [&]  Programm starten; es bekommt nur:\n");
+    print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
+    print(con, "                               +platte: die Platte (Platz 3)\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
     print(con, "  ps                         alle Tasks im System (braucht die Taskliste)\n");
     print(con, "  kill N                     Job N beenden\n");
     print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
+    print(con, "  platte                     Größe der Platte\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -344,6 +347,8 @@ fn ps(con: handle, tl: handle) {
                 print(con, "wartet auf Task    ");
             } else if warum == 4 {
                 print(con, "wartet beim Senden ");
+            } else if warum == 6 {
+                print(con, "wartet auf Platte  ");
             } else {
                 print(con, "wartet auf Nachricht");
             }
@@ -390,17 +395,18 @@ fn kill_job(con: handle, n: int, pos: int) {
     kill(cap_at(job_get(k)));     // das Ende kommt als Ereignis und wird vor der nächsten Eingabe gemeldet
 }
 
-fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: int, pos: int) {
+fn run(con: handle, uhr: handle, kat: handle, platte: handle, ev_rx: handle, ev_tx: handle, n: int, pos: int) {
     let a: int = skip_spaces(pos, n);
     let b: int = word_end(a, n);
     if a == b {
-        print(con, "  run NAME [+lesen] [+katalog] [&]\n");
+        print(con, "  run NAME [+lesen] [+katalog] [+platte] [&]\n");
         return;
     }
     let prog: str = text(zeile + a, b - a);
     // Optionen lesen
     let lesen: bool = false;
     let katalog: bool = false;
+    let mit_platte: bool = false;
     let hinten: bool = false;
     let p: int = skip_spaces(b, n);
     while p < n {
@@ -409,6 +415,8 @@ fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: i
             lesen = true;
         } else if str_eq(text(zeile + p, e - p), "+katalog") {
             katalog = true;
+        } else if str_eq(text(zeile + p, e - p), "+platte") {
+            mit_platte = true;
         } else if str_eq(text(zeile + p, e - p), "&") {
             hinten = true;
         } else {
@@ -418,6 +426,10 @@ fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: i
             return;
         }
         p = skip_spaces(e, n);
+    }
+    if mit_platte && kind(platte) != T_DISK {
+        print(con, "  +platte: diese Shell hat keine Platte\n");
+        return;
     }
     if hinten && lesen {
         print(con, "  & und +lesen gehen nicht zusammen: im Hintergrund darf niemand die Tastatur lesen\n");
@@ -443,7 +455,11 @@ fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: i
     }
     let konsole: handle = restrict(con, maske);
     let task: handle = none();
-    if katalog {
+    if mit_platte && katalog {
+        task = spawn(programm, konsole, uhr, kat, platte);
+    } else if mit_platte {
+        task = spawn(programm, konsole, uhr, none(), platte);     // Platz 2 bleibt leer
+    } else if katalog {
         task = spawn(programm, konsole, uhr, kat);
     } else {
         task = spawn(programm, konsole, uhr);
@@ -497,6 +513,7 @@ fn main() -> int {
     let kat: handle = cap(2);
     let unt: handle = cap_at(3);        // Unterbrechung — nur die erste Shell hat sie
     let tl: handle = cap_at(4);         // Taskliste (ps) — ebenso
+    let platte: handle = cap_at(5);     // Etappe 14: die Platte — ebenso
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -536,7 +553,7 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, ev_rx, ev_tx, n, b);
+            run(con, uhr, kat, platte, ev_rx, ev_tx, n, b);
         } else if str_eq(befehl, "jobs") {
             jobs(con, uhr);
         } else if str_eq(befehl, "ps") {
@@ -552,6 +569,19 @@ fn main() -> int {
             }
             if kind(tl) == T_TASKLIST {
                 zeige_rechte(con, tl, "Taskliste (ps)");
+            }
+            if kind(platte) == T_DISK {
+                zeige_rechte(con, platte, "Platte");
+            }
+        } else if str_eq(befehl, "platte") {
+            if kind(platte) == T_DISK {
+                print(con, "  Platte: ");
+                print_int(con, disk_size(platte));
+                print(con, " Sektoren à 512 Bytes (");
+                print_int(con, disk_size(platte) / 2048);
+                print(con, " MiB) — run NAME +platte gibt sie weiter\n");
+            } else {
+                print(con, "  keine Platte\n");
             }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;

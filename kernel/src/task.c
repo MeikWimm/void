@@ -10,6 +10,7 @@
 #include "trace.h"
 #include "chan.h"
 #include "event.h"
+#include "disk.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -240,6 +241,10 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     // Erst alles prüfen, dann anlegen — ein halb aufgebauter Task soll nie entstehen
     struct cap_entry *es[8];
     for (uint8_t i = 0; i < n; i++) {
+        if (hs[i] == CAP_HANDLE_NONE) {
+            es[i] = NULL;       // Etappe 14: das leere Handle hält einen Platz frei (spawn(p, kon, uhr, none(), platte))
+            continue;
+        }
         err = cap_lookup(&parent->caps, hs[i], 0, &es[i]);
         if (err != NULL) {
             return err;         // leer oder geschlossen: dieselbe Meldung wie überall
@@ -268,7 +273,9 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     }
     // Kein fork: der neue Task bekommt GENAU diese Handles, in Platz 0, 1, 2 ...
     for (uint8_t i = 0; i < n; i++) {
-        cap_grant_copy(&t->vm->caps, i, es[i]);    // mit denselben Widerrufern
+        if (es[i] != NULL) {
+            cap_grant_copy(&t->vm->caps, i, es[i]);    // mit denselben Widerrufern
+        }
     }
     *out = cap_install(&parent->caps, &t->obj, CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
     if (*out == CAP_HANDLE_NONE) {
@@ -357,7 +364,7 @@ static void put64(uint8_t *p, uint64_t v) {
  * Schnappschuss aller Tasks in den Speicher des Aufrufers, 64 Bytes pro Task:
  *    0  ID              8  ID des Erzeugers (0 = Kernel)
  *   16  Zustand: 1 bereit, 2 wartet, 3 fertig, 4 abgebrochen, 5 beendet (kill)
- *   24  worauf er wartet: 0 nichts, 1 Taste, 2 Zeit, 3 Task, 4 Senden, 5 Empfangen
+ *   24  worauf er wartet: 0 nichts, 1 Taste, 2 Zeit, 3 Task, 4 Senden, 5 Empfangen, 6 Platte
  *   25  1 = das ist der Aufrufer selbst
  *   32  Laufzeit in µs     40  ausgeführte Anweisungen
  *   48  Name (16 Bytes, ohne ".vbc", mit Nullen aufgefüllt)
@@ -378,7 +385,7 @@ static uint64_t tasklist_fill(struct vm_task *caller, uint8_t *out, uint64_t max
         put64(r + 8, (uint64_t)t->parent);
         put64(r + 16, t->state == TASK_READY ? 1 : t->state == TASK_BLOCKED ? 2 : t->state == TASK_DONE ? 3
                     : t->state == TASK_TRAPPED ? 4 : 5);
-        r[24] = t->state == TASK_BLOCKED ? (uint8_t)t->vm->block : 0;   // BLOCK_KEY = 1 ... BLOCK_RECV = 5
+        r[24] = t->state == TASK_BLOCKED ? (uint8_t)t->vm->block : 0;   // BLOCK_KEY = 1 ... BLOCK_DISK = 6
         r[25] = t->vm != NULL && t->vm == caller;
         put64(r + 32, (live ? now : t->ended_us) - t->started_us);
         put64(r + 40, live ? t->vm->executed : t->executed);
@@ -532,6 +539,7 @@ static bool wakeable(struct task *t) {
         struct task *k = t->vm->block_obj->data;
         return k->state == TASK_DONE || k->state == TASK_TRAPPED || k->state == TASK_KILLED;
     }
+    case BLOCK_DISK: return disk_wakeable(t->vm);     // Etappe 14: Auftrag fertig oder ein Platz frei
     default:         return chan_wakeable(t->vm);
     }
 }
@@ -651,7 +659,7 @@ static bool resolve_deadlock(void) {
         struct task *t = &tasks[i];
         live[i] = t->state == TASK_READY ||
                   (t->state == TASK_BLOCKED && (t->vm->block == BLOCK_KEY || t->vm->block == BLOCK_TIME ||
-                                                external(t)));
+                                                t->vm->block == BLOCK_DISK || external(t)));    // die Platte antwortet immer
     }
     for (bool changed = true; changed;) {
         changed = false;
@@ -820,7 +828,16 @@ void sched_run(int first) {
             }
             kprintf_flush();        // was Interrupt-Handler eingereiht haben, jetzt ausgeben
             __asm__ volatile ("cli");
-            if (!key_wanted || !input_available()) {
+            // Etappe 14: ist ein Platten-Auftrag fertig geworden, seit wir oben nachgesehen haben
+            // (sein Interrupt kam schon), dann nicht schlafen — sonst wartete er bis zum nächsten Tick
+            bool disk_ready = false;
+            for (int i = 0; i < MAX_TASKS && !disk_ready; i++) {
+                disk_ready = tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_DISK &&
+                             disk_wakeable(tasks[i].vm);
+            }
+            if (disk_ready) {
+                __asm__ volatile ("sti");
+            } else if (!key_wanted || !input_available()) {
                 __asm__ volatile ("sti; hlt");
             } else {
                 __asm__ volatile ("sti");

@@ -1,0 +1,54 @@
+// plattenlast — viele Tasks gleichzeitig auf der Platte (Etappe 14, für make test).
+// Handles: 0 Konsole, 1 Uhr, 2 Katalog, 3 Platte.   In der Shell: run plattenlast +katalog +platte
+//
+// Startet 10 Kinder; jedes bekommt einen eigenen Ausschnitt von 64 Sektoren (slice) und sonst
+// nichts von der Platte. Mehr Aufträge als Plätze im Treiber (8): manche warten auf einen Platz.
+
+import "std.vl";
+
+const KINDER: int = 10;
+buf plaetze[80];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    let platte: handle = cap_at(3);
+    if kind(platte) != T_DISK || kind(kat) != T_CATALOG {
+        print(con, "plattenlast braucht Katalog und Platte: run plattenlast +katalog +platte\n");
+        return 1;
+    }
+    let prog: handle = open(kat, "plattenlast_kind");
+    if is_none(prog) {
+        print(con, "plattenlast: plattenlast_kind fehlt\n");
+        return 1;
+    }
+    let i: int = 0;
+    while i < KINDER {
+        let s: handle = slice(platte, 64 + i * 64, 64);
+        let t: handle = spawn(prog, con, uhr, none(), s);
+        drop(s);
+        if is_none(t) {
+            print(con, "plattenlast: Kind ließ sich nicht starten\n");
+            return 1;
+        }
+        store64(plaetze + i * 8, slot_of(t));
+        i = i + 1;
+    }
+    drop(prog);
+    let fehler: int = 0;
+    i = 0;
+    while i < KINDER {
+        let code: int = wait(cap_at(load64(plaetze + i * 8)));
+        if code != 0 {
+            fehler = fehler + 1;
+        }
+        i = i + 1;
+    }
+    print(con, "plattenlast: ");
+    print_int(con, KINDER);
+    print(con, " Kinder fertig, ");
+    print_int(con, fehler);
+    print(con, " mit Fehlern\n");
+    return fehler;
+}

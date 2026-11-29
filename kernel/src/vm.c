@@ -9,6 +9,8 @@
 #include "kprintf.h"
 #include "kstring.h"
 #include "revoke.h"
+#include "blk.h"
+#include "disk.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -489,6 +491,7 @@ struct vm_task *vm_task_new(struct vm_module *m) {
     struct vm_task *t = kzalloc(sizeof *t);
     if (t == NULL) return NULL;
     t->mod = m;
+    t->disk_slot = -1;
     t->mem = kzalloc(m->mem_size ? m->mem_size : 1);
     t->stack = kzalloc(sizeof(uint64_t) * VM_STACK_SLOTS);
     t->frames = kmalloc(sizeof(struct vm_frame) * VM_MAX_FRAMES);
@@ -517,6 +520,7 @@ struct vm_task *vm_task_new(struct vm_module *m) {
 
 void vm_task_free(struct vm_task *t) {
     if (t == NULL) return;
+    blk_forget(t);                  // Etappe 14: laufende Platten-Aufträge gehören niemandem mehr
     cap_table_clear(&t->caps);      // alle Handles des Programms schließen
     kfree(t->mem);
     kfree(t->stack);
@@ -656,6 +660,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
         switch (type) {
         case KOBJ_CATALOG: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // open
         case KOBJ_CHANNEL: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;    // take, sender
+        case KOBJ_DISK:    return op == 0 ? 0 : RIGHTS_UNKNOWN;                        // slice (Rechte bleiben)
         default:           return RIGHTS_UNKNOWN;
         }
     }
@@ -667,6 +672,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 ? CAP_R_READ : RIGHTS_UNKNOWN;     // recv, pending, handles
     case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
     case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
+    case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -737,6 +743,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return "Uhr kennt diese Operation nicht";
     case KOBJ_REVOKER:
         return revoke_call(t, e, op, a, n, out);
+    case KOBJ_DISK:
+        return disk_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -1015,7 +1023,8 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                 struct cap_entry *e;
                 why = lookup_for_op(t, h, true, im[0], &e);
                 if (why == NULL) {
-                    why = kobj_callh(t, e, im[0], args, n, &out);
+                    why = e->obj->type == KOBJ_DISK ? disk_callh(t, e, im[0], args, n, &out)
+                                                    : kobj_callh(t, e, im[0], args, n, &out);
                 }
             }
             if (why == VM_WOULD_BLOCK) {
