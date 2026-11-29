@@ -59,12 +59,16 @@ fn put_utf8(n: int, c: int) -> int {
     return n + 3;
 }
 
-// Eine Zeile lesen (mit Rücktaste), Rückgabe: Länge in Bytes
+// Eine Zeile lesen (mit Rücktaste), Rückgabe: Länge in Bytes, -1 = mit Strg+C verworfen
 fn read_line(con: handle) -> int {
     let n: int = 0;
     let esc: int = 0;       // 1 nach ESC, 2 in einer Steuerfolge ESC [ ... (Pfeiltasten usw.)
     while true {
         let c: int = getc(con);
+        if c == 3 {
+            print(con, "^C\n");          // Strg+C an der Eingabezeile: Zeile verwerfen
+            return 0 - 1;
+        }
         if c == 27 {
             esc = 1;
             continue;
@@ -341,7 +345,6 @@ fn ps(con: handle, tl: handle) {
                 print(con, "wartet beim Senden ");
             } else {
                 print(con, "wartet auf Nachricht");
-                print(con, "");
             }
         } else if st == 3 {
             print(con, "fertig             ");
@@ -506,6 +509,9 @@ fn main() -> int {
         nachholen(con, uhr, ev_rx);
         print(con, "void> ");
         let n: int = read_line(con);
+        if n < 0 {
+            continue;
+        }
         let a: int = skip_spaces(0, n);
         let b: int = word_end(a, n);
         let befehl: str = text(zeile + a, b - a);

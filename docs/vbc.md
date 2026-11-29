@@ -158,7 +158,9 @@ solange sie gebunden ist, kommt Strg+C (Zeichen 3) nicht mehr bei `getc` an. Pro
 Bindung, ein neues `ev.bind` ersetzt die alte — auf einen Task deshalb nur mit Schreibrecht (wie
 `kill`). Ist die Schlange voll, hält der Kanal bis zu 32 Kernel-Nachrichten zusätzlich zurück
 (`pending` zählt sie mit); darüber hinaus werden sie verworfen — das trifft nur diesen Kanal.
-Mehrmals Strg+C ergibt mehrere Nachrichten. Der Kernel hält einen Verweis auf das Sendeende,
+Strg+C wartet pro Kanal höchstens einmal (weitere werden zusammengefasst). Liest der Zuhörer gerade
+selbst die Tastatur (`getc`), bekommt er Strg+C stattdessen als Zeichen 3. Zurückgehaltene
+Kernel-Nachrichten rücken vor wartenden Absendern nach. Der Kernel hält einen Verweis auf das Sendeende,
 solange die Bindung besteht.
 
 **Taskliste** (Etappe 12.5, Typ 8): Es gibt keine globale Prozessliste — nur wer ein Handle auf
@@ -176,7 +178,7 @@ sind; `cap.slot` auf das leere Handle bricht ab ("Handle ist leer").
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
 hat — sonst blieben Waisen, die niemand mehr beenden kann. Endet ein Task normal, laufen seine
-Kinder weiter. Endet der Start-Task (die Shell), beendet der Kernel alle übrigen Tasks.
+Kinder weiter und gehören ab dann seinem Erzeuger (so erreicht `kill` auch Enkel). Endet der Start-Task (die Shell), beendet der Kernel alle übrigen Tasks.
 
 Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
 der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung

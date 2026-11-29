@@ -524,9 +524,15 @@ def t_strgc(vm):
     vm.send("\x03")
     vm.expect(r"\[echo abgebrochen \(Strg\+C\)", 30)
     vm.expect(r"\nvoid> ", 30)
-    # 4. Strg+C an der Eingabe darf den NÄCHSTEN Job nicht treffen
-    vm.send("\x03")
-    time.sleep(0.3)
+    # 4. Strg+C an der Eingabezeile verwirft die Zeile — und trifft den NÄCHSTEN Job nicht
+    vm.send("ech")
+    time.sleep(0.2)
+    vm.send("\x03" * 12)
+    vm.expect(r"ech\^C\nvoid> ", 30)
+    time.sleep(1.0)
+    if vm.text().count("^C\nvoid> ") < 12:
+        raise Failed("nicht jedes Strg+C an der Eingabe verwirft die Zeile")
+    vm.pos = len(vm.text())
     vm.line("run hello")
     if not re.search(r"\[hello beendet, Exit-Code 0", vm.text()[-400:]):
         raise Failed("ein altes Strg+C hat den nächsten Job beendet")
@@ -558,6 +564,7 @@ def t_ps(vm):
         raise Failed("ps zeigt den Hintergrund-Job (Erzeuger = Shell) nicht")
     if "Taskliste (ps): lesen" not in vm.line("rechte"):
         raise Failed("rechte zeigt die Taskliste nicht")
+    vm.line("kill 1")       # sonst mischt sich die Ausgabe von zaehler in die der inneren Shell
     vm.send("run shell +lesen +katalog\r")
     vm.expect(r"void-Shell[^\n]*\nvoid> ", 30)
     if "ps: diese Shell hat keine Taskliste" not in vm.line("ps"):
@@ -593,6 +600,23 @@ def t_ereignisse(vm):
     t = vm.line("ps")
     if re.search(r"  endlos\n", t[t.rindex("void> ps"):]):
         raise Failed("endlos lebt als Waise weiter")
+    # Wartekreis, während ein Hintergrund-Job rechnet: wird trotzdem aufgelöst
+    vm.line("run endlos &")
+    vm.line("run kreis +katalog", timeout=60)
+    if "kreis: beide abgebrochen, kreis läuft weiter" not in vm.text():
+        raise Failed("Wartekreis neben einem rechnenden Hintergrund-Job nicht aufgelöst")
+    # Enkel: innere Shell -> starter -> endlos; starter endet. Strg+C beendet die innere Shell — und endlos
+    t = vm.line("ps")
+    vorher = len(re.findall(r"  endlos\n", t[t.rindex("void> ps"):]))     # der Hintergrund-Job von oben
+    vm.send("run shell +lesen +katalog\r")
+    vm.expect(r"void-Shell[^\n]*\nvoid> ", 30)
+    vm.line("run starter +katalog")
+    vm.send("\x03")
+    vm.expect(r"\[shell abgebrochen \(Strg\+C\)", 30)
+    vm.expect(r"\nvoid> ", 30)
+    t = vm.line("ps")
+    if len(re.findall(r"  endlos\n", t[t.rindex("void> ps"):])) != vorher:
+        raise Failed("endlos (Enkel) lebt nach Strg+C weiter")
     # ende mit laufenden Hintergrund-Jobs (flut, endlos)
     vm.line("run endlos &")
     vm.send("ende\r")

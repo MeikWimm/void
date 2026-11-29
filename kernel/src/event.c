@@ -18,11 +18,13 @@ struct kobj *kobj_interrupt(void) {
 /* Bindung der Unterbrechung (Strg+C) */
 static struct kobj *intr_tx;
 static uint64_t     intr_tag;
+static int          intr_owner;     // ID des Tasks, der gebunden hat
 
 static struct event_stats st;
 
 void event_post(struct kobj *tx, uint64_t tag) {
     st.posted++;
+    task_changed();
     int r = chan_kernel_send(tx, tag);      // passt sie nicht, hält der KANAL sie zurück (bis 32)
     st.delivered += r == 0;
     st.dropped += r != 0;
@@ -40,9 +42,17 @@ bool event_interrupt(void) {
         st.listening = false;
         return false;
     }
+    if (task_waits_for_key(intr_owner)) {
+        // Der Zuhörer liest gerade selbst die Tastatur (die Shell an ihrer Eingabezeile, kein Job im
+        // Vordergrund): dann bekommt er Strg+C als Zeichen 3 — und kann die Zeile verwerfen.
+        return false;
+    }
     st.interrupts++;
     if (st.interrupts <= 8) {           // nicht jedes Mal: Strg+C gedrückt halten soll den Trace nicht füllen
         TRACE(TC_VM, "Strg+C: als Nachricht (Marke %lu) an den Kanal der Bindung", intr_tag);
+    }
+    if (chan_kernel_has(intr_tx, intr_tag)) {
+        return true;        // ein Strg+C wartet schon: mehr braucht es nicht (und verdrängt so keine Job-Enden)
     }
     kobj_get(intr_tx);
     event_post(intr_tx, intr_tag);
@@ -83,6 +93,7 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
         }
         intr_tx = dst->obj;
         intr_tag = tag;
+        intr_owner = t->owner ? ((struct task *)t->owner)->id : 0;
         st.listening = true;
         TRACE(TC_VM, "Strg+C geht ab jetzt als Nachricht an Task %lu (Marke %lu)",
               (uint64_t)(t->owner ? ((struct task *)t->owner)->id : 0), tag);

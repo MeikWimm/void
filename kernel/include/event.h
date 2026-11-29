@@ -25,13 +25,14 @@
 
 struct kobj *kobj_interrupt(void);
 
-/* notify: Quelle h (Leserecht) an Sendeende tx (Schreibrecht) binden. NULL oder Fehlertext. */
+/* notify: Quelle h (Leserecht; ein Task zusätzlich Schreibrecht) an Sendeende tx (Schreibrecht) binden. */
 const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t tag);
 
 /* Nachricht an tx schicken; übernimmt den Verweis auf tx. */
 void event_post(struct kobj *tx, uint64_t tag);
 
-/* Strg+C: an die Bindung schicken. false = niemand hört zu (dann ist es ein normales Zeichen). */
+/* Strg+C: an die Bindung schicken. false = niemand hört zu, oder der Zuhörer liest gerade selbst
+   die Tastatur — dann ist es ein normales Zeichen (3). */
 bool event_interrupt(void);
 
 /* Kann der Kanal hinter diesem Empfangsende von außen geweckt werden (Strg+C)? */

@@ -42,6 +42,8 @@ struct task {
 
 /* notify(task, tx, marke): beim Ende eine Nachricht an tx (übernimmt den Verweis auf tx) */
 void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag);
+bool task_waits_for_key(int id);    // wartet dieser Task gerade in getc?
+void task_changed(void);            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
 
 void        task_init(void);
 struct kobj *kobj_catalog(void);

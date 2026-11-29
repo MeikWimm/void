@@ -289,6 +289,26 @@ bool chan_carries(const struct kobj *rx, const struct kobj *o) {
     return false;
 }
 
+bool chan_kernel_has(const struct kobj *tx, uint64_t tag) {
+    const struct chan *c = tx->data;
+    for (uint32_t k = 0; k < c->kcount; k++) {
+        if (c->ktag[(c->khead + k) % KQUEUE] == tag) {
+            return true;
+        }
+    }
+    for (uint32_t k = 0; k < c->count; k++) {
+        const struct msg *m = &c->q[(c->head + k) % QUEUE];
+        uint64_t v = 0;
+        for (int i = 0; i < 8; i++) {
+            v |= (uint64_t)m->data[i] << (8 * i);
+        }
+        if (m->len == 8 && m->nh == 0 && v == tag) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool chan_kernel_alive(const struct kobj *tx) {
     return ((const struct chan *)tx->data)->rx_alive;
 }

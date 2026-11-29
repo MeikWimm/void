@@ -1,0 +1,20 @@
+// starter — startet endlos und endet sofort. endlos läuft weiter und gehört ab dann dem
+// Erzeuger von starter (der Kernel hängt es um) — so erreicht kill auch "Enkel".
+// Handles: 0 Konsole, 1 Uhr, 2 Katalog.   Start: run starter +katalog
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let kat: handle = cap(2);
+    let p: handle = open(kat, "endlos");
+    if is_none(p) {
+        return 1;
+    }
+    let t: handle = spawn(p, con);
+    if is_none(t) {
+        return 1;
+    }
+    print(con, "starter: endlos läuft, ich bin fertig\n");
+    return 0;
+}

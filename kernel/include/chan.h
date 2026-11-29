@@ -13,6 +13,7 @@ bool        chan_wakeable(struct vm_task *t);
 /* Für Kernel-Nachrichten (event.c). tx ist ein Sendeende. */
 int         chan_kernel_send(struct kobj *tx, uint64_t tag);   // 0 zugestellt, 1 Schlange voll, -1 kein Empfänger
 bool        chan_kernel_alive(const struct kobj *tx);           // gibt es das Empfangsende noch?
+bool        chan_kernel_has(const struct kobj *tx, uint64_t tag);   // wartet schon eine Kernel-Nachricht mit tag?
 bool        chan_is_tx(const struct kobj *o);
 bool        chan_same(const struct kobj *a, const struct kobj *b);  // zwei Enden desselben Kanals?
 

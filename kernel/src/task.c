@@ -16,6 +16,9 @@
 static struct task tasks[MAX_TASKS];
 static int  stop_id;        // sched_run(id): der Start-Task — endet er, endet alles
 static bool stop_done;
+static uint64_t last_check; // Timer-Tick der letzten Verklemmungs-Suche
+static uint64_t sched_gen;  // zählt jede Änderung (Task lief, endete, Ereignis); Suche nur nach Änderungen
+static uint64_t clean_gen = UINT64_MAX;     // bei diesem Stand war zuletzt nichts verklemmt
 static int next_id = 1;
 static struct task_record history[TASK_HISTORY];
 static size_t nhistory;
@@ -194,6 +197,15 @@ static void task_finish(struct task *t, enum task_state how) {
         t->prog = NULL;
     }
     record(t);
+    // Lebende Kinder gehen an den eigenen Erzeuger über — so bleibt der Baum verbunden, und
+    // kill auf einen Vorfahren erreicht auch Enkel, deren Elternteil schon fertig ist
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *c = &tasks[i];
+        if (c->parent == t->id && (c->state == TASK_READY || c->state == TASK_BLOCKED)) {
+            c->parent = t->parent;
+        }
+    }
+    sched_gen++;
     if (t->id == stop_id) {
         stop_done = true;
     }
@@ -260,6 +272,19 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     }
     parent->last_err[0] = '\0';
     return NULL;
+}
+
+void task_changed(void) {
+    sched_gen++;
+}
+
+bool task_waits_for_key(int id) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].id == id && tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag) {
@@ -341,14 +366,16 @@ static void kill_tree(struct task *k, const struct vm_task *self, int by) {
     if (k->vm == self) {
         return;                 // wer einen Vorfahren beendet, überlebt selbst samt seinen Kindern (er läuft ja gerade)
     }
-    int id = k->id;
-    ksnprintf(k->trap, sizeof k->trap, "beendet von Task %d", by);
-    task_finish(k, TASK_KILLED);
+    // Erst die Kinder (von unten nach oben): endete k zuerst, hingen sie schon am Großelternteil
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *c = &tasks[i];
-        if (c->parent == id && (c->state == TASK_READY || c->state == TASK_BLOCKED)) {
+        if (c->parent == k->id && (c->state == TASK_READY || c->state == TASK_BLOCKED)) {
             kill_tree(c, self, by);     // Tiefe höchstens MAX_TASKS
         }
+    }
+    if (k->state == TASK_READY || k->state == TASK_BLOCKED) {
+        ksnprintf(k->trap, sizeof k->trap, "beendet von Task %d", by);
+        task_finish(k, TASK_KILLED);
     }
 }
 
@@ -472,7 +499,8 @@ static bool wakeable(struct task *t) {
  *   lebendig  = bereit, wartet auf Taste oder Zeit, oder wartet auf einen Kanal mit Strg+C-Bindung
  *   dazu (bis sich nichts mehr ändert) jeder Wartende, dessen Gegenstück ein LEBENDIGER Task hat:
  *     recv  auf Kanal C   jemand hält ein Sendeende von C (auch in einer wartenden Nachricht,
- *                         deren Empfangsende er hält) — oder sein Ende ist per notify an C gebunden
+ *                         deren Empfangsende er hält) oder das Empfangsende selbst (sender()
+ *                         macht daraus ein Sendeende) — oder sein Ende ist per notify an C gebunden
  *     send  auf Kanal C   jemand hält das Empfangsende von C
  *     wait  auf Task K    K ist lebendig
  *
@@ -502,12 +530,12 @@ static bool is_live_state(const struct task *t) {
     return t->state == TASK_READY || t->state == TASK_BLOCKED;
 }
 
-/* Kann ein Task aus "helpers" (Bitmaske) den blockierten Task b wecken? self_ok: b selbst zählt mit */
-static bool can_wake(struct task *b, const bool *helpers, bool self_ok) {
+/* Kann ein Task aus "helpers" den blockierten Task b wecken? (b selbst zählt nie mit) */
+static bool can_wake(struct task *b, const bool *helpers) {
     struct kobj *o = b->vm->block_obj;
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *w = &tasks[i];
-        if (!helpers[i] || (w == b && !self_ok) || !is_live_state(w)) {
+        if (!helpers[i] || w == b || !is_live_state(w)) {
             continue;
         }
         switch (b->vm->block) {
@@ -516,6 +544,7 @@ static bool can_wake(struct task *b, const bool *helpers, bool self_ok) {
             break;
         case BLOCK_RECV:
             if (caps_hold(w, chan_tx_of(o))) return true;
+            if (caps_hold(w, o)) return true;   // wer das Empfangsende hält, kann mit sender() senden
             if (w->watch_tx != NULL && chan_same(w->watch_tx, o)) return true;
             break;
         case BLOCK_SEND:
@@ -540,7 +569,7 @@ static bool resolve_deadlock(void) {
     for (bool changed = true; changed;) {
         changed = false;
         for (int i = 0; i < MAX_TASKS; i++) {
-            if (tasks[i].state == TASK_BLOCKED && !live[i] && can_wake(&tasks[i], live, false)) {
+            if (tasks[i].state == TASK_BLOCKED && !live[i] && can_wake(&tasks[i], live)) {
                 live[i] = changed = true;
             }
         }
@@ -558,7 +587,7 @@ static bool resolve_deadlock(void) {
     bool victim[MAX_TASKS];
     int nv = 0, youngest = -1;
     for (int i = 0; i < MAX_TASKS; i++) {
-        victim[i] = dead[i] && !can_wake(&tasks[i], dead, false);
+        victim[i] = dead[i] && !can_wake(&tasks[i], dead);
         nv += victim[i];
         if (dead[i] && (youngest < 0 || tasks[i].id > tasks[youngest].id)) {
             youngest = i;
@@ -661,11 +690,15 @@ void sched_run(int first) {
                 break;
             }
         }
-        if (t == NULL && break_wait_cycles()) {
-            continue;
-        }
-        if (t == NULL && resolve_deadlock()) {
-            continue;
+        // Verklemmungen suchen: wenn niemand bereit ist — und sonst einmal pro Timer-Tick, damit ein
+        // rechnender Hintergrund-Job einen Wartekreis nicht für immer am Leben hält
+        bool check = (t == NULL || timer_ticks() != last_check) && sched_gen != clean_gen;
+        if (check) {
+            last_check = timer_ticks();
+            if (break_wait_cycles() || resolve_deadlock()) {
+                continue;
+            }
+            clean_gen = sched_gen;      // nichts verklemmt — bis sich etwas ändert, nicht neu suchen
         }
         if (t == NULL) {
             // Alle warten: schlafen bis zum nächsten Interrupt (Timer, Taste) — ohne verlorenes Aufwachen.
@@ -685,6 +718,7 @@ void sched_run(int first) {
             continue;
         }
         switches++;
+        sched_gen++;
         t->slices++;
         vm_preempt = false;
         enum vm_status st = vm_run(t->vm, SLICE_BUDGET);
