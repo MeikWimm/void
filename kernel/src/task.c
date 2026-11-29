@@ -91,6 +91,21 @@ const char SPAWN_ERR_EMPTY[] = "task.spawn: das Programm-Handle ist leer (open g
  */
 static const char *fail_soft(struct vm_task *t, cap_handle *out, const char *why) {
     ksnprintf(t->last_err, sizeof t->last_err, "%s", why);
+    // Abgeschnitten? Dann kein halbes UTF-8-Zeichen am Ende stehen lassen
+    size_t len = strlen(t->last_err);
+    if (len == sizeof t->last_err - 1) {
+        size_t start = len;
+        while (start > 0 && ((uint8_t)t->last_err[start - 1] & 0xC0) == 0x80) {
+            start--;
+        }
+        if (start > 0 && ((uint8_t)t->last_err[start - 1] & 0x80)) {
+            uint8_t lead = (uint8_t)t->last_err[start - 1];
+            size_t need = (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : 4;
+            if (len - (start - 1) < need) {
+                t->last_err[start - 1] = '\0';
+            }
+        }
+    }
     *out = CAP_HANDLE_NONE;
     // Nur die ersten paar: ein Programm, das in einer Schleife scheitert, soll den Trace nicht füllen
     static unsigned traced;
@@ -264,6 +279,9 @@ const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         struct task *k = e->obj->data;
         bool done = k->state == TASK_DONE || k->state == TASK_TRAPPED || k->state == TASK_KILLED;
         if (op == 0 && n == 0) {                    // wait() -> Exit-Code (Abbruch: -1)
+            if (k->vm == t) {
+                return "wait: ein Task kann nicht auf sein eigenes Ende warten";
+            }
             if (!done) {
                 t->block = BLOCK_WAIT;
                 t->block_obj = e->obj;
@@ -305,7 +323,7 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
         if ((e->rights & CAP_R_READ) == 0) return "Katalog: Handle hat kein Leserecht";
         if (!vm_mem_range(t, a[0], a[1])) return "open: Name liegt außerhalb des Programmspeichers";
         // Ab hier hängt alles am Namen (oft eine Eingabe): leeres Handle statt Abbruch
-        if (a[1] == 0 || a[1] > 40) return fail_soft(t, out, "Programmname leer oder länger als 40 Zeichen");
+        if (a[1] == 0 || a[1] > 40) return fail_soft(t, out, "Programmname leer oder länger als 40 Bytes");
         char name[48];
         memcpy(name, t->mem + a[0], a[1]);
         name[a[1]] = '\0';
@@ -394,13 +412,28 @@ void sched_run(void) {
             // Niemand wartet auf Taste oder Zeit, alle warten aufeinander: das löst sich nie.
             // Zuerst nur die abbrechen, die an Kanälen hängen — wer auf deren Ende wartet
             // (etwa die Shell), wacht dann auf. Warten alle nur auf Tasks, trifft es alle.
+            // Warten alle nur auf Tasks, gibt es einen Kreis (A wartet auf B, B auf A). Dann nur die
+            // Tasks IM Kreis abbrechen — wer bloß auf einen von ihnen wartet (die Shell auf ihr
+            // Kind), wacht danach auf und darf weiterleben.
             bool on_chan = false;
             for (int i = 0; i < MAX_TASKS; i++) {
                 on_chan |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block != BLOCK_WAIT;
             }
+            bool in_cycle[MAX_TASKS] = { false };
+            for (int i = 0; i < MAX_TASKS && !on_chan; i++) {
+                struct task *cur = &tasks[i];
+                for (int steps = 0; steps < MAX_TASKS && cur->state == TASK_BLOCKED &&
+                                    cur->vm->block == BLOCK_WAIT; steps++) {
+                    cur = cur->vm->block_obj->data;
+                    if (cur == &tasks[i]) {
+                        in_cycle[i] = true;
+                        break;
+                    }
+                }
+            }
             for (int i = 0; i < MAX_TASKS; i++) {
                 struct task *b = &tasks[i];
-                if (b->state == TASK_BLOCKED && (!on_chan || b->vm->block != BLOCK_WAIT)) {
+                if (b->state == TASK_BLOCKED && (on_chan ? b->vm->block != BLOCK_WAIT : in_cycle[i])) {
                     kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: Verklemmung — alle Tasks warten aufeinander]"
                             ANSI_RESET "\n", b->id, b->name);
                     b->vm->trap = "Verklemmung: alle Tasks warten aufeinander";

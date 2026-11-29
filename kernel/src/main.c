@@ -349,13 +349,15 @@ __attribute__((noreturn)) void kmain(void) {
     // Bricht die Shell doch einmal ab (seit Etappe 11 liefern open/spawn bei Fehlern ein leeres
     // Handle, das sollte also nicht mehr vorkommen), startet der Kernel sie neu — als Sicherheitsnetz.
     // Nur "ende" beendet sie wirklich.
+    enum task_state how = TASK_FREE;
     for (int tries = 0; tries < 10; tries++) {
-        enum task_state how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
         if (how == TASK_DONE || how == TASK_FREE) {
             break;
         }
-        kprintf(ANSI_YELLOW "(Shell abgebrochen — starte sie neu)" ANSI_RESET "\n");
+        kprintf(ANSI_YELLOW "(Shell abgebrochen%s)" ANSI_RESET "\n", tries < 9 ? " — starte sie neu" : "");
     }
-    kprintf(ANSI_GRAY "(Shell beendet — zurück zur einfachen Eingabe)" ANSI_RESET "\n");
+    kprintf(ANSI_GRAY "(Shell %s — zurück zur einfachen Eingabe)" ANSI_RESET "\n",
+            how == TASK_DONE ? "beendet" : "zu oft abgebrochen");
     echo_loop();
 }

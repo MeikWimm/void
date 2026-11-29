@@ -109,7 +109,7 @@ Kommentare `// ...`.
 | `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr, -2 = Handle-Tabelle voll |
 | `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
 | `none() -> handle` | das leere Handle (z. B. als Anfangswert) |
-| `is_none(h) -> bool` | ist h leer? (gleichbedeutend mit `kind(h) == T_NONE`) |
+| `is_none(h) -> bool` | ist h leer? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
 
 ### Fehler: leeres Handle statt Abbruch

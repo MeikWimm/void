@@ -352,7 +352,7 @@ def t_shell(vm):
     if "open: Programm gibtsnicht gibt es nicht" not in vm.text():
         raise Failed("run gibtsnicht: kein Grund aus last_error")
     vm.line("run " + "x" * 60)
-    if "open: Programmname leer oder länger als 40 Zeichen" not in vm.text():
+    if "open: Programmname leer oder länger als 40 Bytes" not in vm.text():
         raise Failed("run mit sehr langem Namen: kein Grund aus last_error")
     vm.line("bla")
     if "unbekannter Befehl: bla" not in vm.text():
@@ -422,6 +422,21 @@ def t_grenzen(vm):
         raise Failed("grenzen ohne Katalog bricht nicht ab")
     vm.line("zeit")
     vm.expect_not(NO_CRASH)
+
+
+@test("kreis", "")
+def t_kreis(vm):
+    """Verklemmung: nur die Tasks im Wartekreis werden abgebrochen, nicht wer auf sie wartet."""
+    boot_to_shell(vm)
+    before = len(vm.text())
+    vm.line("run kreis +katalog", timeout=60)
+    t = vm.text()[before:]
+    if len(re.findall(r"kreis_kind\.vbc abgebrochen: Verklemmung", t)) != 2:
+        raise Failed("nicht genau die zwei Tasks im Kreis abgebrochen")
+    if "kreis: beide abgebrochen, kreis läuft weiter" not in t or "[kreis beendet, Exit-Code 0" not in t:
+        raise Failed("kreis lief nach der Verklemmung nicht weiter")
+    if "shell.vbc abgebrochen" in t or "Shell abgebrochen" in t:
+        raise Failed("die Shell wurde mit abgebrochen")
 
 
 @test("step-q", "step=1")

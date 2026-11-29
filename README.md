@@ -149,6 +149,7 @@ nachvollziehen oder ändern kann.
 | 8 | Empfangsenden reisen nicht in Nachrichten; stirbt ein Empfangsende, werden seine Nachrichten verworfen | verhindert Referenzkreise, die nie freigegeben würden (Review-Fund) |
 | 8 | Fehler beim Senden/Empfangen sind Rückgabewerte, kein Abbruch | ein Auftraggeber darf einen Dienst nicht zum Absturz bringen können (Review-Fund) |
 | 8 | Verklemmung (alle warten aufeinander) bricht die beteiligten Tasks ab | sonst stünde der Rechner still |
+| 11 | Bei einer Verklemmung nur aus Wartekreisen (`wait`) nur die Tasks *im* Kreis abbrechen; `wait` auf sich selbst ist ein Fehler | vorher traf es alle Wartenden — auch die Shell, die nur auf ihr Kind wartete (Test-Fund) |
 | 5 | Ausgabe kostet Budget: 1 Anweisung pro Byte | eine Schleife mit großen Ausgaben flutet sonst die Konsole (Review-Fund) |
 | 8 | Kanal = zwei Objekte (Empfangs- und Sendeende) | "keine Sender mehr" ist dann einfach "Sendeende hat keine Verweise mehr" |
 | 8 | mitgeschickte Handles werden kopiert, nicht verschoben | einfacher; wer sein eigenes nicht mehr braucht, schließt es (drop) |

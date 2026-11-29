@@ -1,0 +1,11 @@
+// kreis_kind — Hilfsprogramm für kreis: bekommt über seinen Kanal ein Task-Handle
+// und wartet auf dessen Ende. Handles: 0 Kanal (Empfangsende).
+
+buf b[8];
+
+fn main() -> int {
+    let ein: handle = cap(0);
+    _ = recv(ein, b, size(b));
+    let anderer: handle = take(ein, 0);
+    return wait(anderer);
+}

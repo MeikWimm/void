@@ -1,0 +1,33 @@
+// kreis — zwei Tasks, die aufeinander warten: eine Verklemmung.
+//
+// Der Scheduler merkt, dass niemand sie je wecken kann, und bricht GENAU die beiden ab,
+// die im Kreis warten. kreis selbst (und die Shell, die auf kreis wartet) warten nur
+// auf den Kreis, nicht in ihm — sie wachen auf und laufen weiter.
+// Handles: 0 Konsole (schreiben), 1 Uhr, 2 Katalog.   Start: run kreis +katalog
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let kat: handle = cap(2);
+    let kind: handle = open(kat, "kreis_kind");
+    if is_none(kind) {
+        print(con, "kreis: kreis_kind fehlt\n");
+        return 1;
+    }
+    let c1: handle = channel();
+    let c2: handle = channel();
+    let a: handle = spawn(kind, c1);
+    let b: handle = spawn(kind, c2);
+    // a bekommt das Handle von b und umgekehrt: a wartet auf b, b auf a
+    _ = send(sender(c1), "", b);
+    _ = send(sender(c2), "", a);
+    print(con, "kreis: a wartet auf b, b wartet auf a ...\n");
+    let ea: int = wait(a);
+    let eb: int = wait(b);
+    if ea == 0 - 1 && eb == 0 - 1 {
+        print(con, "kreis: beide abgebrochen, kreis läuft weiter\n");
+        return 0;
+    }
+    return 1;
+}
