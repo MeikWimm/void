@@ -34,6 +34,7 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_REVOKER: return "Widerrufer";
     case KOBJ_DISK:    return "Platte";
     case KOBJ_CHECKPOINT: return "Sicherung";
+    case KOBJ_HLIST:   return "Handle-Liste";
     default:           return "?";
     }
 }

@@ -1,0 +1,5 @@
+// erwartet: ist nicht öffentlich
+import "hilfe/modul.vl" as m;
+fn main() -> int {
+    return m.geheim();
+}

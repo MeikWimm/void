@@ -3,6 +3,7 @@
 #include "kstring.h"
 #include "trace.h"
 #include "ckpt.h"
+#include "hlist.h"
 
 /*
  * Nachrichtenkanäle.
@@ -298,6 +299,11 @@ bool chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need) {
         const struct msg *m = &c->q[(c->head + k) % QUEUE];
         for (uint8_t i = 0; i < m->nh; i++) {
             if (m->h[i].obj == o && (m->h[i].rights & need) == need) {
+                return true;
+            }
+            // Etappe 16: eine Handle-Liste in der Nachricht trägt ihren Inhalt mit
+            if (m->h[i].obj != NULL && m->h[i].obj->type == KOBJ_HLIST && (m->h[i].rights & CAP_R_READ) &&
+                hlist_carries(m->h[i].obj, o, need)) {
                 return true;
             }
         }

@@ -1,0 +1,8 @@
+// Hilfsmodul für die Tests (wird nur importiert)
+pub const SIEBEN: int = 7;
+fn geheim() -> int {
+    return 1;
+}
+pub fn zahl() -> int {
+    return geheim() + SIEBEN;
+}

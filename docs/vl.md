@@ -35,7 +35,12 @@ fn main() -> int {
 | `bool` | `true`, `false` | Ergebnis von Vergleichen; `if`/`while` verlangen `bool` |
 | `handle` | Handle | nur von `cap(n)` und `restrict`; nie aus einer Zahl |
 | `ptr` | Adresse im Programmspeicher | Puffername, `addr(text)`, `ptr + int`; nie aus einer Zahl |
-| `str` | Text (Adresse + Länge) | Literale `"..."`, `text(p, n)`; kein Rückgabetyp |
+| `str` | Text (Adresse + Länge) | Literale `"..."`, `text(p, n)`, `s[a..b]`; unveränderlich |
+| `[N]T` | Feld mit N Elementen | nur im Programmspeicher (`var`, Strukturfeld); seit VL 2.0 |
+| `[]T` | Ausschnitt (Adresse + Länge) | `x[a..b]`, `x[..]`; als Variable und Parameter; seit VL 2.0 |
+| `S` | Struktur `struct S { ... }` | nur im Programmspeicher; seit VL 2.0 |
+| `&S` | Verweis auf eine Struktur | `&x`, `&feld[i]`; als Variable, Parameter, Ergebnis; seit VL 2.0 |
+| `byte` | 8 Bit, gelesen als `int` | nur als Element oder Feld im Speicher |
 
 Es gibt **keine stillen Umwandlungen**: `1 + true`, `if 1`, `let h: handle = 0;` und
 `store8(1234, 5)` sind Übersetzungsfehler.
@@ -50,35 +55,43 @@ Es gibt **keine stillen Umwandlungen**: `1 + true`, `if 1`, `let h: handle = 0;`
 - Code nach `return`, `break` oder `continue` ist ein Fehler.
 - Vergleiche lassen sich nicht verketten (`a < b < c`).
 - `cap(n)` nimmt nur eine feste Zahl 0–31.
+- Eingebaute Namen (`len`, `kind`, `text`, `R_READ` ...) lassen sich nicht neu vergeben (seit VL 2.0).
+- Ein Index oder Bereich, der schon beim Übersetzen feststeht, wird schon beim Übersetzen geprüft.
 
 Zur **Laufzeit** prüft VL zusätzlich jeden Zugriff `puffer[i]` gegen die Puffergröße, bei
 `recv`, `program_name`, `last_error` und `task_list` mit einem Puffernamen als Ziel, dass `max` in den Puffer
-passt, bei `disk_read`/`disk_write`, dass n ganze Sektoren hineinpassen, und jeden Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Die VM selbst
+passt, bei `disk_read`/`disk_write`, dass n ganze Sektoren hineinpassen, und jeden Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Seit VL 2.0 ebenso jeden Zugriff
+auf ein Feld oder einen Ausschnitt (`feld[i]`, `xs[i]`: "Index außerhalb des Feldes") und jeden Bereich
+`x[a..b]` (0 ≤ a ≤ b ≤ len, sonst "Bereich ungültig"). Die VM selbst
 prüft nur gegen den ganzen Programmspeicher — ohne diese Prüfung könnte ein Programm über
 das Ende eines Puffers in den nächsten schreiben.
 
 ## Syntax
 
 ```
-programm    = { import | const | buf | fn }
-import      = "import" TEXT ";"                       // aus dem eigenen Ordner oder programs/lib/
+programm    = { import | [ "pub" ] ( const | buf | var | struct | fn ) }
+import      = "import" TEXT [ "as" NAME ] ";"           // aus dem eigenen Ordner oder programs/lib/
 const       = "const" NAME ":" "int" "=" konstanter-ausdruck ";"
 buf         = "buf" NAME "[" ZAHL "]" ";"               // Byte-Puffer, mit Nullen gefüllt
+var         = "var" NAME ":" typ [ "=" konstanter-ausdruck ] ";"    // im Programmspeicher, sonst Nullen
+struct      = "struct" NAME "{" NAME ":" typ { "," NAME ":" typ } [ "," ] "}"
 fn          = "fn" NAME "(" [ NAME ":" typ { "," NAME ":" typ } ] ")" [ "->" typ ] block
+typ         = "int" | "bool" | "handle" | "ptr" | "str" | "byte"
+            | "[" konstanter-ausdruck "]" typ | "[" "]" typ | "&" typ | [ NAME "." ] NAME
 block       = "{" { anweisung } "}"
 anweisung   = "let" NAME ":" typ "=" ausdruck ";"
-            | NAME "=" ausdruck ";"
-            | NAME "[" ausdruck "]" "=" ausdruck ";"     // Puffer-Element (Byte)
+            | platz ( "=" | "+=" | "-=" ) ausdruck ";"    // platz: Variable, x[i], x.feld
             | "_" "=" ausdruck ";"
             | "if" ausdruck block [ "else" ( block | if ) ]
             | "while" ausdruck block
+            | "for" NAME "in" ausdruck ".." ausdruck block
             | "break" ";" | "continue" ";"
             | "return" [ ausdruck ] ";"
             | aufruf ";"                                   // nur Funktionen ohne Ergebnis
 ```
 
 Operatoren, schwach nach stark bindend: `||` · `&&` · `== != < > <= >=` · `|` · `^` · `&` ·
-`<< >>` · `+ -` · `* / %` · einstellig `- !`. `&&` und `||` werten rechts nur bei Bedarf aus.
+`<< >>` · `+ -` · `* / %` · einstellig `- ! &` · dahinter `f(...)`, `x[i]`, `x[a..b]`, `x.feld`. `&&` und `||` werten rechts nur bei Bedarf aus.
 Zahlen dezimal oder `0x...`, Zeichen `'a'` (Unicode-Wert), Texte `"..."` mit `\n \t \\ \" \xNN`.
 Kommentare `// ...`.
 
@@ -95,8 +108,10 @@ Kommentare `// ...`.
 | `drop(h)` | Handle schließen |
 | `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
-| `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
-| `size(puffer) -> int` | Größe eines Puffers |
+| `len(x) -> int` | Länge eines Textes, Ausschnitts oder Feldes (Elemente) |
+| `addr(x) -> ptr` | Anfangsadresse eines Textes, Ausschnitts oder Speicherplatzes |
+| `text(p, n) -> str`, `text(b) -> str` | Text aus Adresse und Länge, oder aus einem `[]byte` |
+| `size(x) -> int` | Größe eines Puffers oder Speicherplatzes in Bytes |
 | `abort()` | Programm mit Fehler beenden |
 | `open(katalog, name) -> handle` | Programm aus dem Katalog öffnen (wird dabei geprüft) |
 | `spawn(programm, h1, …, h8) -> handle` | neuer Task mit genau diesen Handles (jedes braucht `R_TRANSFER`) |
@@ -125,6 +140,141 @@ Kommentare `// ...`.
 | `last_checkpoint(s) -> int` | Nummer der letzten Sicherung (0 = keine) |
 | `disk_flush(p) -> int` | Schreibcache des Geräts leeren: 0 (-2 Fehler); erst danach übersteht das Geschriebene auch einen Absturz des Wirts (Schreibrecht) |
 | `slice(p, erster, anzahl) -> handle` | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster` von p; gleiche Rechte und Widerrufer |
+| `hlist(n) -> handle` | neue Handle-Liste mit n leeren Plätzen, 1..256 (Etappe 16) |
+| `hput(l, i, h)` | Kopie von h in Platz i (Schreibrecht auf l, Weitergaberecht auf h); `none()` leert den Platz |
+| `hget(l, i) -> handle` | Kopie aus Platz i in die eigene Tabelle (Leserecht auf l); leerer Platz: das leere Handle |
+| `hlen(l) -> int` | Anzahl Plätze |
+
+## VL 2.0 (Etappe 16)
+
+Bis Etappe 15 kannte VL nur Zahlen, Handles und Byte-Puffer — ein Job der Shell war über fünf
+Puffer verteilt (`job_platz`, `job_start`, `job_name` ...) und wurde mit `load64(job_start + (k - 1) * 8)`
+gelesen. VL 2.0 bringt Strukturen, Felder, Ausschnitte, Module und bessere Fehlermeldungen
+(`programs/strukturen.vl` zeigt alles, `programs/shell.vl` benutzt es).
+
+### Strukturen, Felder, Verweise
+
+```
+struct Job {
+    laeuft: bool,
+    start: int,
+    namelen: int,
+    name: [40]byte,
+}
+
+var jobs: [8]Job;                       // im Programmspeicher, mit Nullen gefüllt
+var zaehler: int = 1;                   // var mit festem Anfangswert (int und bool)
+
+fn job(k: int) -> &Job {                // ein Verweis: nur die Adresse
+    return &jobs[k - 1];                // k = 9: Abbruch "Index außerhalb des Feldes"
+}
+
+fn main() -> int {
+    let j: &Job = job(3);
+    j.laeuft = true;
+    j.start += 100;
+    j.namelen = copy(j.name[..], "uhrwerk");
+    ...
+}
+```
+
+Strukturen und Felder liegen **nur im Programmspeicher** (`var` außerhalb von Funktionen): die VM
+hat keinen Stapelspeicher, nur Locals für Zahlen und Handles. Funktionen bekommen sie über einen
+**Verweis** `&S` oder einen **Ausschnitt** `[]T` — beides wird nicht kopiert. Ganze Strukturen
+lassen sich nicht zuweisen (`a = b`), nur Feld für Feld. Felder einer Struktur liegen in der
+Reihenfolge der Deklaration, `int` und `bool` auf 8 Bytes ausgerichtet (`size(x)` sagt, wie groß).
+
+Was **nicht** in den Speicher darf: `handle` (dort wäre es nur eine Zahl — fälschbar; dafür gibt es
+Handle-Listen, siehe unten), `str`, `[]T`, `&S` und `ptr` (die zeigen auf Speicher; im Speicher
+stünden sie als Zahl, die jeder überschreiben könnte). Verweise gibt es nur auf Strukturen; sie
+entstehen nur aus `&platz`, nie aus einer Zahl.
+
+### Ausschnitte und Texte
+
+`x[a..b]` ist der Teil von a bis b-1, `x[..b]`, `x[a..]` und `x[..]` lassen eine Grenze weg. Das
+geht auf Feldern und Puffern (Ergebnis `[]T` bzw. `[]byte`), auf Ausschnitten und auf Texten
+(Ergebnis `str`). Ein Ausschnitt kennt seine Länge: `xs[len(xs)]` bricht ab, auch wenn das Feld
+dahinter weitergeht. `text(b)` macht aus einem `[]byte` einen `str` (dieselben Bytes); Texte sind
+unveränderlich (`s[0] = 'x'` lehnt der Compiler ab).
+
+Funktionen dürfen seit VL 2.0 `str` und `[]T` **zurückgeben**. Die VM kennt nur ein Ergebnis pro
+Funktion; die Länge geht über einen versteckten Platz im Programmspeicher (ein Task läuft nie
+parallel zu sich selbst, also kann ihn niemand dazwischen überschreiben).
+
+```
+fn mitte(s: str) -> str {
+    return s[1..len(s) - 1];            // "[void]" -> "void", ohne etwas zu kopieren
+}
+```
+
+### for, += und -=
+
+```
+for i in 0..len(xs) {                   // i = 0, 1, ..., len(xs) - 1; das Ende wird einmal berechnet
+    summe += xs[i];                     // auch auf Speicherplätzen: j.start -= 5; feld[i] += 1;
+}
+```
+
+Die Schleifenvariable lässt sich nicht zuweisen; `break` und `continue` gehen wie bei `while`.
+Wird sie nie gelesen, heißt sie `_i`.
+
+### Module
+
+Jede Datei ist ein Modul. Von außen sichtbar ist nur, was `pub` davor hat; alles andere bleibt
+privat und kann nicht mit Namen anderer Module zusammenstoßen.
+
+```
+import "std.vl";                        // die pub-Namen direkt: print, print_int, copy ...
+import "text.vl" as text;               // nur über den Modulnamen: text.word, text.to_int ...
+```
+
+Zwei direkt importierte Module mit demselben Namen machen ihn mehrdeutig (Fehler beim Benutzen) —
+dann hilft `as`. Ein eigener Name darf keinen direkt importierten verdecken. Importe im Kreis
+lehnt der Compiler ab. Nur Funktionen, die von `main` aus erreichbar sind, landen im Bytecode.
+
+| Bibliothek | pub |
+|---|---|
+| `std.vl` | `print`, `print_int`, `print_pad(con, n, breite)`, `print_hex`, `str_eq`, `starts_with`, `copy(ziel: []byte, s: str) -> int`, `fmt_int(ziel: []byte, n) -> int` |
+| `text.vl` | `skip_spaces(s, pos)`, `word_end(s, pos)`, `word(s, pos) -> str`, `trim(s) -> str`, `find(s, c)`, `to_int(s)` (-1: keine Zahl) |
+
+### Handle-Listen
+
+Handles dürfen nicht in den Programmspeicher, und die eigene Handle-Tabelle hat 32 Plätze. Eine
+**Handle-Liste** ist ein Kernel-Objekt, das bis zu 256 Handles aufbewahrt — mit ihren Rechten und
+Widerrufern, wie ein Schlüsselbund (in KeyKOS heißt so etwas *Node*, in seL4 *CNode*):
+
+```
+let jt: handle = hlist(8);              // 8 leere Plätze
+hput(jt, k - 1, task);                  // eine Kopie wandert hinein (task braucht das Weitergaberecht)
+drop(task);                             // die eigene Tabelle ist wieder frei
+...
+let t: handle = hget(jt, k - 1);        // eine Kopie zurück in die eigene Tabelle
+kill(t);
+drop(t);
+hput(jt, k - 1, none());                // Platz leeren
+```
+
+Die Liste ist selbst ein Handle: `restrict(l, R_READ)` ist ein Bund, aus dem man nur nehmen kann,
+`restrict(l, R_WRITE)` ein Briefkasten, in den man nur legen kann (`programs/bund.vl`). Ein
+Widerruf schneidet auch Handles in Listen ab (`hget` liefert dann einen Grabstein), die Sicherung
+nimmt Listen mit. Listen in Listen und Empfangsenden in Listen gibt es nicht — wie bei Nachrichten:
+keine Kreise, die sich selbst am Leben halten.
+
+### Fehlermeldungen
+
+Der Compiler meldet jeden Fehler mit Datei, Zeile und Spalte, zeigt die Zeile und markiert die
+Stelle; oft mit einem Hinweis. Er meldet bis zu 20 Fehler auf einmal (einen pro Funktion).
+
+```
+programs/x.vl:4:5: Fehler: unbekannte Funktion prnt
+    4 |     prnt(con, "x");
+      |     ^~~~
+      = Hinweis: meintest du print?
+```
+
+`make check-vl` prüft beides: dass der Compiler Fehler findet (`tools/vl_tests/*.vl`) und dass
+übersetzte Programme das Richtige tun (`tools/vl_tests/ok/*.vl` laufen in `tools/vbcrun.py`, einem
+kleinen Nachbau des Interpreters auf dem Entwicklungsrechner, und ihre Ausgabe wird verglichen).
 
 ### Verleihen und zurücknehmen
 
@@ -218,7 +368,5 @@ fehlenden Rechten: das sind Programmierfehler. Die Abbruchmeldung nennt dann auc
 dem `open`/`spawn` vorher gescheitert ist. `drop` auf ein leeres Handle ist erlaubt und tut
 nichts. Beispiel: `programs/grenzen.vl`.
 
-Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) bringt `print`,
-`print_int`, `str_eq` und `starts_with` mit — in VL geschrieben.
-
-`make check-vl` prüft, dass der Compiler typische Fehler ablehnt (`tools/vl_tests/`).
+Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) und `programs/lib/text.vl`
+sind in VL geschrieben (Übersicht oben bei den Modulen).

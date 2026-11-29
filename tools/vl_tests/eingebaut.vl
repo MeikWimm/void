@@ -1,0 +1,5 @@
+// erwartet: len ist eingebaut
+fn main() -> int {
+    let len: int = 3;
+    return len;
+}

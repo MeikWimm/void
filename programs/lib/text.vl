@@ -1,0 +1,65 @@
+// text.vl — Texte zerlegen (seit Etappe 16, VL 2.0).
+// Einbinden mit  import "text.vl";          (dann word(...), to_int(...))
+//           oder import "text.vl" as text;  (dann text.word(...), text.to_int(...))
+//
+// Funktionen können seit VL 2.0 Texte zurückgeben: ein Teil eines Textes ist wieder ein
+// str (Adresse + Länge) — es wird nichts kopiert, s[a..b] zeigt in denselben Speicher.
+
+// erste Stelle ab pos, die kein Leerzeichen ist (oder len(s))
+pub fn skip_spaces(s: str, pos: int) -> int {
+    let p: int = pos;
+    while p < len(s) && s[p] == ' ' {
+        p += 1;
+    }
+    return p;
+}
+
+// erste Stelle ab pos, die ein Leerzeichen ist (oder len(s))
+pub fn word_end(s: str, pos: int) -> int {
+    let p: int = pos;
+    while p < len(s) && s[p] != ' ' {
+        p += 1;
+    }
+    return p;
+}
+
+// das Wort, das ab pos (nach Leerzeichen) beginnt; leer, wenn keins mehr kommt
+pub fn word(s: str, pos: int) -> str {
+    let a: int = skip_spaces(s, pos);
+    return s[a..word_end(s, a)];
+}
+
+// der Text ohne Leerzeichen vorn und hinten
+pub fn trim(s: str) -> str {
+    let a: int = skip_spaces(s, 0);
+    let b: int = len(s);
+    while b > a && s[b - 1] == ' ' {
+        b -= 1;
+    }
+    return s[a..b];
+}
+
+// erste Stelle des Zeichens c (ein Byte), -1 wenn es nicht vorkommt
+pub fn find(s: str, c: int) -> int {
+    for i in 0..len(s) {
+        if s[i] == c {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+
+// Dezimalzahl ohne Vorzeichen; -1, wenn s keine ist (leer, andere Zeichen, mehr als 18 Stellen)
+pub fn to_int(s: str) -> int {
+    if len(s) == 0 || len(s) > 18 {
+        return 0 - 1;
+    }
+    let z: int = 0;
+    for i in 0..len(s) {
+        if s[i] < '0' || s[i] > '9' {
+            return 0 - 1;
+        }
+        z = z * 10 + (s[i] - '0');
+    }
+    return z;
+}

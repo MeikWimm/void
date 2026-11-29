@@ -325,6 +325,16 @@ BOOT_PROGRAMS = [
     ("widerruf_um", r"abgebrochen cap\.wrap: dieser Widerrufer ist schon umgelegt"),
     ("widerruf_recht", r"abgebrochen Handle hat kein Schreibrecht"),
     ("widerruf_post", r"beendet +Exit-Code 0"),
+    # Etappe 16: Handle-Listen und Felder
+    ("hlist_ok", r"beendet +Exit-Code 0"),
+    ("hlist_recht", r"abgebrochen Handle hat kein Schreibrecht"),
+    ("hlist_weitergabe", r"abgebrochen list\.put: das Handle darf nicht weitergegeben werden"),
+    ("hlist_kreis", r"abgebrochen list\.put: Listen dürfen keine Listen enthalten"),
+    ("hlist_empfang", r"abgebrochen list\.put: Empfangsenden dürfen nicht in Listen"),
+    ("hlist_platz", r"abgebrochen list\.get: diesen Platz gibt es in der Liste nicht"),
+    ("hlist_gross", r"abgebrochen list\.new: eine Liste hat 1 bis 256 Plätze"),
+    ("vl_feld", r"abgebrochen Index außerhalb des Feldes"),
+    ("vl_bereich", r"abgebrochen Bereich ungültig"),
 ]
 
 
@@ -550,6 +560,63 @@ def t_widerruf(vm):
     t = vm.text()[before:]
     if re.search(r"enkel|leiher|melder", t[t.rindex("ps"):]):
         raise Failed("nach widerruf laufen noch Tasks: %r" % t[-800:])
+
+
+def check_bund(t):
+    for want in (r"bund: 40 Sendeenden in einer Liste, in der eigenen Tabelle nur \d+ Handles",
+                 r"bund_kind: Liste mit 40 Plätzen, nur zum Lesen",
+                 r"bund: <- Bote 0 meldet sich\n[\s\S]*bund: <- Bote 17 meldet sich\n[\s\S]*bund: <- Bote 39 meldet sich",
+                 r"bund_kind endete mit Exit-Code 3",
+                 r"hget liefert einen Grabstein",
+                 r"mit ihr alle 40 Sendeenden: recv liefert -1"):
+        if not re.search(want, t):
+            raise Failed("bund: %r fehlt in %r" % (want, t[-900:]))
+
+
+@test("vl2", "")
+def t_vl2(vm):
+    """Etappe 16: VL 2.0 (Strukturen, Felder, Module) und Handle-Listen — beim Start und aus der Shell."""
+    boot_to_shell(vm)
+    t = vm.text()
+    check_bund(t[t.index("Handle-Listen"):])
+    b = len(vm.text())
+    vm.line("run strukturen", timeout=30)
+    t = vm.text()[b:]
+    for want in (r"Erde +150 Mio km +1  <- hier sind wir", r"Jupiter +778 Mio km +95",
+                 r"Summe der Abstände \(ein Ausschnitt abstaende\[0\.\.5\]\): 1322 Mio km, Größe einer Planet-Struktur: 48 Bytes",
+                 r'erstes Wort: "void", das dritte ist eine Zahl: 43 - 1, ohne Ränder: "void zählt 42 Planeten", hex: 0xbeef',
+                 r"\[strukturen beendet, Exit-Code 0"):
+        if not re.search(want, t):
+            raise Failed("strukturen: %r fehlt in %r" % (want, t[-900:]))
+    b = len(vm.text())
+    vm.line("run bund +katalog", timeout=30)
+    t = vm.text()[b:]
+    check_bund(t)
+    if "[bund beendet, Exit-Code 0" not in t:
+        raise Failed("bund endete in der Shell nicht normal: %r" % t[-600:])
+    # Das einzige Sendeende liegt in einer Liste eines schlafenden Tasks: keine Verklemmung
+    b = len(vm.text())
+    vm.line("run listenpost +katalog", timeout=30)
+    t = vm.text()[b:]
+    if "listenpost: <- Post aus der Liste, nach 400 ms" not in t or "Verklemmung" in t:
+        raise Failed("listenpost: %r" % t[-600:])
+    # Jobs in der Liste der Shell: acht Hintergrund-Jobs, keiner belegt einen Platz ihrer Tabelle
+    for _ in range(8):
+        vm.line("run uhrwerk &")
+    if "schon 8 Jobs" not in out(vm, "run uhrwerk &"):
+        raise Failed("der neunte Job wurde angenommen")
+    if "Sicherung" not in out(vm, "rechte"):
+        raise Failed("rechte nach 8 Jobs kaputt")
+    for k in range(1, 9):
+        vm.line("kill %d" % k)
+    time.sleep(0.5)
+    t = out(vm, "jobs")
+    if "keine Jobs" not in t:
+        raise Failed("nach kill 1..8 laufen noch Jobs: %r" % t)
+    t = out(vm, "ps")
+    if re.search(r"uhrwerk|bund|listenpost|strukturen", t):
+        raise Failed("es laufen noch Tasks: %r" % t)
+    vm.expect_not(NO_CRASH)
 
 
 @test("jobs", "")

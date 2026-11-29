@@ -1,0 +1,6 @@
+// Etappe 16: höchstens 256 Plätze pro Liste.
+
+fn main() -> int {
+    let l: handle = hlist(257);
+    return hlen(l);
+}

@@ -1,0 +1,8 @@
+// erwartet: Handles können nicht im Speicher stehen
+struct Job {
+    task: handle,
+}
+var j: Job;
+fn main() -> int {
+    return 0;
+}

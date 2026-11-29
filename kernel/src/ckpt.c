@@ -6,6 +6,7 @@
 #include "disk.h"
 #include "event.h"
 #include "heap.h"
+#include "hlist.h"
 #include "initrd.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -17,7 +18,7 @@
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      2          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      3          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
 /* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
    gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
 #define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
@@ -285,6 +286,13 @@ static void write_object(struct ckpt_w *w, const struct kobj *o) {
         ckpt_w32(w, revoker_id(o));
         ckpt_w8(w, revoker_is_revoked(o));
         break;
+    case KOBJ_HLIST: {
+        uint32_t idx, n;
+        hlist_ckpt_ident(o, &idx, &n);
+        ckpt_w32(w, idx);
+        ckpt_w32(w, n);         // Inhalt erst hinter der Objekttabelle: er verweist auf andere Objekte
+        break;
+    }
     case KOBJ_DISK: {
         uint8_t kind;
         uint32_t d;
@@ -366,6 +374,7 @@ static bool take(void) {
     task_ckpt_collect(w);
     chan_ckpt_collect(w);
     event_ckpt_collect(w);
+    hlist_ckpt_collect(w);      // Etappe 16: alle Handle-Listen samt Inhalt
 
     // 2. Aufschreiben
     uint64_t world = timer_now_us();
@@ -374,11 +383,13 @@ static bool take(void) {
     ckpt_w32(w, (uint32_t)task_ckpt_next_id());
     ckpt_w32(w, revoker_next_id());
     ckpt_w32(w, chan_ckpt_count());
+    ckpt_w32(w, hlist_ckpt_count());
     ckpt_w32(w, w->nobjs);
     for (uint32_t i = 0; i < w->nobjs; i++) {
         write_object(w, w->objs[i]);
     }
     chan_ckpt_save(w);
+    hlist_ckpt_save(w);
     uint32_t ntasks = task_ckpt_save(w);
     event_ckpt_save(w);
     ckpt_w32(w, END_MARK);
@@ -629,6 +640,13 @@ static void read_objects(struct ckpt_r *r, uint32_t n, bool apply) {
             }
             break;
         }
+        case KOBJ_HLIST: {
+            uint32_t idx = ckpt_r32(r), n = ckpt_r32(r);
+            if (apply) {
+                o = hlist_ckpt_obj(r, idx, n);
+            }
+            break;
+        }
         case KOBJ_DISK: {
             uint8_t kind = ckpt_r8(r);
             uint32_t d = ckpt_r32(r);
@@ -657,8 +675,9 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
     *first = (int)ckpt_r32(r);
     uint32_t next_task = ckpt_r32(r), next_revoker = ckpt_r32(r);
     uint32_t nchans = ckpt_r32(r);
+    uint32_t nlists = ckpt_r32(r);
     uint32_t nobjs = ckpt_r32(r);
-    if (nobjs > MAX_OBJECTS || nchans > MAX_OBJECTS) {
+    if (nobjs > MAX_OBJECTS || nchans > MAX_OBJECTS || nlists > MAX_OBJECTS) {
         ckpt_fail(r, "unsinnige Anzahl Objekte");
     }
     // Probedurchlauf: sind alle Programme noch dieselben? Erst danach wird etwas angelegt.
@@ -685,8 +704,10 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
         return false;
     }
     chan_ckpt_begin(r, nchans);
+    hlist_ckpt_begin(r, nlists);
     read_objects(r, nobjs, true);
     chan_ckpt_load(r);
+    hlist_ckpt_load(r);
     st.restored_tasks = task_ckpt_load(r);
     event_ckpt_load(r);
     if (!r->bad && ckpt_r32(r) != END_MARK) {
@@ -697,6 +718,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
         revoker_set_next_id(next_revoker);
         event_ckpt_end(true);
         chan_ckpt_end(true);
+        hlist_ckpt_end(true);
         kfree(rd.objs);
         task_changed();         // der Verklemmungs-Suche sagen: hier ist eine neue Welt
         return true;
@@ -715,7 +737,9 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
     }
     event_ckpt_end(false);
     chan_ckpt_disarm();
+    hlist_ckpt_disarm();
     chan_ckpt_release_messages();
+    hlist_ckpt_release();       // Listen lassen ihren Inhalt los, bevor die Tasks abgebaut werden
     task_ckpt_abort();
     for (uint32_t i = 0; i < nobjs; i++) {
         struct kobj *o = rd.objs[i];
@@ -726,6 +750,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
         }
     }
     chan_ckpt_end(false);
+    hlist_ckpt_end(false);
     kfree(rd.objs);
     return false;
 }

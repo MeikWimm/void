@@ -4,12 +4,12 @@
 buf std_ziffern[24];
 
 // Text ausgeben
-fn print(con: handle, s: str) {
+pub fn print(con: handle, s: str) {
     write(con, s);
 }
 
 // Ganze Zahl dezimal ausgeben (auch negative)
-fn print_int(con: handle, n: int) {
+pub fn print_int(con: handle, n: int) {
     let neg: bool = n < 0;
     let rest: int = n;
     if neg {
@@ -32,7 +32,7 @@ fn print_int(con: handle, n: int) {
 }
 
 // Zwei Texte Byte für Byte vergleichen
-fn str_eq(a: str, b: str) -> bool {
+pub fn str_eq(a: str, b: str) -> bool {
     if len(a) != len(b) {
         return false;
     }
@@ -47,9 +47,84 @@ fn str_eq(a: str, b: str) -> bool {
 }
 
 // Beginnt a mit b?
-fn starts_with(a: str, b: str) -> bool {
+pub fn starts_with(a: str, b: str) -> bool {
     if len(b) > len(a) {
         return false;
     }
     return str_eq(text(addr(a), len(b)), b);
+}
+
+// ---- seit Etappe 16 (VL 2.0) ----
+
+// Zahl rechtsbündig in einem Feld der Breite w (links mit Leerzeichen aufgefüllt)
+pub fn print_pad(con: handle, n: int, w: int) {
+    let stellen: int = 1;
+    let rest: int = n;
+    if rest < 0 {
+        stellen += 1;
+        rest = 0 - rest;
+    }
+    while rest >= 10 {
+        rest = rest / 10;
+        stellen += 1;
+    }
+    while stellen < w {
+        write(con, " ");
+        stellen += 1;
+    }
+    print_int(con, n);
+}
+
+// Zahl hexadezimal ausgeben (ohne 0x, Kleinbuchstaben; negative Zahlen als 64-Bit-Muster)
+pub fn print_hex(con: handle, n: int) {
+    let pos: int = size(std_ziffern);
+    let rest: int = n;
+    while true {
+        pos -= 1;
+        let d: int = rest & 15;
+        if d < 10 {
+            std_ziffern[pos] = '0' + d;
+        } else {
+            std_ziffern[pos] = 'a' + d - 10;
+        }
+        rest = (rest >> 4) & 0x0FFFFFFFFFFFFFFF;    // >> ist arithmetisch: oben Nullen nachschieben
+        if rest == 0 {
+            break;
+        }
+    }
+    write_bytes(con, std_ziffern + pos, size(std_ziffern) - pos);
+}
+
+// Text in einen Ausschnitt kopieren (so viel hineinpasst); Rückgabe: kopierte Bytes
+pub fn copy(dst: []byte, src: str) -> int {
+    let n: int = len(src);
+    if n > len(dst) {
+        n = len(dst);
+    }
+    for i in 0..n {
+        dst[i] = src[i];
+    }
+    return n;
+}
+
+// Zahl dezimal in einen Ausschnitt schreiben (so viel hineinpasst); Rückgabe: Länge
+pub fn fmt_int(dst: []byte, n: int) -> int {
+    let pos: int = size(std_ziffern);
+    let rest: int = n;
+    if n < 0 {
+        rest = 0 - n;
+    }
+    while true {
+        pos -= 1;
+        std_ziffern[pos] = '0' + rest % 10;
+        rest = rest / 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        pos -= 1;
+        std_ziffern[pos] = '-';
+    }
+    return copy(dst, text(std_ziffern + pos, size(std_ziffern) - pos));
 }

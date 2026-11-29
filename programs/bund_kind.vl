@@ -1,0 +1,35 @@
+// bund_kind — bekommt eine Handle-Liste nur zum Lesen (Etappe 16, gestartet von bund).
+// Handles: 0 Konsole, 1 Uhr, 2 die Liste (lesen, weitergeben).
+//
+// Aus der Liste holt es drei Sendeenden (hget legt eine Kopie in die eigene Tabelle) und
+// schickt über jedes eine Nachricht. Hineinlegen könnte es nichts: hput bräuchte Schreibrecht.
+
+import "std.vl";
+
+var nachricht: [32]byte;
+
+fn melde(bund: handle, k: int) {
+    let tx: handle = hget(bund, k);
+    let n: int = copy(nachricht[..], "Bote ");
+    n += fmt_int(nachricht[n..], k);
+    n += copy(nachricht[n..], " meldet sich");
+    _ = send(tx, text(nachricht[..n]));
+    drop(tx);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let bund: handle = cap(2);
+    print(con, "  bund_kind: Liste mit ");
+    print_int(con, hlen(bund));
+    print(con, " Plätzen, ");
+    if (rights(bund) & R_WRITE) == 0 {
+        print(con, "nur zum Lesen\n");
+    }
+    melde(bund, 0);
+    melde(bund, 17);
+    melde(bund, BOTEN_LETZTER);
+    return 3;
+}
+
+const BOTEN_LETZTER: int = 39;

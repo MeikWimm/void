@@ -498,6 +498,20 @@ const VIEWS = {
           ["slice(p, erster, anzahl)", "–", "Handle auf den Ausschnitt: dessen Sektor 0 ist Sektor „erster“; gleiche Rechte und Widerrufer"]]
         .map(r => $("tr", {}, ...r.map((c, k) => $("td", k === 0 ? { class: "m" } : {}, c))))),
     ...VIEWS.tasks()],
+  hlist: () => {
+    const h = TRACE.hlist;
+    return [$("h3", {}, "Handle-Listen"),
+      h ? stats([["angelegt", fmt(h.created)], ["freigegeben", fmt(h.freed)], ["hput", fmt(h.puts)],
+                 ["hget", fmt(h.gets)], ["widerrufene Plätze", fmt(h.cut)]]) : $("p", { class: "dim" }, "keine Zahlen im Trace"),
+      $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "was passiert")),
+        ...[["l = hlist(n)", "neue Liste mit n leeren Plätzen (1..256): lesen, schreiben, weitergeben"],
+            ["hput(l, i, h)", "Kopie von h in Platz i — braucht Schreibrecht auf l und Weitergaberecht auf h"],
+            ["hget(l, i)", "Kopie aus Platz i in die eigene Tabelle (Leserecht); leerer Platz: none()"],
+            ["restrict(l, R_READ)", "ein Bund zum Herausnehmen; nur R_WRITE: ein Briefkasten"],
+            ["revoke(w)", "reicht auch in Listen: der Platz wird zum Grabstein"]]
+          .map(([b, w]) => $("tr", {}, $("td", { class: "m" }, b), $("td", {}, w)))),
+      ...VIEWS.tasks()];
+  },
   revoke: () => {
     const r = TRACE.revoke;
     return [$("h3", {}, "Widerrufer"),

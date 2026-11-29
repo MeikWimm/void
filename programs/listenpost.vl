@@ -1,0 +1,32 @@
+// listenpost — Etappe 16: das einzige Sendeende liegt in einer Handle-Liste.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog.
+//
+// Wir warten auf eine Nachricht; das einzige Sendeende dazu hat listenpost_kind — aber nicht in
+// seiner Tabelle, sondern in einer Liste, und es schläft erst einmal. Die Verklemmungs-Suche muss
+// wissen, dass man aus einer Liste jederzeit ein Handle holen kann: sonst bräche sie uns ab.
+
+import "std.vl";
+
+buf post[64];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "  listenpost braucht den Katalog: run listenpost +katalog\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let fach: handle = hlist(1);
+    hput(fach, 0, tx);
+    drop(tx);                               // jetzt gibt es das Sendeende nur noch in der Liste
+    let k: handle = spawn(open(kat, "listenpost_kind"), uhr, restrict(fach, R_READ | R_TRANSFER));
+    drop(fach);
+    let n: int = recv(rx, post, size(post));
+    print(con, "  listenpost: <- ");
+    write_bytes(con, post, n);
+    print(con, "\n");
+    return wait(k);
+}

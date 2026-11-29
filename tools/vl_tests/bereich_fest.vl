@@ -1,0 +1,8 @@
+// erwartet: Bereich 3..1 liegt nicht in 0..4
+var a: [4]int;
+fn summe(xs: []int) -> int {
+    return len(xs);
+}
+fn main() -> int {
+    return summe(a[3..1]);
+}

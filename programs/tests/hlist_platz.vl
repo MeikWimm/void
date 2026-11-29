@@ -1,0 +1,7 @@
+// Etappe 16: eine Liste mit 4 Plätzen hat keinen Platz 4.
+
+fn main() -> int {
+    let l: handle = hlist(4);
+    let h: handle = hget(l, 4);
+    return kind(h);
+}

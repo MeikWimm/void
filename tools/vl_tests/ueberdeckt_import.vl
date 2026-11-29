@@ -1,0 +1,8 @@
+// erwartet: gibt es schon in
+import "hilfe/modul.vl";
+fn zahl() -> int {
+    return 2;
+}
+fn main() -> int {
+    return zahl();
+}

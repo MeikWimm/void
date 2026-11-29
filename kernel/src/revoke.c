@@ -2,6 +2,7 @@
 #include "chan.h"
 #include "event.h"
 #include "heap.h"
+#include "hlist.h"
 #include "task.h"
 #include "trace.h"
 
@@ -10,7 +11,7 @@
  * abzulaufen (so macht es E mit einem echten Caretaker-Objekt), merkt sich hier
  * jedes Handle, an welchen Widerrufern es hängt. Beim Umlegen sucht der Kernel
  * EINMAL alles ab, was Handles halten kann — Tabellen aller Tasks, wartende
- * Nachrichten aller Kanäle, notify-Bindungen — und schneidet ab, was an diesem
+ * Nachrichten aller Kanäle, notify-Bindungen, Handle-Listen — und schneidet ab, was an diesem
  * Widerrufer hängt. Danach kostet ein Zugriff nichts extra.
  *
  * Abgeschnittene Verweise werden erst gesammelt und dann abgegeben: kobj_put
@@ -92,6 +93,7 @@ uint32_t revoke_now(struct kobj *w, struct cap_table *extra) {
         cut += task_revoke_sweep(w, &d);
         cut += chan_revoke_sweep(w, &d);
         cut += event_revoke_sweep(w, &d);
+        cut += hlist_revoke_sweep(w, &d);       // Etappe 16: Handle-Listen
         if (extra != NULL) {
             for (uint32_t s = 0; s < CAP_SLOTS; s++) {
                 cut += cap_entry_cut(&extra->e[s], w, &d);

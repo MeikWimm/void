@@ -1,0 +1,45 @@
+// Etappe 16: was eine Liste kann, ohne dass etwas schiefgeht (Exit-Code 0 = alles stimmt).
+// Läuft beim Start ohne Scheduler: Kanäle und Listen gehen trotzdem.
+
+buf post[16];
+
+fn main() -> int {
+    let l: handle = hlist(256);
+    if hlen(l) != 256 || kind(l) != T_HLIST || rights(l) != R_READ | R_WRITE | R_TRANSFER {
+        return 1;
+    }
+    if !is_none(hget(l, 255)) {
+        return 2;                           // ein leerer Platz liefert das leere Handle
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let nur_senden: handle = restrict(tx, R_WRITE | R_TRANSFER);
+    hput(l, 7, nur_senden);
+    drop(nur_senden);
+    let zurueck: handle = hget(l, 7);
+    if kind(zurueck) != T_CHANNEL || rights(zurueck) != R_WRITE | R_TRANSFER {
+        return 3;                           // Rechte bleiben, wie sie waren
+    }
+    if send(zurueck, "hallo") != 0 || recv(rx, post, size(post)) != 5 {
+        return 4;
+    }
+    hput(l, 7, none());                     // Platz leeren
+    if !is_none(hget(l, 7)) {
+        return 5;
+    }
+    // Widerruf reicht in die Liste: der Platz wird zum Grabstein
+    let w: handle = revoker();
+    let geliehen: handle = wrap(tx, w);
+    hput(l, 0, geliehen);
+    drop(geliehen);
+    _ = revoke(w);
+    let grab: handle = hget(l, 0);
+    if !is_none(grab) {
+        return 6;
+    }
+    drop(grab);
+    drop(zurueck);
+    drop(tx);
+    drop(l);
+    return 0;
+}

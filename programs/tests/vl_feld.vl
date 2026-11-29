@@ -1,0 +1,18 @@
+// Etappe 16: VL prüft jeden Zugriff auf ein Feld — auch über einen Verweis auf eine Struktur.
+
+struct Zeile {
+    werte: [4]int,
+}
+
+var tabelle: [2]Zeile;
+
+fn setze(z: &Zeile, i: int) {
+    z.werte[i] = i;         // i = 4: dahinter läge schon die nächste Zeile — Abbruch
+}
+
+fn main() -> int {
+    for i in 0..5 {
+        setze(&tabelle[0], i);
+    }
+    return tabelle[1].werte[0];
+}

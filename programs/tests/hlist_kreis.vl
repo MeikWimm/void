@@ -1,0 +1,8 @@
+// Etappe 16: keine Listen in Listen — sonst könnte eine Liste sich selbst am Leben halten.
+
+fn main() -> int {
+    let a: handle = hlist(2);
+    let b: handle = hlist(2);
+    hput(b, 0, a);
+    return 1;
+}

@@ -1,0 +1,8 @@
+// Etappe 16: was in eine Liste kommt, verlässt die eigene Tabelle — dazu braucht es das
+// Weitergaberecht. Die Konsole hat es beim Start nicht.
+
+fn main() -> int {
+    let l: handle = hlist(4);
+    hput(l, 0, cap(0));
+    return 1;
+}

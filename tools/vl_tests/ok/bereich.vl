@@ -1,0 +1,10 @@
+// Lauftest: ein Bereich hinter dem Ende bricht ab (auch über einen Ausschnitt hinweg)
+var a: [4]int;
+fn teil(xs: []int, n: int) -> int {
+    let t: []int = xs[1..n];
+    return len(t);
+}
+fn main() -> int {
+    let k: int = teil(a[..], 4);
+    return teil(a[..], k + 2);
+}

@@ -1,0 +1,8 @@
+// Etappe 16: Empfangsenden kommen nicht in Listen (wie bei Nachrichten: keine Kreise).
+
+fn main() -> int {
+    let l: handle = hlist(2);
+    let rx: handle = channel();
+    hput(l, 0, rx);
+    return 1;
+}

@@ -1,0 +1,5 @@
+// erwartet: Index 4 liegt außerhalb von [4]int
+var a: [4]int;
+fn main() -> int {
+    return a[4];
+}

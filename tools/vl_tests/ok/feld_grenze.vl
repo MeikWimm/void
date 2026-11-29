@@ -1,0 +1,8 @@
+// Lauftest: Index außerhalb eines Feldes bricht ab
+var a: [4]int;
+fn hole(i: int) -> int {
+    return a[i];
+}
+fn main() -> int {
+    return hole(3) + hole(4);
+}

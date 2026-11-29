@@ -1,0 +1,10 @@
+// erwartet: kann man nicht als Ganzes zuweisen
+struct P {
+    x: int,
+}
+var a: P;
+var b: P;
+fn main() -> int {
+    a = b;
+    return 0;
+}

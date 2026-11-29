@@ -386,6 +386,12 @@ __attribute__((noreturn)) void kmain(void) {
     run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
     explain_step(PH_REVOKE);
 
+    // --- Etappe 16: Handle-Listen -----------------------------------------------
+    trace_phase(PH_HLIST);
+    kprintf("\n" ANSI_BOLD "Handle-Listen" ANSI_RESET " (Handles aufbewahren — mehr, als die eigene Tabelle fasst)\n");
+    run_first_task("bund", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
+    explain_step(PH_HLIST);
+
     // --- Etappe 14: die Platte als Capability --------------------------------------
     trace_phase(PH_DISK);
     kprintf("\n" ANSI_BOLD "Platte" ANSI_RESET " (ein Handle, Ausschnitte davon, Rechte)\n");

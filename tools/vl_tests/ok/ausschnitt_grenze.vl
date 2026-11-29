@@ -1,0 +1,8 @@
+// Lauftest: ein Ausschnitt kennt seine Länge — dahinter greifen bricht ab, auch wenn das Feld weitergeht
+var a: [8]int;
+fn letzter_plus_eins(xs: []int) -> int {
+    return xs[len(xs)];
+}
+fn main() -> int {
+    return letzter_plus_eins(a[2..5]);
+}

@@ -1,0 +1,11 @@
+// listenpost_kind — schläft, holt dann das Sendeende aus der Liste und meldet sich (Etappe 16).
+// Handles: 0 Uhr, 1 die Liste (nur lesen).
+
+fn main() -> int {
+    let uhr: handle = cap(0);
+    let fach: handle = cap(1);
+    sleep(uhr, 400);
+    let tx: handle = hget(fach, 0);
+    _ = send(tx, "Post aus der Liste, nach 400 ms");
+    return 0;
+}

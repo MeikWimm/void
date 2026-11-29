@@ -2,6 +2,7 @@
 #include "console.h"
 #include "cpu.h"
 #include "heap.h"
+#include "hlist.h"
 #include "initrd.h"
 #include "input.h"
 #include "kprintf.h"
@@ -580,6 +581,10 @@ static bool caps_hold(const struct task *w, const struct kobj *o, uint32_t need)
             chan_carries(x, o, need)) {
             return true;
         }
+        // Etappe 16: aus einer Handle-Liste (Leserecht) kann er sich das Handle jederzeit holen
+        if (x != NULL && x->type == KOBJ_HLIST && (e->rights & CAP_R_READ) && hlist_carries(x, o, need)) {
+            return true;
+        }
     }
     return false;
 }
@@ -598,9 +603,16 @@ static bool can_revoke(const struct task *w, struct kobj *const *via, uint8_t nv
     return false;
 }
 
+static bool ref_revocable(const struct cap_ref *r, const void *w) {
+    return can_revoke((const struct task *)w, (struct kobj *const *)r->via, r->nvia);
+}
+
 /* Kann w ein Handle auf o (das Gegenstück, auf das b wartet) irgendwo wegwiderrufen? Dann endet
    der Kanal vielleicht — ein Warten auf ihn ist nicht hoffnungslos. (Großzügig geschätzt.) */
 static bool can_revoke_any(const struct task *w, const struct kobj *o) {
+    if (hlist_any_ref(o, ref_revocable, w)) {
+        return true;            // Etappe 16: auch ein Handle in einer Handle-Liste hält den Kanal offen
+    }
     for (int k = 0; k < MAX_TASKS; k++) {
         const struct task *x = &tasks[k];
         if (!is_live_state(x)) {

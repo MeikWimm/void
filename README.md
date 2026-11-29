@@ -25,6 +25,8 @@ streng statischen Sprache (`programs/*.vl`, [docs/vl.md](docs/vl.md)), oder dire
 der Verifier jedes Programm; `hello` und `fib` laufen sofort, die Programme in `programs/tests/`
 zeigen, was der Verifier ablehnt und welche Fehler zur Laufzeit nur das Programm beenden.
 Der Boot-Eintrag **void: Programm echo starten** (`run=echo`) startet ein interaktives Programm.
+Seit Etappe 16 (VL 2.0) hat VL Strukturen, Felder, Ausschnitte und Module — `run strukturen` in
+der Shell zeigt sie, `run bund +katalog` die Handle-Listen.
 
 ## Bauen & Starten
 
@@ -41,6 +43,7 @@ make trace TEST=uaf   # ... mit einem Selbsttest, z. B. einem Absturz
 make trace UEFI=1 MEM=1G
 make test         # alle Boot-Tests in QEMU (ohne Fenster), dauert ~1 Minute
 make test ONLY="shell nmi"   # nur diese Tests; python3 tools/test.py -l listet alle
+make check-vl     # nur den VL-Compiler prüfen (ohne QEMU, ein paar Sekunden)
 make disk-reset   # die Platte build/disk.img leeren
 ```
 
@@ -112,6 +115,9 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 13 | Capabilities widerrufen (Caretaker): Handles über einen Widerrufer verleihen; umlegen nimmt alle Kopien zurück, überall | ✅ |
 | 14 | PCI und virtio-blk: Geräte am PCI-Bus finden, virtio-blk mit Virtqueue und MSI-X; die Platte als Capability-Objekt mit Ausschnitten (`slice`), `run … +platte`, `notiz` überlebt den Neustart | ✅ |
 | 15 | Persistenz: orthogonal wie EROS — der Kernel sichert die ganze Welt (Tasks, Kanäle, Handles, Widerrufer, Bindungen) alle 30 s und auf `sichern`, abwechselnd in zwei Bereiche mit Prüfsumme; nach dem Neustart läuft alles weiter | ✅ |
+| 16 | VL 2.0: Strukturen, Felder `[N]T` und Ausschnitte `[]T` mit Grenzprüfung, Verweise `&S`, `var`, `for`, `+=`, Texte als Ergebnis, Module mit `pub` und `import … as`, Fehlermeldungen mit Quellzeile und Hinweis; Handle-Listen als Kernel-Objekt (`hlist`, `hput`, `hget`) — die Shell hält ihre Jobs darin | ✅ |
+| 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme können wachsen, aber nur aus einer zugeteilten Speicherbank; Kontingente pro Job, auch für Kernel-Speicher (Kanäle, Listen) | |
+| 18 | Ablage: ein Dienst als VL-Programm, der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt | |
 
 ## Aufbau
 
@@ -121,14 +127,18 @@ limine.conf         Boot-Menü
 kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
 kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability;
-                    Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c)
+                    Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c;
+                    Etappe 16: hlist.c Handle-Listen)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
 tools/vasm.py       Assembler für den void-Bytecode
-tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fälle, die er ablehnen muss
+tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fälle, die er ablehnen muss,
+                    und ok/: Programme, deren Ausgabe stimmen muss
+tools/vbcrun.py     führt Bytecode auf dem Entwicklungsrechner aus (nur Konsole und Uhr) — für make check-vl
 tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
-programs/           void-Programme (Bytecode-Assembler), tests/ = absichtlich fehlerhafte
+programs/           void-Programme (VL und Bytecode-Assembler), tests/ = absichtlich fehlerhafte,
+                    lib/ = VL-Bibliotheken (std.vl, text.vl)
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
 ```
@@ -225,4 +235,17 @@ nachvollziehen oder ändern kann.
 | 15 | Die nächste Sicherung kommt immer in den Bereich, der NICHT die letzte gute hält | nach dem Rückfall auf die ältere (die neueste war beschädigt) hätte die Nummern-Regel sonst genau die geladene überschrieben (Fund aus dem Review) |
 | 15 | Gescheitertes Laden baut alles wieder ab; Wartezustände, Rahmen, Blöcke und Bindungen werden beim Laden geprüft, dazu ein Fingerabdruck des Formats im Kopf | auch ein Inhalt mit gültiger Prüfsumme kann unsinnig sein (z. B. nach einer Formatänderung ohne neue VERSION) — dann frisch starten statt abstürzen (Test `welt-unsinn`) |
 | 15 | Programme bekommen nur die vordere Hälfte der Platte (ein Ausschnitt), die Sicherungen liegen dahinter | mit einer Capability auf einen Ausschnitt kommt kein Programm an die Sicherungen — ohne Sonderregel im Kernel |
+| 16 | Strukturen und Felder nur im Programmspeicher (`var`), in Funktionen nur Verweise `&S` und Ausschnitte `[]T` | die VM hat keinen Stapelspeicher, nur Locals für Zahlen und Handles — ein Stapel im Programmspeicher hätte eigene Grenzen und Überläufe gebraucht; so bleibt Rekursion, wie sie ist |
+| 16 | Handles, Texte, Ausschnitte, Verweise und `ptr` dürfen nicht in den Speicher | im Speicher wären sie Zahlen, die jeder überschreiben kann: ein Handle wäre fälschbar, ein Verweis zeigte irgendwohin. Ein Verweis entsteht deshalb nur aus `&platz` |
+| 16 | Handle-Listen als Kernel-Objekt (wie Nodes in KeyKOS), nicht als Platznummern im Programmspeicher | Platznummern (`slot_of`) gelten nur in der eigenen Tabelle mit ihren 32 Plätzen; eine Liste hält bis zu 256 Handles außerhalb, mit Rechten und Widerrufern, und lässt sich selbst einschränken und weitergeben |
+| 16 | `hget` kopiert, statt herauszunehmen; `hput` braucht das Weitergaberecht | eine Liste ist ein Aufbewahrungsort, kein Postfach; was hineinkommt, verlässt die eigene Tabelle — wie bei `send` |
+| 16 | Keine Listen in Listen, keine Empfangsenden in Listen | dieselbe Regel wie bei Nachrichten: sonst könnte sich eine Liste über sich selbst (oder über die Schlange ihres eigenen Kanals) am Leben halten und würde nie freigegeben |
+| 16 | Platz außerhalb, fehlendes Recht, verbotenes Handle: Abbruch; leerer Platz: das leere Handle | was vom Programm selbst abhängt, ist ein Programmierfehler; ein leerer Platz ist ein ganz normaler Zustand |
+| 16 | Kernel-Speicher für Listen ist noch nicht begrenzt (nur über die 32 Plätze jeder Tabelle und die Schlangen der Kanäle) | Kontingente für Kernel-Speicher kommen mit Etappe 17 (Speicherbänke) |
+| 16 | Texte und Ausschnitte als Ergebnis: die Länge geht über einen versteckten Platz im Programmspeicher | die VM kennt nur ein Ergebnis pro Funktion; ein Task läuft nie parallel zu sich selbst, also kann niemand den Platz zwischen `return` und dem Lesen überschreiben |
+| 16 | Jede Datei ist ein Modul; nur `pub` ist sichtbar; `import "x.vl";` holt die pub-Namen direkt, `import … as m;` nur als `m.name` | Bibliotheken können eigene Hilfsnamen haben, ohne mit Programmen zusammenzustoßen; Mehrdeutigkeit ist ein Fehler beim Benutzen, nicht beim Importieren |
+| 16 | Ein Modulname darf wie eine eingebaute Funktion heißen (`text.word` neben `text(p, n)`), sonst sind eingebaute Namen reserviert | ein Modulname steht immer vor einem Punkt, eine Funktion vor einer Klammer; eine Variable `kind` dagegen machte `kind(h)` unlesbar (Altlast aus Etappe 9) |
+| 16 | Nur Funktionen, die von `main` aus erreichbar sind, kommen in den Bytecode | Bibliotheken wachsen; die VM erlaubt 256 Funktionen pro Programm |
+| 16 | Bis zu 20 Fehler pro Übersetzung (einer pro Funktion), mit Quellzeile, Markierung und Hinweis („meintest du print?“) | nach dem ersten Fehler in einer Funktion stimmen die Typen danach oft nicht mehr — Folgefehler verwirren mehr, als sie helfen |
+| 16 | `tools/vbcrun.py`: ein kleiner Nachbau des Interpreters für den Entwicklungsrechner (nur Konsole und Uhr) | `make check-vl` prüft damit, was übersetzte Programme tun, ohne QEMU zu starten — die Boot-Tests prüfen dasselbe noch einmal im echten Kernel |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

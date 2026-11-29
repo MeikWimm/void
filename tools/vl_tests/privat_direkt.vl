@@ -1,0 +1,5 @@
+// erwartet: geheim gibt es in
+import "hilfe/modul.vl";
+fn main() -> int {
+    return geheim();
+}

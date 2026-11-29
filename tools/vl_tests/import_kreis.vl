@@ -1,0 +1,5 @@
+// erwartet: Import-Kreis
+import "hilfe/kreis_a.vl";
+fn main() -> int {
+    return 0;
+}

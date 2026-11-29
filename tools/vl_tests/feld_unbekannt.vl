@@ -1,0 +1,8 @@
+// erwartet: meintest du abstand?
+struct P {
+    abstand: int,
+}
+var p: P;
+fn main() -> int {
+    return p.abstnd;
+}

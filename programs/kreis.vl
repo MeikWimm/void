@@ -10,8 +10,8 @@ import "std.vl";
 fn main() -> int {
     let con: handle = cap(0);
     let kat: handle = cap(2);
-    let kind: handle = open(kat, "kreis_kind");
-    if is_none(kind) {
+    let programm: handle = open(kat, "kreis_kind");
+    if is_none(programm) {
         print(con, "kreis: kreis_kind fehlt\n");
         return 1;
     }
@@ -21,8 +21,8 @@ fn main() -> int {
     // Sender gibt, bekäme sofort -1 ("keine Sender") statt zu warten
     let s1: handle = sender(c1);
     let s2: handle = sender(c2);
-    let a: handle = spawn(kind, c1);
-    let b: handle = spawn(kind, c2);
+    let a: handle = spawn(programm, c1);
+    let b: handle = spawn(programm, c2);
     // a bekommt das Handle von b und umgekehrt: a wartet auf b, b auf a
     _ = send(s1, "", b);
     _ = send(s2, "", a);

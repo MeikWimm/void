@@ -61,7 +61,7 @@ Immediates folgen direkt dem Opcode.
 | `0x02` | `drop` | | `[x] → []` |
 | `0x03` | `dup` | | `[x] → [x x]` |
 | `0x04` | `swap` | | `[a b] → [b a]` |
-| `0x05` | `trap` | u8 Grund | Laufzeitfehler mit Grund (1 Puffer-Index, 2 abort, 3 Text-Index) |
+| `0x05` | `trap` | u8 Grund | Laufzeitfehler mit Grund (1 Puffer-Index, 2 abort, 3 Text-Index, 4 Feld-Index, 5 Bereich a..b) |
 | `0x10` | `i64.const` | i64 | `[] → [i]` |
 | `0x20` | `local.get` | u8 Index | `[] → [t]` |
 | `0x21` | `local.set` | u8 Index | `[t] → []` |
@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -100,6 +100,8 @@ Immediates folgen direkt dem Opcode.
 | `0x80` | `cap.slot` | | `[h] → [i]` Platz eines eigenen Handles |
 | `0x81` | `cap.revoker` | | `[] → [h]` neuer Widerrufer (lesen, schreiben, weitergeben) |
 | `0x82` | `cap.wrap` | | `[h, h Widerrufer] → [h']` Kopie von h, die zusätzlich an diesem Widerrufer hängt (Leserecht auf ihn) |
+| `0x83` | `list.new` | | `[i n] → [h]` neue Handle-Liste mit n leeren Plätzen (1–256), Rechte lesen, schreiben, weitergeben |
+| `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -146,6 +148,8 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Platte | 3 | `flush` | – | 0, wenn der Schreibcache des Geräts geleert ist (erst dann übersteht das Geschriebene auch einen Stromausfall); -2 Fehler (braucht Schreibrecht) |
 | Sicherung | 0 | `checkpoint` | – | die ganze Welt sichern (wartet): 1 gesichert; 2 = die Welt wurde aus genau dieser Sicherung wiederhergestellt (nach einem Neustart kommt der Task hier mit 2 heraus); -1 ging nicht (braucht Schreibrecht) |
 | Sicherung | 1 | `last` | – | Nummer der letzten Sicherung (0 = noch keine) |
+| Handle-Liste | 0 | `len` | – | Anzahl Plätze; braucht kein Recht |
+| Handle-Liste | callh 0 | `get` | i | Kopie des Handles in Platz i in der eigenen Tabelle (Leserecht; leerer Platz: das leere Handle, widerrufener: ein Grabstein); Platz außerhalb oder Tabelle voll: Abbruch |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.
@@ -207,6 +211,16 @@ Wird der Platz eines Grabsteins neu vergeben (die Tabelle war voll), ist der alt
 "geschlossen": dann bricht auch `cap.type` ab. Wrap mit einem Widerrufer, an dem das Handle schon
 hängt, kopiert nur. `cap.wrap` an einen umgelegten Widerrufer bricht ab. Der Widerrufer selbst ist ein gewöhnliches Handle:
 mit nur Leserecht kann man Handles an ihn hängen, aber ihn nicht umlegen.
+
+**Handle-Listen** (Etappe 16, Typ 12): ein Kernel-Objekt, das bis zu 256 Handles außerhalb jeder
+Handle-Tabelle aufbewahrt — wie ein Node in KeyKOS oder eine CNode in seL4. Jeder Platz hält eine
+Kopie mit Rechten und Widerrufern (wie eine Nachricht unterwegs). `list.put` braucht Schreibrecht auf
+die Liste und Weitergaberecht auf das Handle (es verlässt die eigene Tabelle); `get` Leserecht und
+legt eine Kopie in die eigene Tabelle. Nicht hinein dürfen Handle-Listen und Empfangsenden — keine
+Kreise, wie bei Nachrichten. Der Widerruf sucht alle Listen mit ab: ein abgeschnittener Platz
+liefert bei `get` einen Grabstein. Eine Liste lebt, solange jemand ein Handle auf sie hat (auch in
+einer Nachricht); wird sie freigegeben, gibt sie ihren Inhalt ab. Die Verklemmungs-Suche zählt den
+Inhalt einer Liste zu dem, was ihr Halter (mit Leserecht) hat. Die Sicherung nimmt Listen samt Inhalt mit.
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
 hat — sonst blieben Waisen, die niemand mehr beenden kann. Dafür merkt sich jeder Task seine

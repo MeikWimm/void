@@ -1,0 +1,6 @@
+// erwartet: ist mehrdeutig
+import "hilfe/modul.vl";
+import "hilfe/modul2.vl";
+fn main() -> int {
+    return zahl();
+}

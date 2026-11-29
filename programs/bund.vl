@@ -1,0 +1,83 @@
+// bund — Handle-Listen (Etappe 16): Handles aufbewahren, mehr als die eigene Tabelle fasst.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog.
+//
+// Eine Handle-Liste ist ein Kernel-Objekt, das Handles hält — wie ein Schlüsselbund. Handles
+// selbst dürfen nie im Programmspeicher stehen (dort wären sie nur Zahlen, also fälschbar),
+// und die eigene Handle-Tabelle hat nur 32 Plätze. Eine Liste hält bis zu 256, mit Rechten
+// und Widerrufern, und sie ist selbst ein Handle: man kann sie einschränken und weitergeben.
+
+import "std.vl";
+
+const BOTEN: int = 40;
+buf post[64];
+
+fn eigene_handles() -> int {
+    let n: int = 0;
+    for i in 0..32 {
+        if !is_none(cap_at(i)) {
+            n += 1;
+        }
+    }
+    return n;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "  bund braucht den Katalog: run bund +katalog\n");
+        return 1;
+    }
+
+    // 1. Vierzig Sendeenden — so viele passen gar nicht in die eigene Tabelle
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let bund: handle = hlist(BOTEN);
+    for i in 0..BOTEN {
+        let bote: handle = restrict(tx, R_WRITE | R_TRANSFER);
+        hput(bund, i, bote);                // eine Kopie wandert in die Liste ...
+        drop(bote);                         // ... und unsere ist gleich wieder weg
+    }
+    drop(tx);
+    print(con, "  bund: ");
+    print_int(con, hlen(bund));
+    print(con, " Sendeenden in einer Liste, in der eigenen Tabelle nur ");
+    print_int(con, eigene_handles());
+    print(con, " Handles\n");
+
+    // 2. Nur zum Lesen weitergeben: bund_kind darf herausnehmen, aber nichts hineinlegen
+    let nur_lesen: handle = restrict(bund, R_READ | R_TRANSFER);
+    let k: handle = spawn(open(kat, "bund_kind"), con, uhr, nur_lesen);
+    drop(nur_lesen);
+    for _i in 0..3 {
+        let n: int = recv(rx, post, size(post));
+        print(con, "  bund: <- ");
+        write_bytes(con, post, n);
+        print(con, "\n");
+    }
+    print(con, "  bund: bund_kind endete mit Exit-Code ");
+    print_int(con, wait(k));
+    print(con, "\n");
+
+    // 3. Der Widerruf reicht bis in die Liste
+    let w: handle = revoker();
+    let fach: handle = hlist(1);
+    let geliehen: handle = wrap(con, w);
+    hput(fach, 0, geliehen);
+    drop(geliehen);
+    _ = revoke(w);
+    let zurueck: handle = hget(fach, 0);
+    if is_none(zurueck) {
+        print(con, "  bund: geliehene Konsole in einer Liste, Widerrufer umgelegt: hget liefert einen Grabstein\n");
+    }
+    drop(zurueck);
+    drop(fach);
+
+    // 4. Die Liste schließen: mit ihr gehen alle 40 Sendeenden — der Kanal hat keine Sender mehr
+    drop(bund);
+    if recv(rx, post, size(post)) == 0 - 1 {
+        print(con, "  bund: Liste geschlossen, mit ihr alle 40 Sendeenden: recv liefert -1\n");
+    }
+    return 0;
+}

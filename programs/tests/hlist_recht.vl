@@ -1,0 +1,9 @@
+// Etappe 16: hineinlegen braucht das Schreibrecht auf die Liste.
+
+fn main() -> int {
+    let l: handle = hlist(4);
+    let nur_lesen: handle = restrict(l, R_READ);
+    let uhr: handle = cap(1);
+    hput(nur_lesen, 0, uhr);
+    return 1;
+}

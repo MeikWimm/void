@@ -1,0 +1,6 @@
+// erwartet: Verweise (&) gibt es nur auf Strukturen
+var n: int;
+fn main() -> int {
+    let r: int = &n;
+    return r;
+}

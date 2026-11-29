@@ -7,12 +7,12 @@ import "std.vl";
 
 buf antwort[256];
 
-fn frage(con: handle, auftrag: handle, antworten: handle, text: str) {
+fn frage(con: handle, auftrag: handle, antworten: handle, frage_text: str) {
     print(con, "  kanal       -> ");
-    print(con, text);
+    print(con, frage_text);
     print(con, "\n");
     let rueckweg: handle = sender(antworten);
-    if send(auftrag, text, rueckweg) < 0 {  // Text + Handle in einer Nachricht
+    if send(auftrag, frage_text, rueckweg) < 0 {  // Text + Handle in einer Nachricht
         print(con, "  kanal: der Dienst empfängt nicht mehr\n");
         drop(rueckweg);
         return;

@@ -1,0 +1,97 @@
+// strukturen — VL 2.0 (Etappe 16): Strukturen, Felder, Ausschnitte, Verweise, for, Module.
+//
+// Strukturen und Felder liegen im Programmspeicher (var außerhalb von Funktionen): die VM
+// hat keinen Stapelspeicher. Funktionen bekommen sie über einen Verweis (&Planet) oder einen
+// Ausschnitt ([]int) — beides ist nur eine Adresse (und eine Länge), es wird nichts kopiert.
+// Jeder Zugriff planeten[i], xs[i], s[a..b] wird geprüft: daneben greifen bricht ab.
+
+import "std.vl";
+import "text.vl" as text;
+
+const PLANETEN: int = 8;
+
+struct Planet {
+    name: [12]byte,         // Platz für den Namen ...
+    namelen: int,           // ... und wie viel davon benutzt ist
+    abstand: int,           // mittlerer Abstand zur Sonne in Millionen km
+    monde: int,
+    bewohnt: bool,
+}
+
+var planeten: [PLANETEN]Planet;
+var anzahl: int;
+var abstaende: [PLANETEN]int;
+
+// Einen Planeten eintragen; das Ergebnis ist ein Verweis auf seinen Platz im Feld
+fn neu(name: str, abstand: int, monde: int) -> &Planet {
+    let p: &Planet = &planeten[anzahl];     // anzahl >= 8: Abbruch "Index außerhalb des Feldes"
+    anzahl += 1;
+    p.namelen = copy(p.name[..], name);
+    p.abstand = abstand;
+    p.monde = monde;
+    return p;
+}
+
+// Ein Teil eines Feldes ist ein Ausschnitt — als str zurückgegeben, ohne zu kopieren
+fn name_von(p: &Planet) -> str {
+    return text(p.name[0..p.namelen]);
+}
+
+fn summe(xs: []int) -> int {
+    let s: int = 0;
+    for i in 0..len(xs) {
+        s += xs[i];
+    }
+    return s;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    _ = neu("Merkur", 58, 0);
+    _ = neu("Venus", 108, 0);
+    let erde: &Planet = neu("Erde", 150, 1);
+    erde.bewohnt = true;
+    _ = neu("Mars", 228, 2);
+    _ = neu("Jupiter", 778, 95);
+
+    print(con, "  Planet     Abstand  Monde\n");
+    for i in 0..anzahl {
+        let p: &Planet = &planeten[i];
+        print(con, "  ");
+        print(con, name_von(p));
+        for _k in p.namelen..10 {
+            print(con, " ");
+        }
+        print_pad(con, p.abstand, 5);
+        print(con, " Mio km");
+        print_pad(con, p.monde, 4);
+        if p.bewohnt {
+            print(con, "  <- hier sind wir");
+        }
+        print(con, "\n");
+        abstaende[i] = p.abstand;
+    }
+    print(con, "  Summe der Abstände (ein Ausschnitt abstaende[0..");
+    print_int(con, anzahl);
+    print(con, "]): ");
+    print_int(con, summe(abstaende[0..anzahl]));
+    print(con, " Mio km, Größe einer Planet-Struktur: ");
+    print_int(con, size(planeten[0]));
+    print(con, " Bytes\n");
+
+    // Ein Modul mit Namen: text.word, text.to_int ... (import "text.vl" as text;)
+    let satz: str = "  void zählt 42 Planeten ";
+    let w: str = text.word(satz, 0);
+    let pos: int = text.skip_spaces(satz, 0) + len(w);
+    print(con, "  erstes Wort: \"");
+    print(con, w);
+    print(con, "\", das dritte ist eine Zahl: ");
+    let drittes: str = text.word(satz, text.word_end(satz, text.skip_spaces(satz, pos)));
+    print_int(con, text.to_int(drittes) + 1);
+    print(con, " - 1, ohne Ränder: \"");
+    print(con, text.trim(satz));
+    print(con, "\", hex: 0x");
+    print_hex(con, 48879);
+    print(con, "\n");
+    return 0;
+}

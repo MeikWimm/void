@@ -1,0 +1,5 @@
+// erwartet: Variable a kann nicht vom Typ [4]int sein
+fn main() -> int {
+    let a: [4]int = 0;
+    return a;
+}

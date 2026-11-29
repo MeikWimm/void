@@ -1,0 +1,11 @@
+// Etappe 16: ein Ausschnitt t[a..b] muss im Text liegen (0 <= a <= b <= len).
+
+fn mitte(s: str, a: int, b: int) -> str {
+    return s[a..b];
+}
+
+fn main() -> int {
+    let t: str = mitte("void", 1, 3);       // "oi"
+    let u: str = mitte(t, 1, 3);            // dahinter: Abbruch, auch wenn "void" weitergeht
+    return len(u);
+}

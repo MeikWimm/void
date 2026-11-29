@@ -12,6 +12,7 @@
 #include "blk.h"
 #include "disk.h"
 #include "ckpt.h"
+#include "hlist.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -30,7 +31,7 @@ enum {
     OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
     OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
-    OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82,
+    OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82, OP_LISTNEW = 0x83, OP_LISTPUT = 0x84,
 };
 
 volatile bool vm_preempt;
@@ -67,6 +68,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_CAPSLOT)         return "cap.slot";
     if (op == OP_CAPREVOKER)      return "cap.revoker";
     if (op == OP_CAPWRAP)         return "cap.wrap";
+    if (op == OP_LISTNEW)         return "list.new";
+    if (op == OP_LISTPUT)         return "list.put";
     return NULL;
 }
 
@@ -338,6 +341,8 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_CAPSLOT: POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;                       // [h] -> [Platz]
         case OP_CAPREVOKER: PUSH(VM_TYPE_H); break;                                      // [] -> [Widerrufer]
         case OP_CAPWRAP: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;       // [h, Widerrufer] -> [h']
+        case OP_LISTNEW: POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;                         // [n] -> [Liste]
+        case OP_LISTPUT: POP(VM_TYPE_H); POP(VM_TYPE_I); POP(VM_TYPE_H); break;        // [Liste, i, h] -> []
         case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
             if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
@@ -662,6 +667,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
         case KOBJ_CATALOG: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // open
         case KOBJ_CHANNEL: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;    // take, sender
         case KOBJ_DISK:    return op == 0 ? 0 : RIGHTS_UNKNOWN;                        // slice (Rechte bleiben)
+        case KOBJ_HLIST:   return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // get
         default:           return RIGHTS_UNKNOWN;
         }
     }
@@ -675,6 +681,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
     case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 || op == 3 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write, flush
     case KOBJ_CHECKPOINT: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;  // checkpoint, last
+    case KOBJ_HLIST:   return op == 0 ? 0 : RIGHTS_UNKNOWN;                                    // len
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -749,6 +756,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return disk_call(t, e, op, a, n, out);
     case KOBJ_CHECKPOINT:
         return ckpt_call(t, e, op, a, n, out);
+    case KOBJ_HLIST:
+        return hlist_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -815,7 +824,8 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         case OP_TRAP: {
             // Absichtlicher Abbruch mit Grund (z. B. von VL eingefügte Prüfungen)
             static const char *const why[] = { "trap", "Index außerhalb des Puffers", "abort() aufgerufen",
-                                               "Index außerhalb des Textes" };
+                                               "Index außerhalb des Textes", "Index außerhalb des Feldes",
+                                               "Bereich ungültig (a..b)" };
             return trap(t, im[0] < sizeof why / sizeof why[0] ? why[im[0]] : "trap", fr->func, pc);
         }
         case OP_NOP: break;
@@ -1027,8 +1037,9 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                 struct cap_entry *e;
                 why = lookup_for_op(t, h, true, im[0], &e);
                 if (why == NULL) {
-                    why = e->obj->type == KOBJ_DISK ? disk_callh(t, e, im[0], args, n, &out)
-                                                    : kobj_callh(t, e, im[0], args, n, &out);
+                    why = e->obj->type == KOBJ_DISK  ? disk_callh(t, e, im[0], args, n, &out)
+                        : e->obj->type == KOBJ_HLIST ? hlist_callh(t, e, im[0], args, n, &out)
+                                                     : kobj_callh(t, e, im[0], args, n, &out);
                 }
             }
             if (why == VM_WOULD_BLOCK) {
@@ -1131,6 +1142,23 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             t->sp--;
             S[t->sp - 1] = out;
+            break;
+        }
+        case OP_LISTNEW: {          // [n] -> [neue Handle-Liste mit n Plätzen]
+            const char *why;
+            cap_handle h = hlist_new(t, S[t->sp - 1], &why);
+            if (h == CAP_HANDLE_NONE) {
+                return trap(t, why, fr->func, pc);
+            }
+            S[t->sp - 1] = h;
+            break;
+        }
+        case OP_LISTPUT: {          // [Liste, i, h] -> []: Kopie von h in Platz i (das leere Handle leert ihn)
+            const char *why = hlist_put(t, S[t->sp - 3], S[t->sp - 2], S[t->sp - 1]);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp -= 3;
             break;
         }
         case OP_CAPSLOT: {

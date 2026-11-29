@@ -1,0 +1,9 @@
+// erwartet: enthält sich selbst
+struct A {
+    n: int,
+    a: [2]A,
+}
+var x: A;
+fn main() -> int {
+    return x.n;
+}

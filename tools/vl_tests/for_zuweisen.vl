@@ -1,0 +1,9 @@
+// erwartet: Variable der for-Schleife
+fn main() -> int {
+    let s: int = 0;
+    for i in 0..10 {
+        i = i + 1;
+        s += i;
+    }
+    return s;
+}

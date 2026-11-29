@@ -1,0 +1,6 @@
+// erwartet: unveränderlich
+fn main() -> int {
+    let s: str = "abc";
+    s[0] = 'x';
+    return len(s);
+}

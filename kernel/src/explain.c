@@ -16,6 +16,7 @@
 #include "cap.h"
 #include "task.h"
 #include "revoke.h"
+#include "hlist.h"
 #include "pci.h"
 #include "blk.h"
 #include "disk.h"
@@ -56,6 +57,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_TASKS]    = "Tasks ohne fork: der Scheduler",
     [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
     [PH_REVOKE]   = "Widerruf: Handles verleihen und zurücknehmen",
+    [PH_HLIST]    = "Handle-Listen: ein Schlüsselbund im Kernel",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
     [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
@@ -67,7 +69,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -213,6 +215,15 @@ static const char *const intros[PH_COUNT] = {
         "richten unterwegs, in notify-Bindungen. Auch Kopien von Kopien — restrict, spawn und send geben\n"
         "die Widerrufer mit, ein Handle kann sich nicht von ihnen lösen. Das Objekt verliert diese Verweise\n"
         "sofort; der alte Handle-Wert bleibt als Grabstein: is_none ist wahr, benutzen bricht ab.\n",
+    [PH_HLIST] =
+        "Handles dürfen nie im Programmspeicher stehen — dort wären sie nur Zahlen, und Zahlen kann man\n"
+        "fälschen. Bisher lebten sie deshalb nur in der Handle-Tabelle eines Tasks (32 Plätze) und in\n"
+        "Nachrichten. Eine HANDLE-LISTE ist ein Kernel-Objekt, das Handles aufbewahrt, wie ein Schlüssel-\n"
+        "bund (in KeyKOS und EROS heißt so etwas Node, in seL4 CNode): hlist(n) legt eine mit n Plätzen\n"
+        "an, hput(l, i, h) legt eine Kopie hinein (Schreibrecht auf l, Weitergaberecht auf h), hget(l, i)\n"
+        "holt eine Kopie in die eigene Tabelle (Leserecht). Die Liste ist selbst ein Handle: nur lesen\n"
+        "ergibt einen Bund zum Herausnehmen, nur schreiben einen Briefkasten. Der Widerruf reicht hinein,\n"
+        "die Sicherung nimmt sie mit. Listen in Listen und Empfangsenden darin gibt es nicht: keine Kreise.\n",
     [PH_PCI] =
         "Tastatur, Timer und APIC sind \"schon immer\" an festen Adressen. Alles andere steckt am PCI-Bus,\n"
         "und der Kernel muss erst nachsehen, was da ist: jedes Gerät hat einen Konfigurationsraum mit\n"
@@ -1154,6 +1165,51 @@ static void page_revoke(void) {
             rs->created, rs->revoked, rs->cut, rs->passes);
 }
 
+static void page_hlist(void) {
+    section("Live vorgeführt mit einer frischen Handle-Tabelle");
+    static struct cap_table t;
+    cap_table_clear(&t);
+    struct kobj *l = hlist_create(4);
+    struct kobj *w = revoker_create();
+    if (l == NULL || w == NULL) {
+        kprintf("  (kein Speicher)\n");
+        return;
+    }
+    cap_grant(&t, 0, kobj_console(), CAP_R_WRITE | CAP_R_TRANSFER);
+    cap_grant(&t, 1, kobj_clock(), CAP_R_READ);         // ohne Weitergaberecht
+    cap_grant(&t, 2, l, CAP_R_ALL);
+    cap_grant(&t, 3, w, CAP_R_ALL);
+    cap_handle con = cap_from_slot(&t, 0), uhr = cap_from_slot(&t, 1), lh = cap_from_slot(&t, 2);
+    show_handle("Konsole in Platz 0", con, &t);
+    show_handle("Handle-Liste (4 Plätze) in Platz 2", lh, &t);
+    const char *err = hlist_put_tab(&t, lh, 0, con);
+    kprintf("  hput(Liste, 0, Konsole)       %s\n", err ? err : "ok — die Liste hält jetzt eine Kopie");
+    err = hlist_put_tab(&t, lh, 1, uhr);
+    kprintf("  hput(Liste, 1, Uhr)           %s\n", err ? err : "ok");
+    err = hlist_put_tab(&t, lh, 2, lh);
+    kprintf("  hput(Liste, 2, Liste)         %s\n", err ? err : "ok");
+    const char *e2;
+    cap_handle k = cap_wrap(&t, con, w, &e2);
+    err = hlist_put_tab(&t, lh, 3, k);
+    kprintf("  hput(Liste, 3, wrap(Konsole)) %s\n", err ? err : "ok — die geliehene Kopie hängt am Widerrufer");
+    cap_drop(&t, con);
+    cap_drop(&t, k);
+    kprintf("  Konsole und Kopie in der Tabelle geschlossen — die Liste hält sie noch:\n");
+    cap_handle back = CAP_HANDLE_NONE;
+    err = hlist_get_tab(&t, lh, 0, &back);
+    show_handle("hget(Liste, 0)", back, &t);
+    revoke_now(w, &t);
+    cap_handle gone = CAP_HANDLE_NONE;
+    err = hlist_get_tab(&t, lh, 3, &gone);
+    show_handle("hget(Liste, 3) nach revoke", gone, &t);
+    cap_table_clear(&t);        // gibt die Liste frei — und mit ihr ihren Inhalt
+
+    const struct hlist_stats *hs = hlist_stats();
+    section("Bisher");
+    kprintf("  %lu Liste(n) angelegt, %lu freigegeben, %lu hput, %lu hget, %lu widerrufene Plätze\n",
+            hs->created, hs->freed, hs->puts, hs->gets, hs->cut);
+}
+
 static const char *task_state_name(enum task_state s) {
     switch (s) {
     case TASK_DONE:    return "fertig";
@@ -1261,6 +1317,7 @@ void explain_step(enum phase p) {
     case PH_TASKS:    page_tasks();    break;
     case PH_CHANNELS: page_tasks();    break;      // dieselbe Tabelle: jetzt mit kanal und grossdienst
     case PH_REVOKE:   page_revoke(); page_tasks(); break;
+    case PH_HLIST:    page_hlist(); page_tasks(); break;
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
     case PH_PERSIST:  page_persist();  break;
@@ -1505,6 +1562,9 @@ void explain_export(bool crashed) {
     const struct revoke_stats *rs = revoke_stats();
     jf(",\"revoke\":{\"created\":%lu,\"revoked\":%lu,\"cut\":%lu,\"passes\":%lu}", rs->created, rs->revoked,
        rs->cut, rs->passes);
+    const struct hlist_stats *hls = hlist_stats();
+    jf(",\"hlist\":{\"created\":%lu,\"freed\":%lu,\"puts\":%lu,\"gets\":%lu,\"cut\":%lu,\"alive\":%lu}",
+       hls->created, hls->freed, hls->puts, hls->gets, hls->cut, (uint64_t)hls->alive);
 
     // Etappe 4: Hardware, Interrupts, Zeit, Eingabe
     jf(",\"tsc_hz\":%lu", trace_tsc_hz());
