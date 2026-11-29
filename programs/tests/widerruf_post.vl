@@ -1,0 +1,45 @@
+// Etappe 13 (Funde aus Review und Test):
+//  1. sender() auf ein geliehenes Empfangsende liefert ein Sendeende an denselben Widerrufern.
+//  2. Unterwegs widerrufen, und die Tabelle hat nur noch Grabsteine frei: recv legt für jedes
+//     Handle der Nachricht einen EIGENEN Platz an — der Grabstein bleibt ein Grabstein.
+
+buf pb[8];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let rx: handle = channel();
+    let w0: handle = revoker();
+    let tx: handle = sender(wrap(rx, w0));
+    _ = revoke(w0);
+    if !is_none(tx) {
+        return 1;           // sender() wäre ein Weg am Widerruf vorbei
+    }
+    drop(tx);
+
+    let tx2: handle = sender(rx);
+    let w2: handle = revoker();
+    let fracht: handle = sender(channel());    // weitergebbar (die Konsole ist es hier nicht)
+    let k: handle = wrap(fracht, w2);
+    _ = send(tx2, "m", k, fracht);
+    drop(k);
+    let w: handle = revoker();
+    let i: int = 0;
+    while i < 32 - 10 {     // belegt: 9 Handles + 1 Grabstein (wrap(rx, w0))
+        _ = wrap(con, w);   // alle übrigen Plätze belegen ...
+        i = i + 1;
+    }
+    _ = revoke(w);          // ... und zu Grabsteinen machen: kein ganz freier Platz mehr
+    _ = revoke(w2);         // Handle 0 der wartenden Nachricht wird unterwegs widerrufen
+    if recv(rx, pb, size(pb)) != 1 {
+        return 2;
+    }
+    let b: handle = take(rx, 1);
+    let a: handle = take(rx, 0);
+    if kind(b) != T_CHANNEL || !is_none(a) {
+        return 3;
+    }
+    drop(a);
+    drop(b);
+    write(con, "widerruf_post: ok\n");
+    return 0;
+}

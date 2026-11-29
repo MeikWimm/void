@@ -107,7 +107,9 @@ bool         cap_grant_copy(struct cap_table *t, uint32_t slot, const struct cap
 /* Ein Handle als cap_ref herausnehmen (neue Verweise) — für Nachrichten und Bindungen. */
 void         cap_ref_from(struct cap_ref *r, const struct cap_entry *src);
 /* cap_ref in die Tabelle legen; die Verweise gehen an das Handle über. Leer: ein Grabstein. */
-cap_handle   cap_install_ref(struct cap_table *t, struct cap_ref *r);
+cap_handle   cap_install_ref(struct cap_table *t, struct cap_ref *r, uint32_t avoid);   // avoid: diese Plätze nicht
+/* Neues Handle auf o, das an denselben Widerrufern hängt wie like (sender: dieselbe Kanal-Seite). */
+cap_handle   cap_install_like(struct cap_table *t, struct kobj *o, uint32_t rights, const struct cap_entry *like);
 void         cap_ref_release(struct cap_ref *r);     // alle Verweise abgeben, r wird leer
 /* Hängt das Handle an Widerrufer w? */
 bool         cap_via_has(const struct kobj *const *via, uint8_t nvia, const struct kobj *w);

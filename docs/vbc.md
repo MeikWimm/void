@@ -192,7 +192,13 @@ dessen Sendeenden alle widerrufen sind, liefert beim Empfänger -1). Der alte Ha
 Operation bricht ab ("Handle wurde widerrufen"). Ein Task, der gerade über ein abgeschnittenes Handle
 wartet, wird geweckt; die wartende Anweisung läuft noch einmal und bricht dann ab. Ein Handle, das
 in einer Nachricht unterwegs widerrufen wird, kommt als Grabstein an (`take` liefert ihn).
-`cap.wrap` an einen umgelegten Widerrufer bricht ab. Der Widerrufer selbst ist ein gewöhnliches Handle:
+`sender()` auf ein geliehenes Empfangsende liefert ein Sendeende an denselben Widerrufern (es ist nur
+die andere Seite desselben Kanals). *Neue* Objekte, die man über ein geliehenes Handle bekommt — ein
+Programm aus `open`, ein Task aus `spawn` — hängen dagegen nicht daran: der Widerruf nimmt das
+geliehene Handle zurück, nicht, was man damit schon gemacht hat (Caretaker, keine "Membran").
+Wird der Platz eines Grabsteins neu vergeben (die Tabelle war voll), ist der alte Wert nur noch
+"geschlossen": dann bricht auch `cap.type` ab. Wrap mit einem Widerrufer, an dem das Handle schon
+hängt, kopiert nur. `cap.wrap` an einen umgelegten Widerrufer bricht ab. Der Widerrufer selbst ist ein gewöhnliches Handle:
 mit nur Leserecht kann man Handles an ihn hängen, aber ihn nicht umlegen.
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet

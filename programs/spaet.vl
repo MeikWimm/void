@@ -1,0 +1,32 @@
+// spaet — ein später Widerruf weckt einen Wartenden (Etappe 13, Fund aus dem Review).
+// Wir warten auf einen Kanal, dessen einziges Sendeende an einem Widerrufer hängt, den nur
+// "spaet_kind" hat — und das schläft erst eine Sekunde. Die Verklemmungs-Suche darf uns
+// solange nicht abbrechen: der Widerruf wird uns wecken (recv liefert dann -1).
+
+import "std.vl";
+
+buf post[8];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "  spaet braucht den Katalog: run spaet +katalog\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let w: handle = revoker();
+    let geliehen: handle = wrap(tx, w);
+    drop(tx);
+    let kind_: handle = spawn(open(kat, "spaet_kind"), w, uhr);
+    drop(w);
+    let n: int = recv(rx, post, size(post));
+    print(con, "  spaet: recv liefert ");
+    print_int(con, n);
+    print(con, "\n");
+    _ = wait(kind_);
+    drop(geliehen);
+    return 0;
+}

@@ -1,0 +1,8 @@
+// spaet_kind — schläft eine Sekunde und legt dann den Widerrufer um (Handle 0).
+
+fn main() -> int {
+    let uhr: handle = cap(1);
+    sleep(uhr, 1000);
+    _ = revoke(cap(0));
+    return 0;
+}

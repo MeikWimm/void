@@ -288,6 +288,7 @@ BOOT_PROGRAMS = [
     ("widerruf", r"abgebrochen Handle wurde widerrufen"),
     ("widerruf_um", r"abgebrochen cap\.wrap: dieser Widerrufer ist schon umgelegt"),
     ("widerruf_recht", r"abgebrochen Handle hat kein Schreibrecht"),
+    ("widerruf_post", r"beendet +Exit-Code 0"),
 ]
 
 
@@ -458,7 +459,7 @@ def t_kreis(vm):
 
 WIDERRUF_LINES = [
     r"widerruf: verleihe die Konsole an leiher",
-    r"leiher: ich darf schreiben \(1\)",
+    r"leiher: ich darf schreiben\n",
     r"enkel:  ich auch",
     r"widerruf: Widerrufer 1 umgelegt",
     r"\[Task \d+ enkel\.vbc abgebrochen: Handle wurde widerrufen\]",
@@ -502,6 +503,12 @@ def t_widerruf(vm):
     check_widerruf(t)
     if "[widerruf beendet, Exit-Code 0" not in t:
         raise Failed("widerruf endete in der Shell nicht normal: %r" % t[-600:])
+    # ein später Widerruf weckt einen Wartenden — die Verklemmungs-Suche darf ihn nicht vorher abbrechen
+    b2 = len(vm.text())
+    vm.line("run spaet +katalog", timeout=30)
+    t2 = vm.text()[b2:]
+    if "spaet: recv liefert -1" not in t2 or "Verklemmung" in t2:
+        raise Failed("spaet: %r" % t2[-600:])
     # nichts ist übrig: keine Tasks außer der Shell
     vm.line("ps")
     t = vm.text()[before:]

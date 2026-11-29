@@ -218,9 +218,11 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         // Handles in die eigene Tabelle übernehmen; "take(i)" gibt sie dem Programm
         t->inbox_n = m->nh;
         t->inbox_from = e->obj;
+        uint32_t used = 0;      // Plätze dieser Nachricht: ein eben angelegter Grabstein bleibt stehen
         for (uint8_t i = 0; i < m->nh; i++) {
             // der Verweis der Nachricht geht an das neue Handle über (unterwegs widerrufen: Grabstein)
-            t->inbox[i] = cap_install_ref(&t->caps, &m->h[i]);
+            t->inbox[i] = cap_install_ref(&t->caps, &m->h[i], used);
+            used |= 1u << (t->inbox[i] & 0xFF);
         }
         c->head = (c->head + 1) % QUEUE;
         c->count--;
@@ -257,8 +259,10 @@ const char *chan_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
     if (op == 2 && n == 0) {                        // sender(): neues Sendeende zu diesem Kanal
         bool was_alive = c->tx_alive;
         c->tx_alive = true;
-        // Sendeenden erben das Weitergaberecht vom Empfangsende — nie mehr Rechte als man hat
-        *out = cap_install(&t->caps, &c->tx, CAP_R_WRITE | (e->rights & CAP_R_TRANSFER));
+        // Sendeenden erben das Weitergaberecht vom Empfangsende — nie mehr Rechte als man hat —
+        // und seine Widerrufer: ein Sendeende ist nur eine andere Seite desselben Kanals
+        // (sonst holte sich, wer ein geliehenes Empfangsende hat, ein unwiderrufliches Sendeende)
+        *out = cap_install_like(&t->caps, &c->tx, CAP_R_WRITE | (e->rights & CAP_R_TRANSFER), e);
         if (*out == CAP_HANDLE_NONE) {
             c->tx_alive = was_alive;
             return "Handle-Tabelle ist voll";

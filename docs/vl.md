@@ -133,7 +133,9 @@ _ = revoke(w);          // leiher — und jeder, dem leiher die Konsole weiterge
 
 Danach ist das geliehene Handle beim Empfänger ein *Grabstein*: `is_none` ist wahr, benutzen
 bricht ab ("Handle wurde widerrufen"). Wer vorsichtig ist, prüft vorher mit `is_none`.
-Kopien (`restrict`, `spawn`, `send`) hängen immer an denselben Widerrufern wie das Original.
+Kopien (`restrict`, `spawn`, `send`, auch `sender` auf ein geliehenes Empfangsende) hängen
+immer an denselben Widerrufern wie das Original. Was man mit einem geliehenen Handle *Neues*
+bekommt — ein Programm aus `open`, einen Task aus `spawn` — gehört einem selbst.
 
 ### Auf mehrere Dinge warten
 

@@ -178,7 +178,9 @@ nachvollziehen oder ändern kann.
 | 12 | Die Shell beendet beim Ende eines Jobs, was er noch laufen hat: ein Job ist ein ganzer Baum | ein Waisen-Task, der die Tastatur liest, konnte die Shell sonst für immer aussperren (Test-Fund) |
 | 12 | `notify` auf einen Task braucht das Schreibrecht | eine neue Bindung ersetzt die alte; wer nur zusehen darf, soll fremde Bestellungen nicht löschen können |
 | 13 | Widerruf: jedes Handle merkt sich seine Widerrufer (höchstens 4); beim Umlegen sucht der Kernel einmal alles ab (Tabellen, Nachrichten, Bindungen) | kein Weiterleitungs-Objekt wie in E: jeder Zugriff bliebe gleich schnell, und das Objekt verliert die Verweise sofort (ein Kanal ohne Sender liefert -1) |
-| 13 | Kopien nehmen ihre Widerrufer immer mit (`restrict`, `spawn`, `send`, `notify`) | sonst wäre jede Kopie ein Weg am Widerruf vorbei |
+| 13 | Kopien nehmen ihre Widerrufer immer mit (`restrict`, `spawn`, `send`, `notify`), ebenso `sender()` auf ein geliehenes Empfangsende | sonst wäre jede Kopie ein Weg am Widerruf vorbei — `sender()` war einer (Review-Fund) |
+| 13 | Neue Objekte aus einem geliehenen Handle (`open` → Programm, `spawn` → Task) hängen nicht an dessen Widerrufern | klassischer Caretaker, keine „Membran“: zurückgenommen wird das Verliehene, nicht was damit schon entstanden ist; eine Membran müsste jedes Ergebnis jeder Operation einwickeln |
+| 13 | Die Verklemmungs-Suche zählt Halter eines passenden Widerrufers als mögliche Wecker | sonst brach sie einen Task ab, den ein späteres `revoke` noch geweckt hätte (Review-Fund) |
 | 13 | Ein widerrufenes Handle bricht beim Benutzen ab, ist aber für `is_none` leer | void hat keinen einheitlichen Fehler-Rückgabewert für alle Operationen; wer vorsichtig ist, prüft vorher (`leiher` tut das, `enkel` nicht) |
 | 13 | Grabstein statt sofort freier Platz: der alte Wert meldet „widerrufen“, bis der Platz neu gebraucht wird | ein rätselhaftes „geschlossen“ wäre schwer zu verstehen — wer abbricht, soll erfahren, warum |
 | 13 | Wer über ein abgeschnittenes Handle wartet, wird geweckt und bricht dann ab | sonst zeigte er auf ein Objekt, das gerade freigegeben wird — und wartete für immer |

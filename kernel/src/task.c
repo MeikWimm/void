@@ -547,6 +547,8 @@ static bool wakeable(struct task *t) {
  *                         macht daraus ein Sendeende) — oder sein Ende ist per notify an C gebunden
  *     send  auf Kanal C   jemand hält das Empfangsende von C
  *     wait  auf Task K    K ist lebendig
+ *     immer               (Etappe 13) er hält einen Widerrufer mit Schreibrecht, an dem ein Handle
+ *                         des Wartenden hängt — oder ein Handle auf dessen Gegenstück: umlegen weckt
  *
  * Wer übrig bleibt, wartet für immer — egal, was die anderen tun. Ein Task, der nur schläft, hilft
  * dem nicht (er hält ja kein Sendeende). Handles sind das Einzige, womit man jemanden wecken kann:
@@ -576,6 +578,34 @@ static bool is_live_state(const struct task *t) {
     return t->state == TASK_READY || t->state == TASK_BLOCKED;
 }
 
+/* Etappe 13: kann w einen dieser Widerrufer umlegen (Schreibrecht)? */
+static bool can_revoke(const struct task *w, struct kobj *const *via, uint8_t nvia) {
+    for (uint8_t i = 0; i < nvia; i++) {
+        if (caps_hold(w, via[i], CAP_R_WRITE)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Kann w ein Handle auf o (das Gegenstück, auf das b wartet) irgendwo wegwiderrufen? Dann endet
+   der Kanal vielleicht — ein Warten auf ihn ist nicht hoffnungslos. (Großzügig geschätzt.) */
+static bool can_revoke_any(const struct task *w, const struct kobj *o) {
+    for (int k = 0; k < MAX_TASKS; k++) {
+        const struct task *x = &tasks[k];
+        if (!is_live_state(x)) {
+            continue;
+        }
+        for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+            const struct cap_entry *e = &x->vm->caps.e[s];
+            if (e->obj == o && can_revoke(w, (struct kobj *const *)e->via, e->nvia)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /* Kann ein Task aus "helpers" den blockierten Task b wecken? (b selbst zählt nie mit) */
 static bool can_wake(struct task *b, const bool *helpers) {
     struct kobj *o = b->vm->block_obj;
@@ -583,6 +613,17 @@ static bool can_wake(struct task *b, const bool *helpers) {
         struct task *w = &tasks[i];
         if (!helpers[i] || w == b || !is_live_state(w)) {
             continue;
+        }
+        // Etappe 13: legt w einen Widerrufer um, an dem ein Handle von b hängt, wird b geweckt
+        for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+            const struct cap_entry *e = &b->vm->caps.e[s];
+            if (e->obj != NULL && can_revoke(w, (struct kobj *const *)e->via, e->nvia)) {
+                return true;
+            }
+        }
+        if ((b->vm->block == BLOCK_RECV && can_revoke_any(w, chan_tx_of(o))) ||
+            (b->vm->block == BLOCK_SEND && can_revoke_any(w, chan_rx_of(o)))) {
+            return true;
         }
         switch (b->vm->block) {
         case BLOCK_WAIT:

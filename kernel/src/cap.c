@@ -67,19 +67,24 @@ static void get_all(struct kobj *o, struct kobj *const *via, uint8_t nvia) {
     }
 }
 
-/* Freier Platz: zuerst ganz freie, dann Grabsteine (deren alter Wert meldet sonst "widerrufen"). */
-static int free_slot(const struct cap_table *t) {
+/* Freier Platz: zuerst ganz freie, dann Grabsteine (deren alter Wert meldet sonst "widerrufen").
+   avoid: Plätze, die nicht in Frage kommen (Bit s = Platz s) — recv legt mehrere Handles an. */
+static int free_slot_avoid(const struct cap_table *t, uint32_t avoid) {
     for (uint32_t s = 0; s < CAP_SLOTS; s++) {
-        if (t->e[s].obj == NULL && !t->e[s].revoked) {
+        if (t->e[s].obj == NULL && !t->e[s].revoked && !(avoid & (1u << s))) {
             return (int)s;
         }
     }
     for (uint32_t s = 0; s < CAP_SLOTS; s++) {
-        if (t->e[s].obj == NULL) {
+        if (t->e[s].obj == NULL && !(avoid & (1u << s))) {
             return (int)s;
         }
     }
     return -1;
+}
+
+static int free_slot(const struct cap_table *t) {
+    return free_slot_avoid(t, 0);
 }
 
 bool cap_grant(struct cap_table *t, uint32_t slot, struct kobj *o, uint32_t rights) {
@@ -113,6 +118,10 @@ static cap_handle install(struct cap_table *t, struct kobj *o, uint32_t rights, 
 
 cap_handle cap_install(struct cap_table *t, struct kobj *o, uint32_t rights) {
     return install(t, o, rights, NULL, 0);
+}
+
+cap_handle cap_install_like(struct cap_table *t, struct kobj *o, uint32_t rights, const struct cap_entry *like) {
+    return install(t, o, rights, like->via, like->nvia);
 }
 
 cap_handle cap_from_slot(const struct cap_table *t, uint32_t slot) {
@@ -168,16 +177,19 @@ cap_handle cap_wrap(struct cap_table *t, cap_handle h, struct kobj *w, const cha
     if (*err != NULL) {
         return CAP_HANDLE_NONE;
     }
-    if (e->nvia == CAP_VIA) {
-        *err = "cap.wrap: das Handle hängt schon an 4 Widerrufern (mehr gibt es nicht)";
-        return CAP_HANDLE_NONE;
-    }
     struct kobj *via[CAP_VIA];
-    for (uint8_t i = 0; i < e->nvia; i++) {
+    uint8_t nvia = e->nvia;
+    for (uint8_t i = 0; i < nvia; i++) {
         via[i] = e->via[i];
     }
-    via[e->nvia] = w;
-    cap_handle n = install(t, e->obj, e->rights, via, e->nvia + 1);
+    if (!cap_via_has((const struct kobj *const *)via, nvia, w)) {     // hängt es schon daran: nur kopieren
+        if (nvia == CAP_VIA) {
+            *err = "cap.wrap: das Handle hängt schon an 4 Widerrufern (mehr gibt es nicht)";
+            return CAP_HANDLE_NONE;
+        }
+        via[nvia++] = w;
+    }
+    cap_handle n = install(t, e->obj, e->rights, via, nvia);
     if (n == CAP_HANDLE_NONE) {
         *err = "Handle-Tabelle ist voll";
     }
@@ -246,8 +258,8 @@ void cap_ref_from(struct cap_ref *r, const struct cap_entry *src) {
     get_all(src->obj, src->via, src->nvia);
 }
 
-cap_handle cap_install_ref(struct cap_table *t, struct cap_ref *r) {
-    int s = free_slot(t);
+cap_handle cap_install_ref(struct cap_table *t, struct cap_ref *r, uint32_t avoid) {
+    int s = free_slot_avoid(t, avoid);
     if (s < 0) {
         return CAP_HANDLE_NONE;
     }
