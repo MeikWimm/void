@@ -513,6 +513,7 @@ struct vm_task *vm_task_new(struct vm_module *m) {
     t->disk_slot = -1;
     t->mem = kzalloc(m->mem_size ? m->mem_size : 1);
     t->mem_size = m->mem_size;
+    t->mem_cap = m->mem_size;
     t->stack = kzalloc(sizeof(uint64_t) * VM_STACK_SLOTS);
     t->frames = kmalloc(sizeof(struct vm_frame) * VM_MAX_FRAMES);
     t->ctl = kmalloc(sizeof(struct vm_ctl) * VM_MAX_CTL);

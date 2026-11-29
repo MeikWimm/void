@@ -131,6 +131,7 @@ cap_handle chan_new(struct vm_task *t, const char **err) {
     c->next = all;
     if (all != NULL) all->prev = c;
     all = c;
+    t->last_err[0] = '\0';
     return h;
 }
 

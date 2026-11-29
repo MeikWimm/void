@@ -26,7 +26,7 @@
 #define FLAG_EMPTY   1          // die Welt war zu Ende: frisch starten
 #define END_MARK     0x454E4445u    // "EDNE" am Ende des Inhalts
 #define MAX_OBJECTS  1024
-#define MAX_BYTES    (4u << 20) // höchstens 4 MiB pro Sicherung (16 Tasks à 64 KiB passen weit hinein)
+#define MAX_BYTES    (16u << 20) // höchstens 16 MiB pro Sicherung (Etappe 17: Programme wachsen)
 
 struct header {
     char     magic[8];
@@ -58,6 +58,10 @@ struct kobj *kobj_checkpoint(void) {
 
 const struct ckpt_stats *ckpt_stats(void) {
     return &st;
+}
+
+uint64_t ckpt_capacity(void) {
+    return st.enabled ? cap_bytes : 0;
 }
 
 bool ckpt_available(void) {
@@ -722,6 +726,10 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
     hlist_ckpt_load(r);
     bank_ckpt_load(r, rd.objs, nobjs);
     st.restored_tasks = task_ckpt_load(r);
+    bank_ckpt_check(r, rd.objs, nobjs);     // Etappe 17: Baum der Bänke und Abrechnungen stimmig?
+    if (!r->bad) {
+        bank_ckpt_recount();
+    }
     event_ckpt_load(r);
     if (!r->bad && ckpt_r32(r) != END_MARK) {
         ckpt_fail(r, "Ende-Marke fehlt");

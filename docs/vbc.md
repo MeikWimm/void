@@ -151,9 +151,9 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Sicherung | 0 | `checkpoint` | – | die ganze Welt sichern (wartet): 1 gesichert; 2 = die Welt wurde aus genau dieser Sicherung wiederhergestellt (nach einem Neustart kommt der Task hier mit 2 heraus); -1 ging nicht (braucht Schreibrecht) |
 | Sicherung | 1 | `last` | – | Nummer der letzten Sicherung (0 = noch keine) |
 | Speicherbank | 0 | `limit` | – | Grenze in Bytes (Leserecht) |
-| Speicherbank | 1 | `used` | – | so viel ist aus ihr bezahlt, samt Reservierungen der Unter-Bänke (Leserecht) |
+| Speicherbank | 1 | `used` | – | so viel ist aus ihr und ihren Unter-Bänken bezahlt (Leserecht) |
 | Speicherbank | 2 | `destroy` | – | alles aus ihr endet: Anzahl beendeter Tasks; -1 = die eigene Bank des Aufrufers oder eine darüber (Schreibrecht) |
-| Speicherbank | callh 0 | `sub` | bytes | Unter-Bank: reserviert bytes (plus Verwaltung); das leere Handle, wenn es nicht reicht (Schreibrecht) |
+| Speicherbank | callh 0 | `sub` | bytes | Unter-Bank mit der Grenze bytes (mehr als die eigene Grenze wird gekürzt; eine Obergrenze, keine Reservierung); das leere Handle, wenn nicht einmal ihre Verwaltung passt (Schreibrecht) |
 | Handle-Liste | 0 | `len` | – | Anzahl Plätze; braucht kein Recht |
 | Handle-Liste | callh 0 | `get` | i | Kopie des Handles in Platz i in der eigenen Tabelle (Leserecht; leerer Platz: das leere Handle, widerrufener: ein Grabstein); Platz außerhalb oder Tabelle voll: Abbruch |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
@@ -232,13 +232,21 @@ Inhalt einer Liste zu dem, was ihr Halter (mit Leserecht) hat. Die Sicherung nim
 Handle-Listen, Widerrufer, Programme aus `open` — ist aus der Bank bezahlt, in der er läuft (die
 seines Erzeugers, oder die bei `task.spawnb` angegebene). Ist sie voll, liefern `chan.new`,
 `cap.revoker`, `list.new`, `open`, `task.spawn` und `sub` das leere Handle (Grund: `err.text`), `mem.grow` -1.
-`destroy` beendet alle Tasks, die aus der Bank (oder einer Unter-Bank) bezahlt sind, und schneidet
-jedes Handle auf ihre übrigen Objekte ab — in allen Tabellen, Nachrichten, Listen und Bindungen,
-genau wie der Widerruf; Widerrufer aus der Bank werden dabei umgelegt. Danach ist nichts mehr übrig,
-und der Speicher geht an die Bank darüber zurück. Die eigene Bank (oder eine darüber) kann man nicht
+Eine Unter-Bank ist eine Obergrenze: was aus ihr bezahlt wird, zählt in ihr und in allen Bänken
+darüber, und es passt nur, wenn es in jede davon passt.
+`destroy` beendet zuerst alle Tasks, die aus der Bank (oder einer Unter-Bank) bezahlt sind, und
+schneidet dann jedes Handle auf ihre übrigen Objekte ab — in allen Tabellen, Nachrichten, Listen und
+Bindungen, genau wie der Widerruf; Widerrufer aus der Bank werden dabei umgelegt. Danach kann kein
+Programm mehr etwas davon benutzen, und der Speicher geht zurück (hält der Kernel selbst noch einen
+Verweis — das Programm eines Tasks aus einer anderen Bank —, bleibt dieses Objekt abgerechnet, bis
+der Verweis endet). Die eigene Bank (oder eine darüber) kann man nicht
 zerstören (-1): das wäre Selbstmord mitten in einer Anweisung. Ein Handle auf eine Bank zu schließen
-zerstört sie nicht — sie lebt, solange etwas aus ihr bezahlt ist. Die Wurzel-Bank (drei Viertel des
-freien Speichers beim Start) hat nur die erste Shell (Platz 7, nicht weitergebbar).
+zerstört sie nicht — sie lebt, solange etwas aus ihr bezahlt ist. Die Wurzel-Bank hat nur die erste
+Shell (Platz 7, nicht weitergebbar). Sie ist drei Viertel des freien Speichers beim Start groß — wird
+gesichert, aber höchstens so groß, wie eine Sicherung fassen kann (90 % davon plus ein Task): so passt
+die Welt immer hinein. `mem.grow` legt Speicher in Verdopplungen an (bezahlt wird nur, was benutzbar
+ist). Nicht über Bänke begrenzt sind die 16 Task-Plätze und die 8192 Plätze aller Handle-Listen
+zusammen — ein Job kann sie belegen, bis er endet.
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
 hat — sonst blieben Waisen, die niemand mehr beenden kann. Dafür merkt sich jeder Task seine

@@ -1,0 +1,14 @@
+// Lauftest Etappe 17 (Fund aus dem Review): new und grow() zusammen — new darf nie Speicher
+// vergeben, den das Programm sich selbst mit grow() geholt hat.
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let a: []int = new [1]int;          // a liegt am Anfang der ersten gewachsenen Seite
+    _ = grow(1);                        // die zweite Seite holt das Programm sich selbst
+    let b: []int = new [1000]int;
+    // b muss hinter der selbst geholten Seite liegen: mindestens 2 Seiten hinter a
+    print_int(con, (addr(b) - addr(a)) / PAGE);
+    print(con, "\n");
+    return 0;
+}

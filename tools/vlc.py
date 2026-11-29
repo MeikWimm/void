@@ -743,10 +743,12 @@ BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CO
 TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE, TRAP_KIND = 1, 3, 4, 5, 6
 RET2 = "g___ret2"       # zweiter Rückgabewert (Länge), wenn eine Funktion str oder []T zurückgibt
 HEAP = "g___heap"       # Etappe 17: hier beginnt der freie Teil des gewachsenen Speichers (0 = noch nie benutzt)
+HEAPEND = "g___heapend" # ... und so groß war der Speicher nach dem letzten new (sonst hat grow() dazwischen gewachsen)
 GROW_MAX = 16 << 20     # so groß darf ein Programmspeicher höchstens werden (kernel/include/bank.h)
 # Die Hilfsfunktion für new [n]T: bytes -> Adresse (8-Byte-ausgerichtet) oder -1. Holt sich mit
 # mem.grow so viele Seiten, wie fehlen — bezahlt aus der eigenen Speicherbank. Freigegeben wird
-# nichts: der Speicher gehört dem Task, bis er endet.
+# nichts: der Speicher gehört dem Task, bis er endet. Hat das Programm zwischendurch selbst mit grow()
+# Speicher geholt, gehört der ihm: dann geht es hinter dem jetzigen Ende weiter (Fund aus dem Review).
 ALLOC_FN = """func __alloc (bytes: i) -> i
   local p: i
   local ende: i
@@ -759,8 +761,11 @@ ALLOC_FN = """func __alloc (bytes: i) -> i
   end
   push %s
   load64
-  local.tee p
-  eqz
+  local.set p
+  push %s
+  load64
+  mem.size
+  ne
   if
   mem.size
   push 7
@@ -798,9 +803,12 @@ ALLOC_FN = """func __alloc (bytes: i) -> i
   push %s
   local.get ende
   store64
+  push %s
+  mem.size
+  store64
   local.get p
 endfunc
-""" % (GROW_MAX, HEAP, HEAP)
+""" % (GROW_MAX, HEAP, HEAPEND, HEAP, HEAPEND)
 
 
 # ============================================================ Module und Namen
@@ -1222,6 +1230,7 @@ class Compiler:
             out.append("data %s zero 8" % RET2)
         if self.uses_alloc:
             out.append("data %s zero 8" % HEAP)
+            out.append("data %s zero 8" % HEAPEND)
         for b, name in self.strings.items():
             if name in used:
                 out.append('data %s "%s"' % (name, "".join(

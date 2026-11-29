@@ -73,7 +73,9 @@ cap_handle revoke_new(struct vm_task *t, const char **err) {
         bank_uncharge(revoker_charge(w));
         kfree(w->data);
         *err = "cap.revoker: Handle-Tabelle ist voll";
+        return h;
     }
+    t->last_err[0] = '\0';
     return h;
 }
 

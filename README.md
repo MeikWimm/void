@@ -49,7 +49,7 @@ make check-vl     # nur den VL-Compiler prüfen (ohne QEMU, ein paar Sekunden)
 make disk-reset   # die Platte build/disk.img leeren
 ```
 
-Seit Etappe 14 hängt `make run` eine Platte an: `build/disk.img` (8 MiB, virtio-blk). Sie bleibt
+Seit Etappe 14 hängt `make run` eine Platte an: `build/disk.img` (seit Etappe 17 64 MiB, virtio-blk; eine ältere 8-MiB-Platte geht weiter, `make disk-reset` legt eine neue an). Sie bleibt
 zwischen zwei Starts erhalten — `run notiz +platte +lesen` in der Shell speichert eine Notiz, die
 nach dem nächsten `make run` noch da ist. `make clean` löscht sie mit. Die Tests bekommen jeweils
 eine eigene, frische Platte.
@@ -259,9 +259,14 @@ nachvollziehen oder ändern kann.
 | 17 | Programme wachsen in ihrem eigenen Speicher (wie `memory.grow` in WebAssembly), nicht über Speicher-Objekte | entschieden: Zugriffe bleiben gewöhnliche Lade- und Speicherbefehle mit derselben Grenzprüfung; nur die Grenze rückt |
 | 17 | Abschneiden beim Zerstören über dieselbe Suche wie beim Widerruf (`revoke_cut` mit `cap_cut`: an einem Widerrufer hängend ODER auf ein bestimmtes Objekt) | ein Objekt einer zerstörten Bank verschwindet genau so wie ein widerrufenes Handle — Grabsteine, Aufwecken der Wartenden, Verweise freigeben: alles schon da |
 | 17 | Jede Abrechnung hält einen Verweis auf ihre Bank; ein geschlossenes Bank-Handle zerstört nichts | sonst endete ein Job, sobald die Shell versehentlich sein Bank-Handle schließt; zerstört wird nur ausdrücklich |
-| 17 | Unter-Bänke reservieren ihre Grenze sofort in der Bank darüber | einfach und ehrlich: was eine Unter-Bank hat, kann ihr niemand mehr wegnehmen; Überbuchen gibt es nicht |
+| 17 | Unter-Bänke sind Obergrenzen, keine Reservierungen: was aus ihnen bezahlt wird, zählt in allen Bänken darüber | zuerst reservierten sie ihre Grenze sofort — dann passten in die Wurzel (so groß wie eine Sicherung) kaum Jobs, und eine zerstörte Bank hielt ihre ganze Reservierung fest, solange jemand ein Handle hatte (Funde aus Review und Test). So macht es auch EROS |
+| 17 | Die Wurzel-Bank ist höchstens so groß, wie eine Sicherung fassen kann (90 % plus ein Task); `make run` hat dafür seit Etappe 17 eine 64-MiB-Platte | ein Job mit gewachsenem Speicher ließ sonst jede Sicherung scheitern — für alle (Fund aus Review und Test). Eine alte 8-MiB-Platte geht weiter (Wurzel ~1,9 MiB); `make disk-reset` legt eine neue an |
+| 17 | `bank_destroy` beendet zuerst die Tasks, dann erst schneidet es Handles ab | mit den Tasks schließen sich ihre Handles, und was nur sie hielten, ist weg, ohne die Welt abzusuchen — vorher hielten 7000 Widerrufer in Listen den Rechner Sekunden lang an (Fund aus dem Test) |
+| 17 | `mem.grow` legt in Verdopplungen an, bezahlt wird nur der benutzbare Teil | Seite für Seite zu wachsen kopierte sonst jedes Mal alles um (quadratisch) und verbrauchte Adressraum im Kernel-Heap (Funde aus Review und Test) |
+| 17 | Beim Laden einer Sicherung wird der Baum der Bänke geprüft (Tiefe nimmt nach oben streng ab, jede Bank und jeder laufende Task ist bezahlt), erst dann zählen die Abrechnungen | eine verfälschte Sicherung konnte sonst Kreise einschleusen, an denen sich der Kernel aufhängt (Fund aus dem Review) |
+| 17 | Task-Plätze (16) und die Plätze aller Handle-Listen (8192) begrenzen Bänke nicht | beide sind feste Tabellen, kein Speicher; ein Job kann sie belegen, bis er endet — dann gibt die Bank sie mit zurück |
 | 17 | Die eigene Bank (oder eine darüber) lässt sich nicht zerstören (-1) | der Aufrufer müsste sich mitten in seiner Anweisung selbst beenden |
 | 17 | Bank voll: das leere Handle (wie Etappe 11), `mem.grow` -1, `new [n]T` ein Ausschnitt der Länge 0 | an einer vollen Bank ist nicht das Programm schuld — es soll es erfahren und entscheiden können |
 | 17 | `new [n]T` gibt nichts einzeln frei; der Speicher gehört dem Task, bis er endet | eine Freiliste wäre ein eigenes kleines Projekt — und die Bank sorgt schon dafür, dass niemand mehr bekommt, als er darf |
-| 17 | Die Wurzel-Bank hat drei Viertel des freien Speichers beim Start; der Rest bleibt dem Kernel | Treiber, Sicherungen und der Kernel-Heap selbst brauchen auch noch etwas, wenn alle Bänke voll sind |
+| 17 | Die Wurzel-Bank hat höchstens drei Viertel des freien Speichers beim Start; der Rest bleibt dem Kernel | Treiber, Sicherungen und der Kernel-Heap selbst brauchen auch noch etwas, wenn alle Bänke voll sind |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

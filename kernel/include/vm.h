@@ -87,6 +87,7 @@ struct vm_task {
     struct vm_module *mod;
     uint8_t          *mem;
     uint32_t          mem_size;         // Etappe 17: kann wachsen (mem.grow), anfangs die des Programms
+    uint32_t          mem_cap;          // so viel ist angelegt (wächst in Verdopplungen: weniger Umkopieren)
     uint64_t         *stack;
     uint32_t          sp;
     struct vm_frame  *frames;

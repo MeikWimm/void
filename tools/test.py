@@ -628,7 +628,8 @@ def t_vl2(vm):
 
 
 def check_speicher(t):
-    for want in (r"speicher: Unter-Bank mit 256 KiB aus unserer Bank",
+    for want in (r"speicher: Unter-Bank mit 256 KiB aus unserer Bank — eine Obergrenze",
+                 r"speicher: die Bank des Jobs ist voll: 2\d\d KiB von 256 KiB — in unserer zählt das mit: 2\d\d KiB mehr belegt",
                  r"speicher: <- fresser: \d+ Felder zu 32 KiB, dann war die Bank voll",
                  r"speicher: Bank zerstört — 1 Task beendet \(fresser: Zustand 3\), sein Kanal ist weg: is_none = wahr",
                  r"speicher: in unserer Bank wieder 0 KiB mehr als vorher belegt — nichts ist übrig"):
@@ -673,11 +674,11 @@ def t_speicher(vm):
     vm.line("run anbau &")
     time.sleep(1.5)
     t = out(vm, "speicher")
-    if not re.search(r"\[1\] uhrwerk: \d+ von 4096 KiB", t) or not re.search(r"\[2\] anbau: (\d+) von 4096 KiB", t):
+    if not re.search(r"\[1\] uhrwerk: \d+ von \d+ KiB", t) or not re.search(r"\[2\] anbau: (\d+) von \d+ KiB", t):
         raise Failed("speicher zeigt die Bänke der Jobs nicht: %r" % t)
     if int(re.search(r"\[2\] anbau: (\d+) von", t).group(1)) < 160:
         raise Failed("anbau: der gewachsene Speicher zählt nicht in seiner Bank: %r" % t)
-    if not re.search(r"\[1\] uhrwerk  läuft seit \d+ ms, Speicher \d+ von 4096 KiB", out(vm, "jobs")):
+    if not re.search(r"\[1\] uhrwerk  läuft seit \d+ ms, Speicher \d+ von \d+ KiB", out(vm, "jobs")):
         raise Failed("jobs zeigt den Speicher nicht")
     vm.line("kill 1")
     vm.line("kill 2")
@@ -709,7 +710,7 @@ def t_welt_anbau(vm):
             raise Failed("anbau nach dem Laden: Takt %s (vorher %d), %s KiB (vorher %d)" % (
                 m.group(1), takt, m.group(2), size))
         t = out(vm2, "speicher")
-        if not re.search(r"\[1\] anbau: (\d+) von 4096 KiB", t):
+        if not re.search(r"\[1\] anbau: (\d+) von \d+ KiB", t):
             raise Failed("die Bank des Jobs ist nach dem Laden weg: %r" % t)
         vm2.line("kill 1")
         time.sleep(0.5)

@@ -35,9 +35,7 @@ fn main() -> int {
     }
     print(con, "  speicher: Unter-Bank mit ");
     kib(con, bank_limit(job));
-    print(con, " aus unserer Bank (dort jetzt ");
-    kib(con, bank_used(bank) - vorher);
-    print(con, " mehr belegt)\n");
+    print(con, " aus unserer Bank — eine Obergrenze: belegt ist in unserer erst, was sie verbraucht\n");
 
     let rx: handle = channel();
     let tx: handle = sender(rx);
@@ -54,7 +52,9 @@ fn main() -> int {
     kib(con, bank_used(job));
     print(con, " von ");
     kib(con, bank_limit(job));
-    print(con, "\n");
+    print(con, " — in unserer zählt das mit: ");
+    kib(con, bank_used(bank) - vorher);
+    print(con, " mehr belegt\n");
 
     let beendet: int = bank_destroy(job);
     print(con, "  speicher: Bank zerstört — ");

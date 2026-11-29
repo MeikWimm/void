@@ -1,6 +1,7 @@
 #include "bank.h"
 #include "chan.h"
 #include "ckpt.h"
+#include "ckpt.h"
 #include "heap.h"
 #include "hlist.h"
 #include "kstring.h"
@@ -15,9 +16,12 @@
  * Liste ... — und eine Unter-Bank steht mit ihrer Reservierung darin. Zerstören heißt: die
  * Liste ablaufen und alles beenden, was darin steht.
  *
+ * Eine Unter-Bank ist eine Obergrenze, keine Reservierung: was aus ihr bezahlt wird, zählt in ihr
+ * UND in allen Bänken darüber (wie bei EROS). So kann jeder Job eine großzügige Grenze haben, und
+ * die Wurzel zählt nur, was wirklich belegt ist.
+ *
  * Jede Abrechnung hält einen Verweis auf ihre Bank: eine Bank lebt, solange etwas aus ihr
- * bezahlt ist oder jemand ein Handle auf sie hat. Wird sie frei, gibt sie ihre Reservierung an
- * die Bank darüber zurück.
+ * bezahlt ist oder jemand ein Handle auf sie hat.
  */
 
 #define MAX_DEPTH 8             // so tief dürfen Unter-Bänke verschachtelt sein
@@ -26,10 +30,10 @@ struct bank {
     struct kobj         obj;
     uint32_t            id;
     uint32_t            depth;
-    uint64_t            limit, used;    // used: was aus ihr bezahlt ist, samt Reservierungen der Unter-Bänke
+    uint64_t            limit, used;    // used: was aus ihr und ihren Unter-Bänken bezahlt ist
     bool                destroyed;
     bool                root;
-    struct bank_charge  reserve;        // ihre Reservierung in der Bank darüber (die Wurzel hat keine)
+    struct bank_charge  reserve;        // sie selbst (ihre Verwaltung) ist aus der Bank darüber bezahlt
     struct bank_charge *charges;        // alles, was aus ihr bezahlt ist
     struct bank        *prev, *next;    // alle Bänke außer der Wurzel (Sicherung)
     uint32_t            ckpt_idx;
@@ -57,6 +61,14 @@ void bank_init(void) {
     root = (struct bank){ .obj = { .type = KOBJ_BANK, .refs = 1, .name = "Speicherbank (Wurzel)", .data = &root },
                           .id = 0, .root = true };
     root.limit = ps.free_pages * 4096 / 4 * 3;     // drei Viertel des freien Speichers: der Rest bleibt dem Kernel
+    // Wird gesichert, muss die ganze Welt in eine Sicherung passen (Fund aus Review und Test: ein Job mit
+    // gewachsenem Speicher ließ sonst jede Sicherung scheitern). In die Sicherung kommen im Wesentlichen
+    // die Programmspeicher; Stapel, Rahmen und Verwaltung (bank_task_bytes(0) pro Task) sind abgerechnet,
+    // stehen aber nur zum kleinen Teil darin — mit 10 % Rand reicht das für alles, was Banken bezahlen.
+    uint64_t cap = ckpt_capacity();
+    if (cap != 0 && cap / 10 * 9 + bank_task_bytes(0) < root.limit) {
+        root.limit = cap / 10 * 9 + bank_task_bytes(0);
+    }
     TRACE(TC_VM, "Wurzel-Bank: %lu KiB", root.limit / 1024);
 }
 
@@ -84,15 +96,44 @@ struct kobj *bank_of(const struct vm_task *t) {
     return task_charge(t->owner)->bank;
 }
 
+static struct bank *parent(const struct bank *b) {
+    return b->reserve.bank != NULL ? B(b->reserve.bank) : NULL;
+}
+
+/* Passt es in die Bank — und in jede darüber? */
 static bool room(const struct bank *b, uint64_t bytes) {
-    return !b->destroyed && bytes <= b->limit && b->used <= b->limit - bytes;
+    for (const struct bank *x = b; x != NULL; x = parent(x)) {
+        if (x->destroyed || bytes > x->limit || x->used > x->limit - bytes) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static void add_used(struct bank *b, uint64_t bytes) {
+    for (struct bank *x = b; x != NULL; x = parent(x)) {
+        x->used += bytes;
+    }
+}
+
+static void sub_used(struct bank *b, uint64_t bytes) {
+    for (struct bank *x = b; x != NULL; x = parent(x)) {
+        x->used -= bytes;
+    }
 }
 
 const char *bank_full_reason(struct kobj *bank, uint64_t bytes) {
     static char why[96];
     const struct bank *b = B(bank);
-    if (b->destroyed) {
-        return "die Speicherbank ist zerstört";
+    for (const struct bank *x = b; x != NULL; x = parent(x)) {
+        if (x->destroyed) {
+            return "die Speicherbank ist zerstört";
+        }
+        if (x != b && (bytes > x->limit || x->used > x->limit - bytes)) {
+            ksnprintf(why, sizeof why, "Speicherbank darüber voll (%lu von %lu KiB belegt, %lu KiB gebraucht)",
+                      x->used / 1024, x->limit / 1024, (bytes + 1023) / 1024);
+            return why;
+        }
     }
     ksnprintf(why, sizeof why, "Speicherbank voll (%lu von %lu KiB belegt, %lu KiB gebraucht)",
               b->used / 1024, b->limit / 1024, (bytes + 1023) / 1024);
@@ -108,10 +149,11 @@ static void link(struct bank *b, struct bank_charge *c) {
 
 static void attach(struct bank_charge *c, struct kobj *bank, uint64_t bytes) {
     struct bank *b = B(bank);
-    b->used += bytes;
+    add_used(b, bytes);
     c->bank = bank;
     c->bytes = bytes;
     c->hit = false;
+    c->counted = true;
     kobj_get(bank);
     link(b, c);
 }
@@ -139,14 +181,16 @@ bool bank_charge_more(struct bank_charge *c, uint64_t more) {
         st.refused++;
         return false;
     }
-    b->used += more;
+    add_used(b, more);
     c->bytes += more;
     return true;
 }
 
 static void charge_less(struct bank_charge *c, uint64_t less) {
     if (c->bank != NULL) {
-        B(c->bank)->used -= less;
+        if (c->counted) {
+            sub_used(B(c->bank), less);
+        }
         c->bytes -= less;
     }
 }
@@ -160,7 +204,10 @@ void bank_uncharge(struct bank_charge *c) {
     if (c->prev != NULL) c->prev->next = c->next;
     else b->charges = c->next;
     if (c->next != NULL) c->next->prev = c->prev;
-    b->used -= c->bytes;
+    if (c->counted) {           // beim gescheiterten Laden war noch nichts gezählt (und der Baum ist vielleicht Unsinn)
+        sub_used(b, c->bytes);
+    }
+    c->counted = false;
     c->bank = NULL;
     c->bytes = 0;
     kobj_put(bank);             // zuletzt: kann die Bank freigeben (und deren Reservierung zurückgeben)
@@ -175,7 +222,7 @@ static void bank_release(struct kobj *o) {
     else all = b->next;
     if (b->next != NULL) b->next->prev = b->prev;
     st.alive--;
-    bank_uncharge(&b->reserve); // die Reservierung geht an die Bank darüber zurück
+    bank_uncharge(&b->reserve); // ihre Verwaltung geht an die Bank darüber zurück
     kfree(b);
 }
 
@@ -202,8 +249,11 @@ static struct kobj *sub(struct kobj *parent, uint64_t limit, const char **why) {
         *why = "sub: Speicherbänke sind höchstens 8 Ebenen tief";
         return NULL;
     }
-    uint64_t need = limit + sizeof(struct bank);
-    if (limit > p->limit || !room(p, need)) {
+    if (limit > p->limit) {
+        limit = p->limit;       // eine Obergrenze über der eigenen hätte keine Wirkung: kürzen
+    }
+    uint64_t need = sizeof(struct bank);     // nur sie selbst: ihre Grenze ist eine Obergrenze, keine Reservierung
+    if (!room(p, need)) {
         st.refused++;
         *why = bank_full_reason(parent, need);
         return NULL;
@@ -246,6 +296,22 @@ void bank_destroy(struct kobj *bank, uint32_t *ntasks, uint32_t *nhandles) {
     b->destroyed = true;
     st.destroyed++;
     kobj_get(bank);             // während des Abbaus nicht freigeben
+    // Zuerst die Tasks: mit ihnen schließen sich ihre Handles, und was nur sie hielten, ist dann schon
+    // weg — ohne für jedes Objekt die ganze Welt abzusuchen (Fund aus dem Test: 7000 Widerrufer in Listen
+    // hielten den Rechner sonst Sekunden lang an)
+    for (bool again = true; again;) {
+        again = false;
+        for (struct bank_charge *c = b->charges; c != NULL; c = c->next) {
+            if (c->task != NULL && !c->hit) {
+                c->hit = true;
+                if (task_end_by_bank(c->task, b->id)) {
+                    (*ntasks)++;
+                }
+                again = true;
+                break;          // die Liste hat sich geändert: von vorn
+            }
+        }
+    }
     for (;;) {
         // Immer wieder von vorn: jedes Beenden kann andere Einträge entfernen (auch den nächsten)
         struct bank_charge *c = b->charges;
@@ -290,6 +356,8 @@ int64_t bank_grow(struct vm_task *t, uint64_t pages) {
         return (int64_t)(old / BANK_PAGE);
     }
     if (pages > VM_GROW_MAX / BANK_PAGE || old + pages * BANK_PAGE > VM_GROW_MAX) {
+        ksnprintf(t->last_err, sizeof t->last_err, "mem.grow: ein Programmspeicher hat höchstens %u MiB",
+                  VM_GROW_MAX >> 20);
         return -1;
     }
     uint64_t more = pages * BANK_PAGE;
@@ -298,18 +366,31 @@ int64_t bank_grow(struct vm_task *t, uint64_t pages) {
         ksnprintf(t->last_err, sizeof t->last_err, "mem.grow: %s", bank_full_reason(c->bank, more));
         return -1;
     }
-    uint8_t *mem = kzalloc(old + more);
-    if (mem == NULL) {
-        if (c != NULL) {
-            charge_less(c, more);
+    if (old + more > t->mem_cap) {
+        // Angelegt wird in Verdopplungen: wer Seite für Seite wächst, kopiert sonst bei jeder Seite alles um
+        // (Fund aus Review und Test). Bezahlt wird nur, was das Programm wirklich benutzen kann
+        uint64_t cap = 2 * (uint64_t)t->mem_cap;
+        if (cap < old + more) cap = old + more;
+        if (cap > VM_GROW_MAX) cap = VM_GROW_MAX;
+        uint8_t *mem = kzalloc(cap);
+        if (mem == NULL && cap > old + more) {
+            cap = old + more;
+            mem = kzalloc(cap);
         }
-        ksnprintf(t->last_err, sizeof t->last_err, "mem.grow: kein Speicher im Kernel");
-        return -1;
+        if (mem == NULL) {
+            if (c != NULL) {
+                charge_less(c, more);
+            }
+            ksnprintf(t->last_err, sizeof t->last_err, "mem.grow: kein Speicher im Kernel");
+            return -1;
+        }
+        memcpy(mem, t->mem, old);
+        kfree(t->mem);
+        t->mem = mem;
+        t->mem_cap = (uint32_t)cap;
     }
-    memcpy(mem, t->mem, old);
-    kfree(t->mem);
-    t->mem = mem;
-    t->mem_size = (uint32_t)(old + more);
+    t->mem_size = (uint32_t)(old + more);   // der Rest bis mem_cap ist noch nie benutzt: lauter Nullen
+    t->last_err[0] = '\0';
     st.grown_pages += pages;
     return (int64_t)(old / BANK_PAGE);
 }
@@ -449,7 +530,7 @@ void bank_ckpt_load(struct ckpt_r *r, struct kobj *const *objs, uint32_t n) {
         }
         struct kobj *o = objs[idx - 1];
         struct bank_charge *c = bank_charge_of(o);
-        if (c == NULL || c->bank != NULL || o == bank || bytes > B(bank)->limit) {
+        if (c == NULL || c->bank != NULL || o == bank || bytes > VM_GROW_MAX + bank_task_bytes(0) + (64u << 20)) {
             ckpt_fail(r, "Abrechnung passt nicht zum Objekt");
             break;
         }
@@ -457,7 +538,50 @@ void bank_ckpt_load(struct ckpt_r *r, struct kobj *const *objs, uint32_t n) {
         struct kobj *o1 = o->type == KOBJ_CHANNEL ? chan_tx_of(o) : NULL;
         *c = (struct bank_charge){ .obj = { o->type == KOBJ_TASK ? NULL : o, o1 },
                                    .task = o->type == KOBJ_TASK ? o->data : NULL };
-        attach(c, bank, bytes);
+        // Noch nicht nach oben zählen: der Baum steht erst, wenn alle Abrechnungen da sind (bank_ckpt_check)
+        c->bank = bank;
+        c->bytes = bytes;
+        kobj_get(bank);
+        link(B(bank), c);
+    }
+}
+
+/* Nach dem Laden der Tasks: ist der Baum der Bänke stimmig? (Fund aus dem Review: eine verfälschte
+   Sicherung konnte Kreise, zu tiefe Ketten, unbezahlte Bänke und unbezahlte Tasks einschleusen) */
+void bank_ckpt_check(struct ckpt_r *r, struct kobj *const *objs, uint32_t n) {
+    for (uint32_t i = 0; i < n && !ckpt_failed(r); i++) {
+        struct kobj *o = objs[i];
+        if (o == NULL) {
+            continue;
+        }
+        if (bank_is(o) && !B(o)->root) {
+            const struct bank *b = B(o), *p = b->reserve.bank != NULL ? B(b->reserve.bank) : NULL;
+            // Die Tiefe nimmt nach oben streng ab: das schließt Kreise aus
+            if (p == NULL || p->depth + 1 != b->depth || b->limit > p->limit ||
+                b->reserve.bytes != sizeof(struct bank)) {
+                ckpt_fail(r, "Speicherbank nicht stimmig");
+            }
+        }
+        if (o->type == KOBJ_TASK) {
+            const struct task *t = o->data;
+            bool live = t->state == TASK_READY || t->state == TASK_BLOCKED;
+            if (live != (t->ch.bank != NULL)) {
+                ckpt_fail(r, "Task ohne Bank (oder fertiger Task mit Bank)");
+            }
+        }
+    }
+}
+
+/* Jetzt, wo der Baum stimmt: die beim Laden angehängten Abrechnungen nach oben weiterzählen
+   (geladene Bänke beginnen mit 0; gezählt ist bis hierher nur, was die Wurzel schon vorher hatte) */
+void bank_ckpt_recount(void) {
+    for (struct bank *b = &root; b != NULL; b = (b == &root) ? all : b->next) {
+        for (struct bank_charge *c = b->charges; c != NULL; c = c->next) {
+            if (!c->counted) {
+                add_used(b, c->bytes);
+                c->counted = true;
+            }
+        }
     }
 }
 

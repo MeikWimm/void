@@ -62,6 +62,9 @@ struct ckpt_stats {
     const char *restore_error;           // warum nicht geladen (NULL: geladen oder keine Sicherung)
 };
 const struct ckpt_stats *ckpt_stats(void);
+/* Etappe 17: so viel Inhalt passt in eine Sicherung (0: es wird nicht gesichert) — danach richtet
+   sich die Wurzel-Bank, damit die Welt immer gesichert werden kann */
+uint64_t ckpt_capacity(void);
 
 /* ===== Für die Module (task.c, chan.c, event.c): ihr Inneres schreiben und lesen ===== */
 

@@ -55,7 +55,7 @@ VL_SRCS   := $(shell find programs -name '*.vl' -not -path 'programs/lib/*')
 VBC       := $(VASM_SRCS:programs/%.vasm=$(BUILD)/programs/%.vbc) $(VL_SRCS:programs/%.vl=$(BUILD)/programs/%.vbc)
 PROGRAMS  := $(BUILD)/programs.tar
 
-# Etappe 14: eine Platte (virtio-blk) — build/disk.img, 8 MiB, bleibt zwischen zwei Starts erhalten
+# Etappe 14: eine Platte (virtio-blk) — build/disk.img, 64 MiB (seit Etappe 17; vorher 8), bleibt zwischen zwei Starts erhalten
 # (make clean löscht sie). disable-legacy=on: nur die moderne virtio-1.x-Schnittstelle.
 DISK       := $(BUILD)/disk.img
 DISK_FLAGS := -drive file=$(DISK),if=none,format=raw,id=platte -device virtio-blk-pci,drive=platte,disable-legacy=on
@@ -142,11 +142,11 @@ $(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 # Nur anlegen, wenn es sie noch nicht gibt — ihr Inhalt soll Neustarts überleben
 $(DISK):
 	@mkdir -p $(BUILD)
-	truncate -s 8M $@
+	truncate -s 64M $@
 
 disk-reset:
 	rm -f $(DISK)
-	truncate -s 8M $(DISK)
+	truncate -s 64M $(DISK)
 
 # --- Starten ----------------------------------------------------------------
 

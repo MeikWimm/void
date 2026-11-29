@@ -1149,6 +1149,7 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
         kfree(v->mem);
         v->mem = mem;
         v->mem_size = size;
+        v->mem_cap = size;
     }
     ckpt_rbytes(r, v->mem, size);
     v->sp = ckpt_r32(r);

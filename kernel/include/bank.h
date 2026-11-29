@@ -17,16 +17,20 @@
  * Eine Bank hat eine Grenze (limit) und zählt, was aus ihr bezahlt ist (used). Ist sie voll,
  * scheitert das Anlegen — wie bei open/spawn mit einem leeren Handle (mem.grow: -1).
  *
- *   sub(b, bytes)         Unter-Bank: reserviert bytes aus b (die gehören dann ihr)
+ *   sub(b, bytes)         Unter-Bank mit der Grenze bytes: was aus ihr bezahlt wird, zählt in ihr
+ *                         und in b (und allen darüber) — eine Obergrenze, keine Reservierung
  *   spawn_in(b, p, ...)   neuer Task in Bank b — er und alles, was er anlegt, zählt dort
  *   destroy(b)            die Bank zerstören: ALLES, was aus ihr (und ihren Unter-Bänken) kommt,
  *                         endet sofort — ihre Tasks werden beendet, jedes Handle auf ihre Kanäle,
  *                         Listen, Widerrufer ... wird überall abgeschnitten (wie beim Widerruf).
- *                         Danach ist garantiert nichts übrig, und der Speicher geht an die
- *                         Bank darüber zurück.
+ *                         Danach kann kein Programm mehr etwas davon benutzen, und der Speicher
+ *                         geht an die Bank darüber zurück. (Hält der Kernel selbst noch einen
+ *                         Verweis — das Programm eines Tasks aus einer anderen Bank —, bleibt dieses
+ *                         eine Objekt abgerechnet, bis der Verweis endet.)
  *
  * So bekommt jeder Job der Shell eine eigene Bank: er kann nur so viel Speicher belegen, wie
- * sie hat, und endet er, räumt destroy alles weg, was er (und seine Kinder) angelegt haben.
+ * sie hat (und die Wurzel noch frei hat), und endet er, räumt destroy alles weg, was er (und
+ * seine Kinder) angelegt haben.
  */
 
 #define BANK_PAGE     4096u
@@ -41,6 +45,7 @@ struct bank_charge {
     struct kobj        *obj[2];         // was beim Zerstören abgeschnitten wird (Kanal: beide Enden)
     struct task        *task;           // ... oder: dieser Task wird beendet
     bool                hit;            // beim Zerstören schon behandelt
+    bool                counted;        // in used aller Bänke darüber gezählt (beim Laden erst am Ende)
     struct bank_charge *prev, *next;
 };
 
@@ -89,5 +94,7 @@ void         bank_ckpt_write(struct ckpt_w *w, const struct kobj *o);           
 struct kobj *bank_ckpt_read(struct ckpt_r *r, bool apply);
 void         bank_ckpt_save(struct ckpt_w *w, struct kobj *const *objs, uint32_t n);  // wer zahlt für wen
 void         bank_ckpt_load(struct ckpt_r *r, struct kobj *const *objs, uint32_t n);
+void         bank_ckpt_check(struct ckpt_r *r, struct kobj *const *objs, uint32_t n);   // nach den Tasks
+void         bank_ckpt_recount(void);           // danach: belegt neu zusammenzählen
 void         bank_ckpt_abort(struct kobj *const *objs, uint32_t n);             // gescheitert: Abrechnungen lösen
 struct bank_charge *bank_charge_of(struct kobj *o);

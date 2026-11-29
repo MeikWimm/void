@@ -150,7 +150,7 @@ Kommentare `// ...`.
 | `grow(seiten) -> int` | eigenen Speicher um so viele Seiten (`PAGE` = 4096 Bytes) verlängern; alte Größe in Seiten, -1 = geht nicht |
 | `mem_size() -> int` | so groß ist der eigene Speicher gerade (Bytes) |
 | `bank_limit(b)`, `bank_used(b)` | Grenze einer Speicherbank, und wie viel aus ihr bezahlt ist (Bytes) |
-| `bank_sub(b, bytes) -> handle` | Unter-Bank mit so vielen Bytes aus b (Schreibrecht); leer, wenn es nicht reicht |
+| `bank_sub(b, bytes) -> handle` | Unter-Bank mit dieser Grenze (Schreibrecht): eine Obergrenze — was aus ihr bezahlt wird, zählt auch in b; leer, wenn es nicht reicht |
 | `bank_destroy(b) -> int` | alles aus b endet (Schreibrecht); Anzahl beendeter Tasks, -1 = die eigene Bank (oder eine darüber) |
 | `spawn_in(b, programm, h1, …, h8) -> handle` | wie `spawn`, aber der neue Task bezahlt aus Bank b (Schreibrecht) |
 
@@ -295,7 +295,7 @@ ihn zurück). Ein Programmspeicher wird höchstens 16 MiB groß.
 Die **Speicherbank** eines Tasks (nach den *Space Banks* von EROS) bezahlt alles, was er anlegt:
 seinen Speicher, Kanäle, Handle-Listen, Widerrufer, geöffnete Programme. Ist sie voll, liefern
 `channel()`, `revoker()`, `hlist()`, `open()`, `spawn()` und `bank_sub()` das leere Handle (`last_error`
-sagt, warum). Wer ein Handle auf eine Bank hat, kann Unter-Bänke abzweigen, Tasks darin starten und
+sagt, warum). Eine Bank ist voll, wenn sie selbst oder eine Bank darüber voll ist. Wer ein Handle auf eine Bank hat, kann Unter-Bänke abzweigen, Tasks darin starten und
 sie **zerstören** — dann endet alles, was aus ihr kommt: ihre Tasks, und jedes Handle auf ihre
 Kanäle, Listen ... wird überall abgeschnitten (wie beim Widerruf). Die Shell gibt jedem Job eine
 eigene Bank (`run x +speicher=512`, `run x +bank` reicht sie in Platz 4 weiter) und zerstört sie, wenn
