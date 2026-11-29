@@ -480,6 +480,16 @@ const VIEWS = {
             ["used-Ring", "Gerät", "„diese Ketten sind fertig“ — dazu ein MSI-X-Interrupt (ein Schreibzugriff auf 0xFEE00000)"]]
           .map(r => $("tr", {}, ...r.map((c, k) => $("td", k ? {} : { class: "m" }, c)))))];
   },
+  persist: () => {
+    const p = TRACE.persist;
+    if (!p || !p.enabled) return [$("p", { class: "dim" }, "keine Sicherungen (keine, schreibgeschützte oder zu kleine Platte)")];
+    return [$("h3", {}, "Aufteilung der Platte"),
+      $("table", {}, $("tr", {}, ...["Bereich", "Sektoren", "Inhalt"].map(h => $("th", {}, h))),
+        $("tr", {}, $("td", {}, "Programme"), $("td", { class: "m" }, `0 .. ${fmt(p.user_sectors - 1)}`), $("td", {}, "die Shell bekommt nur diesen Ausschnitt")),
+        ...p.areas.map((a, i) => $("tr", {}, $("td", {}, "Sicherung " + "AB"[i]), $("td", { class: "m" }, `${fmt(a.first)} .. ${fmt(a.first + a.sectors - 1)}`),
+          $("td", {}, !a.valid ? "leer oder ungültig" : a.empty ? `Nr. ${a.generation}: die Welt war zu Ende` : `Nr. ${a.generation}, ${fmt(a.bytes)} Byte`)))),
+      stats([["automatisch", p.interval_s ? `alle ${p.interval_s} s` : "aus"], ["Kommandozeile", "ckpt=N, fresh=1"]])];
+  },
   disk: () => [$("h3", {}, "Die Platte für Programme"),
     $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "Recht"), $("th", {}, "Ergebnis")),
       ...[["disk_size(p)", "–", "Sektoren in diesem Ausschnitt"],

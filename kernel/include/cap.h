@@ -41,6 +41,7 @@ enum kobj_type {
     KOBJ_TASKLIST,      // Etappe 12.5: alle Tasks ansehen (ps) — nur die Shell
     KOBJ_REVOKER,       // Etappe 13: Widerrufer (Caretaker) — legt man ihn um, sind seine Handles weg
     KOBJ_DISK,          // Etappe 14: eine Platte oder ein Ausschnitt davon (disk.h)
+    KOBJ_CHECKPOINT,    // Etappe 15: die Sicherung der Welt (ckpt.h) — nur die erste Shell
     KOBJ_TYPE_COUNT,
 };
 

@@ -11,6 +11,7 @@
 #include "revoke.h"
 #include "blk.h"
 #include "disk.h"
+#include "ckpt.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -673,6 +674,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
     case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
     case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 || op == 3 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write, flush
+    case KOBJ_CHECKPOINT: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;  // checkpoint, last
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -745,6 +747,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return revoke_call(t, e, op, a, n, out);
     case KOBJ_DISK:
         return disk_call(t, e, op, a, n, out);
+    case KOBJ_CHECKPOINT:
+        return ckpt_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }

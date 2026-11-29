@@ -48,3 +48,10 @@ struct event_stats {
     bool     listening;         // hört gerade jemand auf Strg+C?
 };
 const struct event_stats *event_stats(void);
+
+/* Etappe 15: sichern und laden (ckpt.h) */
+struct ckpt_w;
+struct ckpt_r;
+void event_ckpt_collect(struct ckpt_w *w);
+void event_ckpt_save(struct ckpt_w *w);
+void event_ckpt_load(struct ckpt_r *r);

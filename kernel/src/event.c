@@ -1,4 +1,5 @@
 #include "event.h"
+#include "ckpt.h"
 #include "chan.h"
 #include "task.h"
 #include "trace.h"
@@ -143,4 +144,32 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
 
 const struct event_stats *event_stats(void) {
     return &st;
+}
+
+/* ===== Etappe 15: die Strg+C-Bindung sichern und laden ====================== */
+
+void event_ckpt_collect(struct ckpt_w *w) {
+    ckpt_collect_ref(w, &intr);
+}
+
+void event_ckpt_save(struct ckpt_w *w) {
+    ckpt_wref(w, &intr);
+    ckpt_w64(w, intr_tag);
+    ckpt_w32(w, (uint32_t)intr_owner);
+}
+
+void event_ckpt_load(struct ckpt_r *r) {
+    struct cap_ref ref;
+    ckpt_rref(r, &ref);
+    uint64_t tag = ckpt_r64(r);
+    int owner = (int)ckpt_r32(r);
+    if (ckpt_failed(r)) {
+        cap_ref_release(&ref);
+        return;
+    }
+    cap_ref_release(&intr);
+    intr = ref;
+    intr_tag = tag;
+    intr_owner = owner;
+    st.listening = intr.obj != NULL;
 }

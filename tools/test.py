@@ -289,7 +289,20 @@ NO_CRASH = r"KERNEL PANIC|CPU-EXCEPTION|unbehandelter Interrupt"
 
 def boot_to_shell(vm, timeout=120):
     vm.expect(r"Etappe 9 ok", timeout)
-    vm.expect(r"void> ", 30)
+    m = vm.expect(r"void> |Welt aus Sicherung Nr\. \d+ wiederhergestellt", 30)
+    if m.group(0) != "void> ":
+        # Etappe 15: eine geladene Shell wartet oft schon auf eine Eingabe — Enter zeigt den Prompt
+        try:
+            vm.expect(r"void> ", 2)
+        except Failed:
+            vm.send("\r")
+            vm.expect(r"void> ", 30)
+
+
+def reboot(vm, iso=None):
+    """QEMU beenden und mit derselben Platte neu starten (der Aufrufer schließt die neue VM)."""
+    vm.stop()
+    return Vm(iso or vm.iso, disk=vm.disk)
 
 
 # Testprogramme in programs/tests/ und was mit ihnen beim Start passieren muss
@@ -785,7 +798,7 @@ def t_platte(vm):
     t = vm.text()
     for want in (r"PCI +\d+ Gerät\(e\):.*, virtio-blk,",
                  r"Platte 0 +virtio-blk, 8 MiB \(16384 Sektoren à 512 Byte\), Interrupt über MSI-X",
-                 r"platte: Spielwiese = slice\(platte, 16368, 16\) -> 16 Sektoren",
+                 r"platte: Spielwiese = slice\(platte, 8176, 16\) -> 16 Sektoren",
                  r"platte: Start Nr\. 1 mit dieser Platte",
                  r"platte_kind: meine Platte hat 1 Sektor\(en\), Rechte lesen\n",
                  r'platte_kind: Sektor 0 = "Hallo vom Elternteil, aus Sektor 0 der Spielwiese"',
@@ -794,11 +807,11 @@ def t_platte(vm):
         if not re.search(want, t):
             raise Failed("beim Start fehlt: %r" % want)
     vm.expect_not(NO_CRASH)
-    # Der Zähler steht wirklich auf der Platte (Abbild auf dem Host): Sektor 16368 + 1
-    raw = disk_bytes(vm, 16369, 16)
+    # Der Zähler steht wirklich auf der Platte (Abbild auf dem Host): Sektor 8176 + 1
+    raw = disk_bytes(vm, 8177, 16)
     if raw[:8] != b"VOIDZAHL" or int.from_bytes(raw[8:16], "little") != 1:
         raise Failed("Startzähler steht nicht im Abbild: %r" % raw)
-    if "Platte: 16384 Sektoren à 512 Bytes (8 MiB)" not in vm.line("platte"):
+    if "Platte: 8192 Sektoren à 512 Bytes (4 MiB)" not in vm.line("platte"):
         raise Failed("Befehl platte")
     if "Platte: lesen schreiben weitergeben" not in vm.line("rechte"):
         raise Failed("rechte zeigt die Platte nicht")
@@ -893,6 +906,175 @@ def t_platte_grenzen(vm):
     if not re.search(r"\[Task \d+ plattenprobe(?:\.vbc)? abgebrochen: Handle hat kein Schreibrecht\]", t):
         raise Failed("write ohne Schreibrecht hat nicht abgebrochen")
     vm.expect_not(NO_CRASH)
+
+
+# ============================================================ Etappe 15: Persistenz
+
+def out(vm, cmd, **kw):
+    """Nur die Ausgabe dieses einen Befehls (vm.line liefert die ganze Konsole seit dem Start)."""
+    start = len(vm.text())
+    t = vm.line(cmd, **kw)
+    return t[start:]
+
+
+@test("welt", "")
+def t_welt(vm):
+    """Etappe 15: sichern, Neustart — Shell, Jobs, Kanäle laufen weiter; ende -> nächster Start frisch."""
+    boot_to_shell(vm)
+    if "Sicherung: lesen schreiben" not in vm.line("rechte"):
+        raise Failed("die Shell hat keine Sicherung")
+    vm.line("run uhrwerk &")
+    vm.line("run ballwechsel +katalog &")
+    vm.expect(r"uhrwerk: Takt 3\n", 30)
+    vm.expect(r"ballwechsel: \d+ Ballwechsel\n", 30)
+    t = vm.line("sichern")
+    if not re.search(r"gesichert: Sicherung Nr\. 1\n", t):
+        raise Failed("sichern meldet keine Sicherung Nr. 1")
+    before = vm.text()
+    takt = max(int(x) for x in re.findall(r"uhrwerk: Takt (\d+)", before))
+    ball = max(int(x) for x in re.findall(r"ballwechsel: (\d+) Ballwechsel", before))
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"Welt aus Sicherung Nr\. 1 wiederhergestellt — (\d+) Task\(s\)", 120)
+        vm2.expect(r"wiederhergestellt aus Sicherung Nr\. 1 — alles läuft weiter, wo es war\n", 30)
+        vm2.expect(r"void> ", 30)
+        m = vm2.expect(r"uhrwerk: Takt (\d+)\n", 30)
+        if int(m.group(1)) <= takt - 3 or int(m.group(1)) % 3 != 0:
+            raise Failed("uhrwerk fängt von vorn an (Takt %s, vorher %d)" % (m.group(1), takt))
+        m = vm2.expect(r"ballwechsel: (\d+) Ballwechsel\n", 30)
+        if int(m.group(1)) <= ball - 100:
+            raise Failed("ballwechsel fängt von vorn an (%s, vorher %d)" % (m.group(1), ball))
+        t = out(vm2, "jobs")
+        if "uhrwerk" not in t or "ballwechsel" not in t:
+            raise Failed("jobs kennt die alten Jobs nicht mehr")
+        t = out(vm2, "ps")
+        for name in ("shell", "uhrwerk", "ballwechsel", "ballwechsel_kind"):
+            if name not in t:
+                raise Failed("ps: %s fehlt nach dem Laden" % name)
+        # notify-Bindungen haben überlebt: das Ende eines alten Jobs wird gemeldet
+        vm2.line("kill 1")
+        for _ in range(100):
+            if re.search(r"\[1\] \[uhrwerk abgebrochen \(kill\)", vm2.text()):
+                break
+            time.sleep(0.1)
+        else:
+            raise Failed("das Ende eines geladenen Jobs wird nicht gemeldet")
+        vm2.line("kill 2")
+        # die Strg+C-Bindung hat überlebt
+        vm2.send("run endlos\r")
+        vm2.expect(r"endlos: rechne ohne Pause", 30)
+        time.sleep(0.3)
+        vm2.send("\x03")
+        vm2.expect(r"endlos abgebrochen \(Strg\+C\)", 30)
+        vm2.expect_not(NO_CRASH)
+        vm2.send("ende\r")
+        vm2.expect(r"Shell beendet\.", 30)
+        vm3 = reboot(vm2)
+        try:
+            boot_to_shell(vm3)
+            if not re.search(r"Sicherung +Nr\. \d+: die Welt war zu Ende — frischer Start", vm3.text()):
+                raise Failed("nach ende: keine Meldung, dass die Welt zu Ende war")
+            if "wiederhergestellt" in vm3.text():
+                raise Failed("nach ende wurde trotzdem eine Welt geladen")
+        finally:
+            vm3.close()
+    finally:
+        vm2.close()
+
+
+@test("welt-auto", "ckpt=1")
+def t_welt_auto(vm):
+    """Etappe 15: ckpt=1 sichert von selbst; ohne sichern geht es nach dem Neustart weiter."""
+    boot_to_shell(vm)
+    vm.line("run uhrwerk &")
+    vm.expect(r"uhrwerk: Takt 6\n", 30)
+    time.sleep(1.5)                 # mindestens eine Sicherung nach Takt 6
+    vm2 = reboot(vm)
+    try:
+        boot_to_shell(vm2)
+        if not re.search(r"Welt aus Sicherung Nr\. \d+ wiederhergestellt", vm2.text()):
+            raise Failed("keine automatische Sicherung geladen")
+        m = vm2.expect(r"uhrwerk: Takt (\d+)\n", 30)
+        if int(m.group(1)) < 9:
+            raise Failed("uhrwerk zählt nicht weiter (Takt %s)" % m.group(1))
+        if "uhrwerk" not in out(vm2, "jobs"):
+            raise Failed("jobs kennt uhrwerk nicht mehr")
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
+
+
+@test("welt-platte", "")
+def t_welt_platte(vm):
+    """Etappe 15: sichern, während 10 Tasks mitten in Platten-Aufträgen stecken — nach dem Laden weiter."""
+    boot_to_shell(vm)
+    vm.line("run plattendauer +katalog +platte &")
+    for _ in range(50):
+        if out(vm, "ps").count("plattenschleife") == 10:
+            break
+        time.sleep(0.1)
+    if "Sicherung Nr. 1" not in out(vm, "sichern"):
+        raise Failed("sichern")
+    vm2 = reboot(vm)
+    try:
+        boot_to_shell(vm2)
+        def counts(t):
+            return {m.group(1): int(m.group(2)) for m in
+                    re.finditer(r"\n +(\d+) +\d+  [^\n]*? (\d+)  plattenschleife", t)}
+        a = counts(out(vm2, "ps"))
+        time.sleep(1.0)
+        b = counts(out(vm2, "ps"))
+        if len(a) != 10 or any(b.get(k, 0) <= a[k] for k in a):
+            raise Failed("nach dem Laden kommen nicht alle 10 Platten-Tasks voran: %s -> %s" % (a, b))
+        vm2.line("kill 1")
+        vm2.line("run plattenlast +katalog +platte", timeout=120)
+        if "plattenlast: 10 Kinder fertig, 0 mit Fehlern" not in vm2.text():
+            raise Failed("plattenlast nach dem Laden")
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
+
+
+@test("welt-kaputt", "")
+def t_welt_kaputt(vm):
+    """Etappe 15: die neueste Sicherung ist beschädigt -> die ältere wird geladen; fresh=1 lädt keine."""
+    boot_to_shell(vm)
+    vm.line("run uhrwerk &")
+    if "Sicherung Nr. 1" not in vm.line("sichern"):
+        raise Failed("erste Sicherung")
+    vm.line("kill 1")
+    if "Sicherung Nr. 2" not in vm.line("sichern"):
+        raise Failed("zweite Sicherung")
+    vm.stop()
+    # Nr. 2 liegt in Bereich A (Nr. gerade): Sektor 8192 ist ihr Kopf, ab 8193 der Inhalt
+    with open(vm.disk, "r+b") as f:
+        f.seek(8193 * 512 + 40)
+        b = f.read(1)
+        f.seek(8193 * 512 + 40)
+        f.write(bytes([b[0] ^ 0xFF]))
+    vm2 = Vm(vm.iso, disk=vm.disk)
+    try:
+        boot_to_shell(vm2)
+        if "Nr. 2 ist beschädigt (Prüfsumme) — versuche die ältere" not in vm2.text():
+            raise Failed("die beschädigte Sicherung wurde nicht bemerkt")
+        if "Welt aus Sicherung Nr. 1 wiederhergestellt" not in vm2.text():
+            raise Failed("die ältere Sicherung wurde nicht geladen")
+        if "uhrwerk" not in out(vm2, "jobs"):
+            raise Failed("in Sicherung Nr. 1 lief uhrwerk noch")
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
+    iso = os.path.join(vm.tmp, "fresh.iso")
+    build_iso("fresh=1", iso)
+    vm3 = Vm(iso, disk=vm.disk)
+    try:
+        boot_to_shell(vm3)
+        if not re.search(r"Sicherung +nicht geladen \(fresh=1\)", vm3.text()):
+            raise Failed("fresh=1 wird nicht gemeldet")
+        if "uhrwerk" in out(vm3, "jobs"):
+            raise Failed("fresh=1 hat trotzdem die alte Welt geladen")
+    finally:
+        vm3.close()
 
 
 @test("platte-nurlesen", "", disk="readonly")

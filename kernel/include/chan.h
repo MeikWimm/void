@@ -23,6 +23,16 @@ struct kobj *chan_rx_of(const struct kobj *end);                 // Empfangsende
 bool         chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need);  // trägt eine wartende Nachricht o (mit diesen Rechten)?
 /* Etappe 13: in allen wartenden Nachrichten abschneiden, was an Widerrufer w hängt */
 uint32_t    chan_revoke_sweep(const struct kobj *w, struct cap_drops *d);
+/* Etappe 15: sichern und laden (ckpt.h) */
+struct ckpt_w;
+struct ckpt_r;
+void         chan_ckpt_collect(struct ckpt_w *w);
+uint32_t     chan_ckpt_count(void);
+bool         chan_ckpt_ident(const struct kobj *o, uint32_t *idx, bool *rx);
+void         chan_ckpt_save(struct ckpt_w *w);
+void         chan_ckpt_begin(struct ckpt_r *r, uint32_t n);
+struct kobj *chan_ckpt_obj(struct ckpt_r *r, uint32_t idx, bool rx);
+void         chan_ckpt_load(struct ckpt_r *r);
 cap_handle  chan_new(struct vm_task *t, const char **err);         // Empfangsende eines neuen Kanals
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
                       uint8_t n, uint64_t *result);    // result: 0 gesendet, -1 niemand empfängt

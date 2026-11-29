@@ -49,6 +49,13 @@ zwischen zwei Starts erhalten — `run notiz +platte +lesen` in der Shell speich
 nach dem nächsten `make run` noch da ist. `make clean` löscht sie mit. Die Tests bekommen jeweils
 eine eigene, frische Platte.
 
+Seit Etappe 15 überlebt die **ganze Welt** einen Neustart: der Kernel sichert alle 30 Sekunden
+(und beim Shell-Befehl `sichern`) alle Tasks, Kanäle und Handles in die hintere Hälfte der Platte.
+Probieren: `run uhrwerk &`, `sichern`, QEMU schließen, `make run` — die Shell und `uhrwerk` laufen
+weiter, wo sie waren (`jobs`, `ps`). `ende` beendet die Welt: der nächste Start beginnt frisch.
+Der Boot-Eintrag **void (frisch, ohne Sicherung)** (`fresh=1`) lädt keine Sicherung; `ckpt=N`
+auf der Kommandozeile sichert alle N Sekunden (0 = nur auf `sichern`).
+
 `make test` startet void für jeden Test in einem eigenen QEMU (parallel), tippt über die serielle
 Schnittstelle Befehle ein und prüft die Ausgabe, den Trace auf COM2 und — per `screendump` aus dem
 QEMU-Monitor — Pixel für Pixel, ob auf dem Bildschirm dasselbe steht wie im Terminal. Dazu gehören
@@ -104,7 +111,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 12.5 | Taskliste: `ps` in der Shell zeigt alle Tasks — nur wer ein Handle auf die Taskliste hat (die erste Shell), und nur ansehen | ✅ |
 | 13 | Capabilities widerrufen (Caretaker): Handles über einen Widerrufer verleihen; umlegen nimmt alle Kopien zurück, überall | ✅ |
 | 14 | PCI und virtio-blk: Geräte am PCI-Bus finden, virtio-blk mit Virtqueue und MSI-X; die Platte als Capability-Objekt mit Ausschnitten (`slice`), `run … +platte`, `notiz` überlebt den Neustart | ✅ |
-| 15 | Persistenz: orthogonal wie EROS — alle Tasks, Kanäle und Handles überleben einen Neustart | |
+| 15 | Persistenz: orthogonal wie EROS — der Kernel sichert die ganze Welt (Tasks, Kanäle, Handles, Widerrufer, Bindungen) alle 30 s und auf `sichern`, abwechselnd in zwei Bereiche mit Prüfsumme; nach dem Neustart läuft alles weiter | ✅ |
 
 ## Aufbau
 
@@ -113,7 +120,8 @@ Makefile            Build, ISO, QEMU-Targets
 limine.conf         Boot-Menü
 kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
-kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability)
+kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability;
+                    Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -203,4 +211,13 @@ nachvollziehen oder ändern kann.
 | 14 | Ausschnitte erben Rechte und Widerrufer | ein Ausschnitt ist nicht mehr wert als das Ganze — wer eine geliehene Platte zerteilt, verliert die Teile beim Widerruf mit (wie `sender`) |
 | 14 | `spawn` nimmt das leere Handle als Platzhalter | so liegt die Platte bei `run … +platte` immer in Platz 3, mit oder ohne Katalog in Platz 2 |
 | 14 | Platte für die Vorführung beim Start: die letzten 16 Sektoren, darin ein Startzähler | zeigt beim Booten, dass die Platte einen Neustart überlebt, ohne Daten am Anfang der Platte (`notiz`: Sektor 0) zu berühren |
+| 15 | Die Welt wird zwischen zwei Scheiben des Schedulers angehalten und ganz geschrieben (kein Copy-on-Write wie bei EROS) | ein Task ist nur Daten — zwischen zwei Anweisungen ist alles stimmig; eine Sicherung dauert wenige Millisekunden |
+| 15 | Zwei Bereiche im Wechsel; erst Inhalt + flush, dann Kopf mit Nummer und Prüfsumme + flush | ein Absturz mitten im Schreiben lässt die letzte gute Sicherung stehen; ist die neueste beschädigt, gilt die ältere |
+| 15 | Format Feld für Feld mit Objekt-Nummern statt rohe Structs mit Zeigern | Adressen ändern sich bei jedem Start; so kann der Kernel sich ändern, ohne alte Sicherungen zu zerbrechen (nur `VERSION` in ckpt.c, wenn sich das Format ändert) |
+| 15 | Programme werden über Name + Prüfsumme des Bytecodes wiedergefunden; hat sich eins geändert, startet die Welt frisch | ein gespeicherter pc in einem anderen Programm wäre Unsinn — und der Verifier kann das nicht prüfen |
+| 15 | Ein Task, der `checkpoint` aufruft, wartet, bis der Scheduler gesichert hat — und steht genau so in der Sicherung: geladen bekommt er 2 statt 1 | wie `fork`, nur in der Zeit statt im Raum: dieselbe Stelle kehrt zweimal zurück, und das Ergebnis sagt, in welcher Welt man ist |
+| 15 | Die Uhr einer geladenen Welt läuft weiter, wo sie stand (nie zurück); Schlafende behalten ihre Restzeit | sonst sähen Programme negative Zeitspannen (`jobs` rechnet mit Startzeiten) |
+| 15 | Platten-Aufträge, die beim Sichern unterwegs waren, werden nach dem Laden noch einmal abgeschickt | der Task wartete noch und sein Puffer ist unverändert — lesen und schreiben dürfen wiederholt werden |
+| 15 | Konsole, Platten-Inhalt und Zeit sind Außenwelt und werden nicht zurückgedreht | was seit der letzten Sicherung ausgegeben oder geschrieben wurde, kann nach dem Laden noch einmal geschehen (EROS hat dasselbe Problem mit Geräten) |
+| 15 | Programme bekommen nur die vordere Hälfte der Platte (ein Ausschnitt), die Sicherungen liegen dahinter | mit einer Capability auf einen Ausschnitt kommt kein Programm an die Sicherungen — ohne Sonderregel im Kernel |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

@@ -50,6 +50,20 @@ uint32_t task_revoke_sweep(const struct kobj *w, struct cap_drops *d);
 bool task_waits_on(int id, const struct kobj *chan_end);    // wartet dieser Task gerade in recv auf diesem Kanal?
 void task_changed(void);            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
 
+/* Etappe 15: Tasks sichern und laden (ckpt.c) */
+struct ckpt_w;
+struct ckpt_r;
+int          task_ckpt_slot(const struct kobj *o);
+int          task_ckpt_next_id(void);
+void         task_ckpt_set_next_id(int id);
+void         task_ckpt_collect(struct ckpt_w *w);
+uint32_t     task_ckpt_save(struct ckpt_w *w);          // Rückgabe: Anzahl Tasks
+void         task_ckpt_done(int result);                // wer auf die Sicherung wartet: Ergebnis
+bool         task_ckpt_begin(void);                     // false: es laufen noch Tasks
+struct kobj *task_ckpt_obj(struct ckpt_r *r, uint32_t slot);
+uint32_t     task_ckpt_load(struct ckpt_r *r);          // Rückgabe: Anzahl Tasks
+void         task_ckpt_abort(void);
+
 void        task_init(void);
 struct kobj *kobj_catalog(void);
 struct kobj *kobj_tasklist(void);   // Etappe 12.5: alle Tasks ansehen (ps)

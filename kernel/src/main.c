@@ -29,6 +29,7 @@
 #include "pci.h"
 #include "blk.h"
 #include "disk.h"
+#include "ckpt.h"
 
 /* Bytes menschenlesbar: 640 KiB, 255 MiB, ... */
 static const char *human_size(uint64_t bytes, char *buf, size_t size) {
@@ -148,6 +149,8 @@ __attribute__((noreturn)) static void echo_loop(void) {
  * Den ersten Task starten — der einzige, den der Kernel selbst erzeugt. Er bekommt
  * Konsole, Uhr und Katalog; alles Weitere startet er selbst (ohne fork: mit spawn).
  */
+static enum task_state run_world(int id);
+
 /* Rechte auf die Platte: alles, außer sie ist schreibgeschützt */
 static uint32_t disk_rights(void) {
     return blk_readonly(blk_get(0)) ? CAP_R_READ | CAP_R_TRANSFER : CAP_R_ALL;
@@ -179,13 +182,24 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         // Etappe 12.5: alle Tasks ansehen (ps) — ebenfalls nur lesen, nicht weitergeben
         cap_grant(&t->vm->caps, 4, kobj_tasklist(), CAP_R_READ);
         // Etappe 14: die Platte — mit Weitergaberecht: die Shell verteilt sie (run ... +platte)
+        // Etappe 15: nur der Ausschnitt für Programme — der Rest der Platte gehört den Sicherungen
         if (kobj_disk(0) != NULL) {
-            cap_grant(&t->vm->caps, 5, kobj_disk(0), disk_rights());
+            cap_grant(&t->vm->caps, 5, kobj_disk_user(), disk_rights());
         }
+        // Etappe 15: die Sicherung (Befehl sichern) — lesen und schreiben, nicht weitergeben
+        if (ckpt_available()) {
+            cap_grant(&t->vm->caps, 6, kobj_checkpoint(), CAP_R_READ | CAP_R_WRITE);
+        }
+        ckpt_world_begin(id);       // die Welt der Shell: ab jetzt wird gesichert
     }
     if (disk && kobj_disk(0) != NULL) {
-        cap_grant(&t->vm->caps, 3, kobj_disk(0), disk_rights());
+        cap_grant(&t->vm->caps, 3, kobj_disk_user(), disk_rights());
     }
+    return run_world(id);
+}
+
+/* Den Scheduler laufen lassen, bis der Start-Task id und alle übrigen fertig sind. */
+static enum task_state run_world(int id) {
     sched_run(id);
     // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)
     for (size_t i = task_history_count(); i-- > 0;) {
@@ -329,6 +343,7 @@ __attribute__((noreturn)) void kmain(void) {
     pci_init();
     blk_init();
     disk_init();
+    ckpt_layout();          // Etappe 15: Platte aufteilen — Programme, Sicherung A, Sicherung B
     explain_step(PH_PCI);
 
     const struct acpi_info *ai = acpi_info();
@@ -381,6 +396,11 @@ __attribute__((noreturn)) void kmain(void) {
     }
     explain_step(PH_DISK);
 
+    // --- Etappe 15: Persistenz — gibt es eine Sicherung der Welt? ---------------------
+    trace_phase(PH_PERSIST);
+    ckpt_scan();
+    explain_step(PH_PERSIST);
+
     trace_phase(PH_SHELL);
     explain_step(PH_SHELL);
 
@@ -409,6 +429,20 @@ __attribute__((noreturn)) void kmain(void) {
     // Handle, das sollte also nicht mehr vorkommen), startet der Kernel sie neu — als Sicherheitsnetz.
     // Nur "ende" beendet sie wirklich.
     enum task_state how = TASK_FREE;
+    // Etappe 15: gibt es eine Sicherung, geht die alte Welt weiter — Shell, Jobs, Kanäle, alles
+    int first = 0;
+    if (ckpt_restore(&first)) {
+        const struct ckpt_stats *cs = ckpt_stats();
+        kprintf(ANSI_GREEN "Welt aus Sicherung Nr. %lu wiederhergestellt" ANSI_RESET " — %u Task(s) laufen weiter, "
+                "wo sie waren.\n" ANSI_GRAY "(Die Shell wartet vielleicht schon auf eine Eingabe: Enter zeigt "
+                "den Prompt.)" ANSI_RESET "\n", cs->restored_generation, cs->restored_tasks);
+        how = run_world(first);
+        if (how == TASK_DONE) {
+            kprintf(ANSI_GRAY "(Shell beendet — zurück zur einfachen Eingabe)" ANSI_RESET "\n");
+            echo_loop();
+        }
+        kprintf(ANSI_YELLOW "(die geladene Shell ist abgebrochen — starte eine frische)" ANSI_RESET "\n");
+    }
     for (int tries = 0; tries < 10; tries++) {
         how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true, false);
         if (how == TASK_DONE || how == TASK_FREE) {

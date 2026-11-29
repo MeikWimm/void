@@ -11,6 +11,7 @@
 #include "chan.h"
 #include "event.h"
 #include "disk.h"
+#include "ckpt.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -540,6 +541,7 @@ static bool wakeable(struct task *t) {
         return k->state == TASK_DONE || k->state == TASK_TRAPPED || k->state == TASK_KILLED;
     }
     case BLOCK_DISK: return disk_wakeable(t->vm);     // Etappe 14: Auftrag fertig oder ein Platz frei
+    case BLOCK_CKPT: return ckpt_wakeable(t->vm);     // Etappe 15: die Sicherung ist geschrieben
     default:         return chan_wakeable(t->vm);
     }
 }
@@ -659,7 +661,8 @@ static bool resolve_deadlock(void) {
         struct task *t = &tasks[i];
         live[i] = t->state == TASK_READY ||
                   (t->state == TASK_BLOCKED && (t->vm->block == BLOCK_KEY || t->vm->block == BLOCK_TIME ||
-                                                t->vm->block == BLOCK_DISK || external(t)));    // die Platte antwortet immer
+                                                t->vm->block == BLOCK_DISK || t->vm->block == BLOCK_CKPT ||
+                                                external(t)));    // Platte und Sicherung antworten immer
     }
     for (bool changed = true; changed;) {
         changed = false;
@@ -780,7 +783,9 @@ void sched_run(int first) {
                         n, stop_id);
             }
             stop_id = 0;
+            ckpt_world_end();       // Etappe 15: die Welt ist zu Ende — der nächste Start beginnt frisch
         }
+        ckpt_tick();                // Etappe 15: Sicherung fällig (Zeit um oder erbeten)? Jetzt ist die Welt stimmig
         bool any = false;
         // Blockierte prüfen: ist ihre Bedingung erfüllt?
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -875,4 +880,332 @@ const struct task_record *task_history(size_t i) {
 
 uint64_t sched_switches(void) {
     return switches;
+}
+
+/* ===== Etappe 15: Tasks sichern und laden (ckpt.c) ========================== */
+
+static bool claimed[MAX_TASKS];
+
+int task_ckpt_slot(const struct kobj *o) {
+    return (int)((struct task *)o->data - tasks);
+}
+
+int  task_ckpt_next_id(void)        { return next_id; }
+void task_ckpt_set_next_id(int id)  { if (id > next_id) next_id = id; }
+
+/* Hält der Task o selbst (in seiner Tabelle)? Nur solche Zeiger sind sicher gültig. */
+static bool holds(const struct vm_task *v, const struct kobj *o) {
+    for (uint32_t s = 0; o != NULL && s < CAP_SLOTS; s++) {
+        if (v->caps.e[s].obj == o) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void task_ckpt_collect(struct ckpt_w *w) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t->state == TASK_FREE) {
+            continue;
+        }
+        ckpt_collect(w, &t->obj);
+        ckpt_collect_ref(w, &t->watch);
+        if (t->vm != NULL) {
+            ckpt_collect(w, t->prog);
+            for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+                ckpt_collect_entry(w, &t->vm->caps.e[s]);
+            }
+        }
+    }
+}
+
+uint32_t task_ckpt_save(struct ckpt_w *w) {
+    uint32_t n = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        n += tasks[i].state != TASK_FREE;
+    }
+    ckpt_w32(w, n);
+    uint64_t now = timer_now_us();
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t->state == TASK_FREE) {
+            continue;
+        }
+        ckpt_w32(w, (uint32_t)i);
+        ckpt_w32(w, (uint32_t)t->id);
+        ckpt_wstr(w, t->name);
+        ckpt_w32(w, (uint32_t)t->parent);
+        ckpt_w32(w, (uint32_t)t->nanc);
+        for (int k = 0; k < t->nanc; k++) {
+            ckpt_w32(w, (uint32_t)t->anc[k]);
+        }
+        ckpt_w8(w, (uint8_t)t->state);
+        ckpt_w64(w, (uint64_t)t->exit_code);
+        ckpt_wstr(w, t->trap);
+        ckpt_w64(w, t->slices);
+        ckpt_w64(w, t->preempted);
+        ckpt_w64(w, t->blocked);
+        ckpt_w64(w, t->executed);
+        ckpt_w64(w, t->started_us);
+        ckpt_w64(w, t->ended_us);
+        ckpt_wref(w, &t->watch);
+        ckpt_w64(w, t->watch_tag);
+        struct vm_task *v = t->vm;
+        ckpt_w8(w, v != NULL);
+        if (v == NULL) {
+            continue;
+        }
+        ckpt_wobj(w, t->prog);
+        ckpt_w32(w, v->mod->mem_size);
+        ckpt_wbytes(w, v->mem, v->mod->mem_size);
+        ckpt_w32(w, v->sp);
+        ckpt_wbytes(w, v->stack, (size_t)v->sp * 8);
+        ckpt_w32(w, v->nframes);
+        for (uint32_t k = 0; k < v->nframes; k++) {
+            const struct vm_frame *f = &v->frames[k];
+            ckpt_w32(w, f->func);
+            ckpt_w32(w, f->pc);
+            ckpt_w32(w, f->locals);
+            ckpt_w32(w, f->ctl_base);
+        }
+        ckpt_w32(w, v->nctl);
+        for (uint32_t k = 0; k < v->nctl; k++) {
+            const struct vm_ctl *c = &v->ctl[k];
+            ckpt_w8(w, c->kind);
+            ckpt_w8(w, c->arity);
+            ckpt_w32(w, c->height);
+            ckpt_w32(w, c->target);
+        }
+        for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+            ckpt_wentry(w, &v->caps.e[s]);
+        }
+        ckpt_w8(w, (uint8_t)v->block);
+        ckpt_w64(w, v->block == BLOCK_TIME && v->block_until > now ? v->block_until - now : 0);   // Rest
+        ckpt_wobj(w, holds(v, v->block_obj) ? v->block_obj : NULL);
+        ckpt_w8(w, v->inbox_n);
+        for (int k = 0; k < 4; k++) {
+            ckpt_w64(w, v->inbox[k]);
+        }
+        ckpt_wobj(w, holds(v, v->inbox_from) ? v->inbox_from : NULL);
+        ckpt_w64(w, v->charge);
+        ckpt_w8(w, v->u8n);
+        ckpt_wbytes(w, v->u8, 4);
+        ckpt_w8(w, (uint8_t)v->status);
+        ckpt_w64(w, (uint64_t)v->exit_code);
+        ckpt_wstr(w, v->last_err);
+        ckpt_w64(w, v->executed);
+        ckpt_w32(w, v->disk_dev != NULL ? disk_dev_index(v->disk_dev) : UINT32_MAX);
+    }
+    return n;
+}
+
+void task_ckpt_done(int result) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if ((t->state == TASK_READY || t->state == TASK_BLOCKED) && t->vm->block == BLOCK_CKPT &&
+            t->vm->ckpt_result == 0) {
+            t->vm->ckpt_result = (int8_t)result;
+            sched_gen++;
+        }
+    }
+}
+
+bool task_ckpt_begin(void) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (tasks[i].state != TASK_FREE) {
+            return false;
+        }
+        claimed[i] = false;
+    }
+    return true;
+}
+
+static struct task *claim(struct ckpt_r *r, uint32_t slot) {
+    if (slot >= MAX_TASKS) {
+        ckpt_fail(r, "Task-Platz außerhalb");
+        return NULL;
+    }
+    struct task *t = &tasks[slot];
+    if (!claimed[slot]) {
+        memset(t, 0, sizeof *t);
+        t->obj = (struct kobj){ .type = KOBJ_TASK, .refs = 0, .name = t->name, .release = task_obj_release,
+                                .data = t };
+        t->state = TASK_DONE;           // vorläufig: nicht frei
+        claimed[slot] = true;
+    }
+    return t;
+}
+
+struct kobj *task_ckpt_obj(struct ckpt_r *r, uint32_t slot) {
+    struct task *t = claim(r, slot);
+    return t != NULL ? &t->obj : NULL;
+}
+
+static void load_vm(struct ckpt_r *r, struct task *t) {
+    struct kobj *prog = ckpt_robj(r);
+    if (prog == NULL || prog->type != KOBJ_PROGRAM) {
+        ckpt_fail(r, "Task ohne Programm");
+        return;
+    }
+    struct vm_module *m = prog->data;
+    struct vm_task *v = vm_task_new(m);
+    if (v == NULL) {
+        ckpt_fail(r, "kein Speicher für einen Task");
+        return;
+    }
+    t->vm = v;
+    v->owner = t;
+    t->prog = prog;
+    kobj_get(prog);
+    if (ckpt_r32(r) != m->mem_size) {
+        ckpt_fail(r, "Programmspeicher hat eine andere Größe");
+        return;
+    }
+    ckpt_rbytes(r, v->mem, m->mem_size);
+    v->sp = ckpt_r32(r);
+    if (v->sp > VM_STACK_SLOTS) {
+        ckpt_fail(r, "Stapel zu hoch");
+        return;
+    }
+    ckpt_rbytes(r, v->stack, (size_t)v->sp * 8);
+    v->nframes = ckpt_r32(r);
+    if (v->nframes == 0 || v->nframes > VM_MAX_FRAMES) {
+        ckpt_fail(r, "unsinnige Aufruftiefe");
+        return;
+    }
+    for (uint32_t k = 0; k < v->nframes; k++) {
+        struct vm_frame *f = &v->frames[k];
+        uint32_t func = ckpt_r32(r);
+        f->pc = ckpt_r32(r);
+        f->locals = ckpt_r32(r);
+        f->ctl_base = ckpt_r32(r);
+        if (func >= m->nfuncs || f->pc >= m->funcs[func].code_len || f->locals > v->sp) {
+            ckpt_fail(r, "Aufrufrahmen passt nicht zum Programm");
+            return;
+        }
+        f->func = (uint16_t)func;
+    }
+    v->nctl = ckpt_r32(r);
+    if (v->nctl > VM_MAX_CTL) {
+        ckpt_fail(r, "zu viele offene Blöcke");
+        return;
+    }
+    for (uint32_t k = 0; k < v->nctl; k++) {
+        struct vm_ctl *c = &v->ctl[k];
+        c->kind = ckpt_r8(r);
+        c->arity = ckpt_r8(r);
+        c->height = ckpt_r32(r);
+        c->target = ckpt_r32(r);
+    }
+    for (uint32_t k = 0; k < v->nframes; k++) {
+        if (v->frames[k].ctl_base > v->nctl) {
+            ckpt_fail(r, "Aufrufrahmen passt nicht zu den Blöcken");
+            return;
+        }
+    }
+    for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+        ckpt_rentry(r, &v->caps.e[s]);
+    }
+    uint8_t block = ckpt_r8(r);
+    uint64_t rest = ckpt_r64(r);
+    v->block_obj = ckpt_robj(r);
+    v->inbox_n = ckpt_r8(r);
+    for (int k = 0; k < 4; k++) {
+        v->inbox[k] = ckpt_r64(r);
+    }
+    v->inbox_from = ckpt_robj(r);
+    v->charge = ckpt_r64(r);
+    v->u8n = ckpt_r8(r);
+    ckpt_rbytes(r, v->u8, 4);
+    uint8_t status = ckpt_r8(r);
+    v->exit_code = (int64_t)ckpt_r64(r);
+    ckpt_rstr(r, v->last_err, sizeof v->last_err);
+    v->executed = ckpt_r64(r);
+    uint32_t disk = ckpt_r32(r);
+    if (block > BLOCK_CKPT || v->inbox_n > 4 || v->u8n > 4 || (status != VM_RUNNING && status != VM_BLOCKED)) {
+        ckpt_fail(r, "unsinniger Zustand eines Tasks");
+        return;
+    }
+    v->block = (enum vm_block_reason)block;
+    v->status = (enum vm_status)status;
+    v->block_until = timer_now_us() + rest;
+    v->disk_slot = -1;                  // ein Platten-Auftrag von damals: einfach noch einmal abschicken
+    v->disk_dev = disk != UINT32_MAX ? disk_dev_by_index(disk) : NULL;
+    if (v->block == BLOCK_DISK && v->disk_dev == NULL) {
+        ckpt_fail(r, "Task wartet auf eine Platte, die es nicht mehr gibt");
+        return;
+    }
+    if (v->block == BLOCK_CKPT) {
+        v->ckpt_result = 2;             // "die Welt wurde wiederhergestellt"
+    }
+    bool needs_obj = v->block == BLOCK_WAIT || v->block == BLOCK_SEND || v->block == BLOCK_RECV;
+    if (needs_obj && v->block_obj == NULL && t->state == TASK_BLOCKED) {
+        t->state = TASK_READY;          // worauf er wartete, hält er nicht mehr: einfach noch einmal versuchen
+    }
+}
+
+uint32_t task_ckpt_load(struct ckpt_r *r) {
+    uint32_t n = ckpt_r32(r);
+    if (n > MAX_TASKS) {
+        ckpt_fail(r, "zu viele Tasks");
+        return 0;
+    }
+    for (uint32_t k = 0; k < n && !ckpt_failed(r); k++) {
+        struct task *t = claim(r, ckpt_r32(r));
+        if (t == NULL) {
+            return 0;
+        }
+        t->id = (int)ckpt_r32(r);
+        ckpt_rstr(r, t->name, sizeof t->name);
+        t->parent = (int)ckpt_r32(r);
+        uint32_t nanc = ckpt_r32(r);
+        if (nanc > TASK_ANCESTORS) {
+            ckpt_fail(r, "zu viele Vorfahren");
+            return 0;
+        }
+        t->nanc = (int)nanc;
+        for (uint32_t i = 0; i < nanc; i++) {
+            t->anc[i] = (int)ckpt_r32(r);
+        }
+        uint8_t state = ckpt_r8(r);
+        t->exit_code = (int64_t)ckpt_r64(r);
+        ckpt_rstr(r, t->trap, sizeof t->trap);
+        t->slices = ckpt_r64(r);
+        t->preempted = ckpt_r64(r);
+        t->blocked = ckpt_r64(r);
+        t->executed = ckpt_r64(r);
+        t->started_us = ckpt_r64(r);
+        t->ended_us = ckpt_r64(r);
+        ckpt_rref(r, &t->watch);
+        t->watch_tag = ckpt_r64(r);
+        bool live = ckpt_r8(r);
+        if (state < TASK_READY || state > TASK_KILLED || live != (state == TASK_READY || state == TASK_BLOCKED)) {
+            ckpt_fail(r, "unsinniger Task-Zustand");
+            return 0;
+        }
+        t->state = (enum task_state)state;
+        if (live) {
+            load_vm(r, t);
+            kobj_get(&t->obj);          // der Verweis des Schedulers
+        }
+    }
+    return n;
+}
+
+void task_ckpt_abort(void) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (!claimed[i]) {
+            continue;
+        }
+        if (t->vm != NULL) {
+            vm_task_free(t->vm);
+        }
+        if (t->prog != NULL) {
+            kobj_put(t->prog);
+        }
+        memset(t, 0, sizeof *t);        // TASK_FREE
+        claimed[i] = false;
+    }
 }

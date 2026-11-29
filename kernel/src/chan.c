@@ -2,6 +2,7 @@
 #include "heap.h"
 #include "kstring.h"
 #include "trace.h"
+#include "ckpt.h"
 
 /*
  * Nachrichtenkanäle.
@@ -47,6 +48,7 @@ struct chan {
     bool        rx_alive, tx_alive;
     uint64_t    sent, received;
     struct chan *prev, *next;   // Etappe 13: alle Kanäle — der Widerruf sucht auch in wartenden Nachrichten
+    uint32_t    ckpt_idx;       // Etappe 15: Nummer in der Sicherung
 };
 
 static struct chan *all;
@@ -380,4 +382,135 @@ uint32_t chan_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
         }
     }
     return n;
+}
+
+/* ===== Etappe 15: Kanäle sichern und laden (ckpt.c) ========================= */
+
+static uint32_t nsaved;
+
+void chan_ckpt_collect(struct ckpt_w *w) {
+    uint32_t i = 0;
+    for (struct chan *c = all; c != NULL; c = c->next) {
+        c->ckpt_idx = i++;
+        ckpt_collect(w, &c->rx);
+        ckpt_collect(w, &c->tx);
+        for (uint32_t k = 0; k < c->count; k++) {
+            const struct msg *m = &c->q[(c->head + k) % QUEUE];
+            for (uint8_t h = 0; h < m->nh; h++) {
+                ckpt_collect_ref(w, &m->h[h]);
+            }
+        }
+    }
+    nsaved = i;
+}
+
+uint32_t chan_ckpt_count(void) {
+    return nsaved;
+}
+
+bool chan_ckpt_ident(const struct kobj *o, uint32_t *idx, bool *rx) {
+    const struct chan *c = o->data;
+    *idx = c->ckpt_idx;
+    *rx = o == &c->rx;
+    return c->ckpt_idx < nsaved;
+}
+
+void chan_ckpt_save(struct ckpt_w *w) {
+    for (struct chan *c = all; c != NULL; c = c->next) {
+        ckpt_w32(w, c->count);
+        for (uint32_t k = 0; k < c->count; k++) {
+            const struct msg *m = &c->q[(c->head + k) % QUEUE];
+            ckpt_w32(w, m->len);
+            ckpt_wbytes(w, m->data, m->len);
+            ckpt_w8(w, m->nh);
+            for (uint8_t h = 0; h < m->nh; h++) {
+                ckpt_wref(w, &m->h[h]);
+            }
+        }
+        ckpt_w32(w, c->kcount);
+        for (uint32_t k = 0; k < c->kcount; k++) {
+            ckpt_w64(w, c->ktag[(c->khead + k) % KQUEUE]);
+        }
+        ckpt_w8(w, c->rx_alive);
+        ckpt_w8(w, c->tx_alive);
+        ckpt_w64(w, c->sent);
+        ckpt_w64(w, c->received);
+    }
+}
+
+static struct chan **loading;
+static uint32_t nloading;
+
+void chan_ckpt_begin(struct ckpt_r *r, uint32_t n) {
+    nloading = 0;
+    loading = kzalloc(sizeof(struct chan *) * (n ? n : 1));
+    if (loading == NULL) {
+        ckpt_fail(r, "kein Speicher für Kanäle");
+        return;
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        struct chan *c = kzalloc(sizeof *c);
+        if (c == NULL) {
+            ckpt_fail(r, "kein Speicher für Kanäle");
+            return;
+        }
+        c->rx = (struct kobj){ .type = KOBJ_CHANNEL, .name = "Kanal (Empfang)", .release = rx_release, .data = c };
+        c->tx = (struct kobj){ .type = KOBJ_CHANNEL, .name = "Kanal (Senden)", .release = tx_release, .data = c };
+        c->next = all;
+        if (all != NULL) all->prev = c;
+        all = c;
+        loading[nloading++] = c;
+    }
+}
+
+struct kobj *chan_ckpt_obj(struct ckpt_r *r, uint32_t idx, bool rx) {
+    if (loading == NULL || idx >= nloading) {
+        ckpt_fail(r, "Kanal außerhalb");
+        return NULL;
+    }
+    return rx ? &loading[idx]->rx : &loading[idx]->tx;
+}
+
+void chan_ckpt_load(struct ckpt_r *r) {
+    for (uint32_t i = 0; i < nloading && !ckpt_failed(r); i++) {
+        struct chan *c = loading[i];
+        uint32_t count = ckpt_r32(r);
+        if (count > QUEUE) {
+            ckpt_fail(r, "Kanal: zu viele Nachrichten");
+            break;
+        }
+        for (uint32_t k = 0; k < count && !ckpt_failed(r); k++) {
+            struct msg *m = &c->q[k];
+            m->len = ckpt_r32(r);
+            if (m->len > MSG_BYTES) {
+                ckpt_fail(r, "Nachricht zu lang");
+                break;
+            }
+            ckpt_rbytes(r, m->data, m->len);
+            m->nh = ckpt_r8(r);
+            if (m->nh > MSG_HANDLES) {
+                ckpt_fail(r, "Nachricht mit zu vielen Handles");
+                break;
+            }
+            for (uint8_t h = 0; h < m->nh; h++) {
+                ckpt_rref(r, &m->h[h]);
+            }
+            c->count = k + 1;
+        }
+        uint32_t kcount = ckpt_r32(r);
+        if (kcount > KQUEUE) {
+            ckpt_fail(r, "Kanal: zu viele Kernel-Nachrichten");
+            break;
+        }
+        for (uint32_t k = 0; k < kcount; k++) {
+            c->ktag[k] = ckpt_r64(r);
+        }
+        c->kcount = kcount;
+        c->rx_alive = ckpt_r8(r);
+        c->tx_alive = ckpt_r8(r);
+        c->sent = ckpt_r64(r);
+        c->received = ckpt_r64(r);
+    }
+    kfree(loading);
+    loading = NULL;
 }

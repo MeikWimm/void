@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -144,6 +144,8 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Platte | 1 | `read` | Sektor, Adresse, n | gelesene Sektoren: höchstens 8 (4 KiB) pro Aufruf und nur bis zum Ende des Ausschnitts; -1 = Sektor liegt außerhalb, -2 = Gerätefehler (wartet; braucht Leserecht) |
 | Platte | 2 | `write` | Sektor, Adresse, n | geschriebene Sektoren, sonst wie `read` (braucht Schreibrecht; schreibgeschützte Platte: -2) |
 | Platte | 3 | `flush` | – | 0, wenn der Schreibcache des Geräts geleert ist (erst dann übersteht das Geschriebene auch einen Stromausfall); -2 Fehler (braucht Schreibrecht) |
+| Sicherung | 0 | `checkpoint` | – | die ganze Welt sichern (wartet): 1 gesichert; 2 = die Welt wurde aus genau dieser Sicherung wiederhergestellt (nach einem Neustart kommt der Task hier mit 2 heraus); -1 ging nicht (braucht Schreibrecht) |
+| Sicherung | 1 | `last` | – | Nummer der letzten Sicherung (0 = noch keine) |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.

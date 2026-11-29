@@ -33,6 +33,7 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_TASKLIST: return "Taskliste";
     case KOBJ_REVOKER: return "Widerrufer";
     case KOBJ_DISK:    return "Platte";
+    case KOBJ_CHECKPOINT: return "Sicherung";
     default:           return "?";
     }
 }

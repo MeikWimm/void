@@ -1,0 +1,47 @@
+// ballwechsel — zwei Tasks spielen sich eine Zahl über zwei Kanäle zu (Etappe 15).
+//   run ballwechsel +katalog &      sichern      ... Neustart ...      es geht weiter
+// Unterwegs sind Kanäle, Sendeenden und Nachrichten — alles steht in der Sicherung.
+// Handles: 0 Konsole, 1 Uhr, 2 Katalog.
+
+import "std.vl";
+
+buf post[16];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "ballwechsel braucht den Katalog: run ballwechsel +katalog &\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let zu_mir: handle = sender(rx);
+    let kind_task: handle = spawn(open(kat, "ballwechsel_kind"), con, uhr, zu_mir);
+    drop(zu_mir);
+    if is_none(kind_task) {
+        print(con, "ballwechsel: Kind ließ sich nicht starten\n");
+        return 1;
+    }
+    // Erste Nachricht des Kindes: sein Sendeende
+    _ = recv(rx, post, size(post));
+    let zum_kind: handle = take(rx, 0);
+    let ball: int = 0;
+    while true {
+        store64(post, ball);
+        if send(zum_kind, text(post, 8)) != 0 {
+            return 1;
+        }
+        if recv(rx, post, size(post)) != 8 {
+            return 1;
+        }
+        ball = load64(post) + 1;
+        if ball % 100 == 0 {
+            print(con, "ballwechsel: ");
+            print_int(con, ball);
+            print(con, " Ballwechsel\n");
+        }
+        sleep(uhr, 10);
+    }
+    return 0;
+}

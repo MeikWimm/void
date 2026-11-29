@@ -1,7 +1,8 @@
 // shell — die Kommandozeile von void, ein ganz normales VL-Programm.
 //
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
-//          3 Unterbrechung (Strg+C), 4 Taskliste (ps), 5 Platte — hat nur die erste Shell, sonst leer.
+//          3 Unterbrechung (Strg+C), 4 Taskliste (ps), 5 Platte (der Teil für Programme),
+//          6 Sicherung (Etappe 15) — hat nur die erste Shell, sonst leer.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
 // beim Befehl steht:   run NAME [+lesen] [+katalog] [+platte] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
@@ -142,6 +143,7 @@ fn hilfe(con: handle) {
     print(con, "  kill N                     Job N beenden\n");
     print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
     print(con, "  platte                     Größe der Platte\n");
+    print(con, "  sichern                    die ganze Welt jetzt sichern (sonst alle 30 s von selbst)\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -514,6 +516,7 @@ fn main() -> int {
     let unt: handle = cap_at(3);        // Unterbrechung — nur die erste Shell hat sie
     let tl: handle = cap_at(4);         // Taskliste (ps) — ebenso
     let platte: handle = cap_at(5);     // Etappe 14: die Platte — ebenso
+    let sicherung: handle = cap_at(6);  // Etappe 15: die Sicherung der Welt — ebenso
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -572,6 +575,28 @@ fn main() -> int {
             }
             if kind(platte) == T_DISK {
                 zeige_rechte(con, platte, "Platte");
+            }
+            if kind(sicherung) == T_CHECKPOINT {
+                zeige_rechte(con, sicherung, "Sicherung");
+            }
+        } else if str_eq(befehl, "sichern") {
+            if kind(sicherung) != T_CHECKPOINT {
+                print(con, "  diese Shell hat keine Sicherung\n");
+            } else {
+                // Die Shell wartet hier, bis die Welt gesichert ist — und genau so steht sie in der
+                // Sicherung. Lädt der nächste Start sie, kommt sie HIER wieder heraus, mit 2.
+                let r: int = checkpoint(sicherung);
+                if r == 1 {
+                    print(con, "  gesichert: Sicherung Nr. ");
+                    print_int(con, last_checkpoint(sicherung));
+                    print(con, "\n");
+                } else if r == 2 {
+                    print(con, "  wiederhergestellt aus Sicherung Nr. ");
+                    print_int(con, last_checkpoint(sicherung));
+                    print(con, " — alles läuft weiter, wo es war\n");
+                } else {
+                    print(con, "  sichern ging nicht\n");
+                }
             }
         } else if str_eq(befehl, "platte") {
             if kind(platte) == T_DISK {

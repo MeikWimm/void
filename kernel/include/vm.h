@@ -61,7 +61,7 @@ struct vm_module {
  */
 enum vm_status { VM_RUNNING, VM_DONE, VM_TRAP, VM_BLOCKED };
 
-enum vm_block_reason { BLOCK_NONE = 0, BLOCK_KEY, BLOCK_TIME, BLOCK_WAIT, BLOCK_SEND, BLOCK_RECV, BLOCK_DISK };
+enum vm_block_reason { BLOCK_NONE = 0, BLOCK_KEY, BLOCK_TIME, BLOCK_WAIT, BLOCK_SEND, BLOCK_RECV, BLOCK_DISK, BLOCK_CKPT };
 
 /* Wird vom Timer gesetzt: der laufende Task soll beim nächsten Befehl abgeben (präemptiv). */
 extern volatile bool vm_preempt;
@@ -100,6 +100,7 @@ struct vm_task {
     void             *disk_dev;         // BLOCK_DISK: welche Platte (struct blk_dev, lebt immer)
     int8_t            disk_slot;        // BLOCK_DISK: Auftrags-Platz, -1 = wartet auf einen freien
     uint32_t          disk_n;           // BLOCK_DISK: so viele Sektoren
+    int8_t            ckpt_result;      // BLOCK_CKPT: 0 wartet, 1 gesichert, 2 wiederhergestellt, -1 ging nicht
     cap_handle        inbox[4];         // Handles der zuletzt empfangenen Nachricht (take)
     uint8_t           inbox_n;
     uint64_t          charge;           // noch abzurechnende Kosten (Ausgabe: 1 pro Byte)

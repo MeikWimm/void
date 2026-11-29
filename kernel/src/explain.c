@@ -19,6 +19,7 @@
 #include "pci.h"
 #include "blk.h"
 #include "disk.h"
+#include "ckpt.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -56,6 +57,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
     [PH_REVOKE]   = "Widerruf: Handles verleihen und zurücknehmen",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
+    [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
     [PH_DONE]     = "Zusammenfassung",
 };
@@ -65,7 +67,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_DISK] = "disk", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -230,6 +232,16 @@ static const char *const intros[PH_COUNT] = {
         "Platte an mehrere Programme, ohne Dateisystem und ohne dass der Kernel wissen müsste, wem was\n"
         "gehört. Ausschnitte behalten Rechte und Widerrufer; restrict nimmt das Schreibrecht weg.\n"
         "Während das Gerät arbeitet, schläft der Task (wartet auf Platte) — die anderen laufen weiter.\n",
+    [PH_PERSIST] =
+        "Programme speichern nichts, und es gibt keine Dateien. Stattdessen hält der Kernel alle 30 s\n"
+        "(ckpt=N) die ganze Welt an — zwischen zwei Anweisungen, da ist sie in sich stimmig — und schreibt\n"
+        "sie als SICHERUNG auf die Platte: jeden Task mit Speicher, Stapel und Handle-Tabelle, jeden Kanal\n"
+        "mit seinen wartenden Nachrichten, Widerrufer, Ausschnitte, notify-Bindungen. Beim nächsten Start\n"
+        "lädt er sie, und alles läuft weiter, als wäre nichts gewesen (EROS, KeyKOS: \"orthogonale\n"
+        "Persistenz\" — kein Programm muss sich darum kümmern). Bei void geht das besonders leicht: ein Task\n"
+        "ist nur Daten, ohne Kernel-Stack, Register oder Adressraum. Zwei Bereiche wechseln sich ab; erst\n"
+        "kommt der Inhalt, dann der Kopf mit Nummer und Prüfsumme — wer mittendrin abstürzt, behält die\n"
+        "letzte gute Sicherung. Programme bekommen nur den Rest der Platte (einen Ausschnitt).\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
         "Sie bekommt vom Kernel fünf Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
@@ -240,6 +252,7 @@ static const char *const intros[PH_COUNT] = {
         "    run tasks +katalog       ... und den Katalog: das Programm darf selbst Programme starten\n"
         "    run zaehler &            im Hintergrund; jobs zeigt, kill N beendet\n"
         "    run notiz +platte        ... und die Platte (Etappe 14; die Shell hat sie in Platz 5)\n"
+        "    sichern                  die ganze Welt jetzt sichern (Etappe 15; Platz 6: die Sicherung)\n"
         "Fehlt ein Recht, scheitert das Programm — nicht der Kernel. Gibt es ein Programm nicht oder sind\n"
         "alle Plätze belegt, liefern open/spawn ein leeres Handle (Etappe 11).\n"
         "Etappe 12: Die Shell wartet auf mehrere Dinge zugleich — Ende ihrer Jobs und Strg+C. Mit\n"
@@ -1076,6 +1089,35 @@ static void page_disk(void) {
     kprintf("  %u Ausschnitt(e) leben noch\n", disk_views());
 }
 
+static void page_persist(void) {
+    const struct ckpt_stats *s = ckpt_stats();
+    if (!s->enabled) {
+        section("Keine Sicherungen");
+        kprintf("  (keine Platte, schreibgeschützt oder kleiner als 2 MiB — die Welt lebt nur bis zum Ausschalten)\n");
+        return;
+    }
+    section("Aufteilung der Platte");
+    kprintf("  Sektor %8lu .. %8lu   für Programme (die Shell bekommt nur diesen Ausschnitt)\n", s->user_first,
+            s->user_first + s->user_sectors - 1);
+    for (int a = 0; a < 2; a++) {
+        const struct ckpt_area_info *ai = &s->area[a];
+        kprintf("  Sektor %8lu .. %8lu   Sicherung %c: ", ai->first, ai->first + ai->sectors - 1, 'A' + a);
+        if (!ai->valid) {
+            kprintf(ANSI_GRAY "leer oder ungültig" ANSI_RESET "\n");
+        } else if (ai->empty) {
+            kprintf("Nr. %lu — die Welt war zu Ende\n", ai->generation);
+        } else {
+            kprintf("Nr. %lu, %lu Byte, Uhr der Welt %lu.%03lu s\n", ai->generation, ai->bytes,
+                    ai->world_us / 1000000, ai->world_us / 1000 % 1000);
+        }
+    }
+    kprintf("  Automatisch sichern: %s", s->interval_s ? "" : "aus");
+    if (s->interval_s) {
+        kprintf("alle %lu s", s->interval_s);
+    }
+    kprintf(" (Kommandozeile ckpt=N); fresh=1 lädt keine Sicherung\n");
+}
+
 static void page_revoke(void) {
     section("Live vorgeführt mit einer frischen Handle-Tabelle");
     static struct cap_table t;
@@ -1220,6 +1262,7 @@ void explain_step(enum phase p) {
     case PH_REVOKE:   page_revoke(); page_tasks(); break;
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
+    case PH_PERSIST:  page_persist();  break;
     case PH_DONE:     page_done();     break;
     default: break;
     }
@@ -1448,6 +1491,16 @@ void explain_export(bool crashed) {
            s->max_inflight);
     }
     jraw("]");
+    const struct ckpt_stats *ck = ckpt_stats();
+    jf(",\"persist\":{\"enabled\":%s,\"user_sectors\":%lu,\"interval_s\":%lu,\"areas\":[", ck->enabled ? "true" : "false",
+       ck->user_sectors, ck->interval_s);
+    for (int a = 0; a < 2; a++) {
+        const struct ckpt_area_info *ai = &ck->area[a];
+        jf("%s{\"first\":%lu,\"sectors\":%lu,\"valid\":%s,\"empty\":%s,\"generation\":%lu,\"bytes\":%lu}",
+           a ? "," : "", ai->first, ai->sectors, ai->valid ? "true" : "false", ai->empty ? "true" : "false",
+           ai->generation, ai->bytes);
+    }
+    jraw("]}");
     const struct revoke_stats *rs = revoke_stats();
     jf(",\"revoke\":{\"created\":%lu,\"revoked\":%lu,\"cut\":%lu,\"passes\":%lu}", rs->created, rs->revoked,
        rs->cut, rs->passes);

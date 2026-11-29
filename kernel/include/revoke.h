@@ -45,3 +45,9 @@ struct revoke_stats {
     uint64_t created, revoked, cut, passes;
 };
 const struct revoke_stats *revoke_stats(void);
+
+/* Etappe 15: sichern und laden (ckpt.c) */
+bool         revoker_is_revoked(const struct kobj *w);
+struct kobj *revoker_ckpt_make(uint32_t id, bool revoked);
+uint32_t     revoker_next_id(void);
+void         revoker_set_next_id(uint32_t id);

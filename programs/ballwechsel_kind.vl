@@ -1,0 +1,23 @@
+// ballwechsel_kind — spielt den Ball zurück (Etappe 15).
+// Handles: 0 Konsole, 1 Uhr, 2 Sendeende zum Elternteil.
+
+import "std.vl";
+
+buf post[16];
+
+fn main() -> int {
+    let zu_eltern: handle = cap(2);
+    let rx: handle = channel();
+    let zu_mir: handle = sender(rx);
+    if send(zu_eltern, "hier", zu_mir) != 0 {
+        return 1;
+    }
+    drop(zu_mir);
+    while recv(rx, post, size(post)) == 8 {
+        store64(post, load64(post) + 1);
+        if send(zu_eltern, text(post, 8)) != 0 {
+            return 1;
+        }
+    }
+    return 0;
+}

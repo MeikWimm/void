@@ -167,3 +167,67 @@ const char *disk_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
     }
     return "Platte kennt diese Operation nicht";
 }
+
+/* ===== Etappe 15: der Ausschnitt für Programme; sichern und laden ============ */
+
+static struct disk_view user_view;
+static bool have_user;
+
+void disk_set_user(uint64_t first, uint64_t count) {
+    if (nroots == 0) {
+        return;
+    }
+    user_view = (struct disk_view){ .dev = roots[0].dev, .devno = 0, .first = first, .count = count };
+    user_view.obj = (struct kobj){ .type = KOBJ_DISK, .refs = 1, .name = "Platte", .data = &user_view };
+    have_user = true;
+}
+
+struct kobj *kobj_disk_user(void) {
+    return have_user ? &user_view.obj : kobj_disk(0);
+}
+
+void disk_ckpt_info(const struct kobj *o, uint8_t *kind, uint32_t *dev, uint64_t *first, uint64_t *count) {
+    const struct disk_view *v = o->data;
+    *kind = v->root ? 0 : v == &user_view ? 1 : 2;
+    *dev = v->devno;
+    *first = v->first;
+    *count = v->count;
+}
+
+struct kobj *disk_ckpt_make(uint8_t kind, uint32_t dev, uint64_t first, uint64_t count) {
+    if (dev >= nroots) {
+        return NULL;                    // die Platte ist weg
+    }
+    if (kind == 0) {
+        return &roots[dev].obj;
+    }
+    if (kind == 1) {
+        // Der Ausschnitt für Programme: nur, wenn die Platte noch genauso aufgeteilt ist
+        return have_user && dev == 0 && user_view.first == first && user_view.count == count ? &user_view.obj : NULL;
+    }
+    if (first > roots[dev].count || count > roots[dev].count - first) {
+        return NULL;
+    }
+    struct disk_view *s = kmalloc(sizeof *s);
+    if (s == NULL) {
+        return NULL;
+    }
+    *s = (struct disk_view){ .dev = roots[dev].dev, .devno = dev, .first = first, .count = count };
+    s->obj = (struct kobj){ .type = KOBJ_DISK, .refs = 0, .name = "Platte (Ausschnitt)", .release = view_release,
+                            .data = s };
+    live_views++;
+    return &s->obj;
+}
+
+uint32_t disk_dev_index(const void *d) {
+    for (uint32_t i = 0; i < nroots; i++) {
+        if (roots[i].dev == d) {
+            return i;
+        }
+    }
+    return UINT32_MAX;
+}
+
+void *disk_dev_by_index(uint32_t i) {
+    return i < nroots ? roots[i].dev : NULL;
+}

@@ -56,6 +56,7 @@ enum phase {
     PH_CHANNELS,    // Etappe 8: Nachrichten zwischen Tasks
     PH_REVOKE,      // Etappe 13: Handles verleihen und zurücknehmen
     PH_DISK,        // Etappe 14: die Platte als Capability
+    PH_PERSIST,     // Etappe 15: Sicherung der Welt suchen
     PH_SHELL,       // Etappe 9: die Shell
     PH_DONE,
     PH_COUNT

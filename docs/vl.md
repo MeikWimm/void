@@ -93,7 +93,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
 | `size(puffer) -> int` | Größe eines Puffers |
@@ -121,6 +121,8 @@ Kommentare `// ...`.
 | `disk_size(p) -> int` | Sektoren (à 512 Bytes, `SECTOR`) in diesem Ausschnitt der Platte (Etappe 14) |
 | `disk_read(p, sektor, puffer, n) -> int` | bis zu n Sektoren lesen (höchstens 8 pro Aufruf, nur bis zum Ende); -1 = außerhalb, -2 = Gerätefehler. Der Task schläft, bis die Platte fertig ist |
 | `disk_write(p, sektor, puffer, n) -> int` | wie `disk_read`, schreibt (braucht Schreibrecht) |
+| `checkpoint(s) -> int` | die ganze Welt sichern (Etappe 15): 1 gesichert, 2 = nach einem Neustart aus dieser Sicherung wiederhergestellt, -1 ging nicht |
+| `last_checkpoint(s) -> int` | Nummer der letzten Sicherung (0 = keine) |
 | `disk_flush(p) -> int` | Schreibcache des Geräts leeren: 0 (-2 Fehler); erst danach übersteht das Geschriebene auch einen Absturz des Wirts (Schreibrecht) |
 | `slice(p, erster, anzahl) -> handle` | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster` von p; gleiche Rechte und Widerrufer |
 
@@ -155,6 +157,24 @@ _ = disk_write(wiese, 0, puffer, 1);                // Sektor 1000 der Platte
 `leser` sieht eine Platte mit 16 Sektoren, kann sie lesen, aber nicht beschreiben, und kommt nicht
 über Sektor 15 hinaus (`disk_read` liefert -1). Es gibt kein Dateisystem und keine Gerätenamen:
 wer welchen Teil der Platte bekommt, entscheidet allein, wer ihn weitergibt.
+
+### Persistenz: nichts zu tun
+
+VL-Programme speichern nichts — sie müssen nicht. Der Kernel sichert alle 30 Sekunden die ganze
+Welt (jede Variable, jeden Stapel, jeden Kanal), und nach einem Neustart läuft jedes Programm an
+der Stelle weiter, an der es gesichert wurde. `uhrwerk` zählt nur in einer Variablen und zählt
+trotzdem über Neustarts hinweg weiter. Wer den Moment selbst bestimmen will, braucht ein Handle
+auf die Sicherung (die erste Shell hat es):
+
+```
+let r: int = checkpoint(sicherung);     // 1: gesichert
+if r == 2 {                             // ... und nach dem nächsten Start kommt man HIER heraus
+    print(con, "wieder da!\n");
+}
+```
+
+Was nicht mitgesichert wird, ist die Außenwelt: was nach der letzten Sicherung auf die Platte
+geschrieben oder auf der Konsole ausgegeben wurde, geschieht nach dem Laden vielleicht noch einmal.
 
 ### Auf mehrere Dinge warten
 

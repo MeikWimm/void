@@ -382,12 +382,15 @@ BUILTINS = {
     "disk_read":  (["handle", "int", "ptr", "int"], "int"),   # (platte, sektor, puffer, n) -> gelesen, -1 außerhalb, -2 Fehler
     "disk_write": (["handle", "int", "ptr", "int"], "int"),   # wie disk_read, braucht Schreibrecht
     "slice":      (["handle", "int", "int"], "handle"),       # (platte, erster, anzahl) -> Ausschnitt
+    # Etappe 15: Sicherung der Welt
+    "checkpoint": (["handle"], "int"),          # Welt jetzt sichern -> 1 gesichert, 2 wiederhergestellt (nach Neustart), -1 nicht
+    "last_checkpoint": (["handle"], "int"),     # Nummer der letzten Sicherung (0 = keine)
     "disk_flush": (["handle"], "int"),          # Schreibcache des Geräts leeren -> 0 (-2 Fehler), braucht Schreibrecht
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
-                  "T_REVOKER": 9, "T_DISK": 10, "SECTOR": 512}
+                  "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "SECTOR": 512}
 
 
 class Var:
@@ -802,6 +805,7 @@ class Compiler:
                 "revoked": ["cap.call 1 0"],
                 "disk_size": ["cap.call 0 0"], "disk_read": ["cap.call 1 3"], "disk_write": ["cap.call 2 3"],
                 "slice": ["cap.callh 0 2"], "disk_flush": ["cap.call 3 0"],
+                "checkpoint": ["cap.call 0 0"], "last_checkpoint": ["cap.call 1 0"],
             }[name]
             self.emit(*code)
             return ret

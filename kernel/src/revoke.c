@@ -135,3 +135,31 @@ const char *revoke_call(struct vm_task *t, struct cap_entry *e, uint8_t op, cons
 const struct revoke_stats *revoke_stats(void) {
     return &st;
 }
+
+/* ===== Etappe 15: Widerrufer sichern und laden ============================== */
+
+bool revoker_is_revoked(const struct kobj *w) {
+    return ((const struct revoker *)w->data)->revoked;
+}
+
+struct kobj *revoker_ckpt_make(uint32_t id, bool revoked) {
+    struct revoker *r = kzalloc(sizeof *r);
+    if (r == NULL) {
+        return NULL;
+    }
+    r->obj = (struct kobj){ .type = KOBJ_REVOKER, .refs = 0, .name = "Widerrufer", .release = revoker_release,
+                            .data = r };
+    r->id = id;
+    r->revoked = revoked;
+    return &r->obj;
+}
+
+uint32_t revoker_next_id(void) {
+    return next_id;
+}
+
+void revoker_set_next_id(uint32_t id) {
+    if (id > next_id) {
+        next_id = id;
+    }
+}

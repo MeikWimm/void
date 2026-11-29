@@ -91,11 +91,17 @@ uint64_t timer_ticks(void)    { return ticks; }
 uint64_t timer_tsc_hz(void)   { return tsc_hz; }
 uint64_t timer_lapic_hz(void) { return lapic_hz; }
 
+static uint64_t world_offset;   // Etappe 15: die Uhr einer geladenen Welt läuft weiter, wo sie stand
+
 uint64_t timer_now_us(void) {
     if (tsc_hz == 0) {
         return 0;
     }
-    return trace_tsc_to_us(trace_now());
+    return trace_tsc_to_us(trace_now()) + world_offset;
+}
+
+void timer_world_skip(uint64_t us) {
+    world_offset += us;
 }
 
 void timer_sleep_ms(uint64_t ms) {

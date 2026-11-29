@@ -1,0 +1,23 @@
+// uhrwerk — tickt jede Sekunde und meldet jeden dritten Takt (Etappe 15).
+//   run uhrwerk &      sichern      ... QEMU beenden, neu starten ...      der Takt zählt weiter
+// Der Zähler steht nur in einer Variablen — nirgends gespeichert. Dass er einen Neustart
+// übersteht, ist allein die Sicherung der ganzen Welt.
+// Handles: 0 Konsole (schreiben), 1 Uhr.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let takt: int = 0;
+    while true {
+        sleep(uhr, 1000);
+        takt = takt + 1;
+        if takt % 3 == 0 {
+            print(con, "uhrwerk: Takt ");
+            print_int(con, takt);
+            print(con, "\n");
+        }
+    }
+    return 0;
+}

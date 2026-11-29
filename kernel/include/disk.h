@@ -38,5 +38,13 @@ const char *disk_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
                        cap_handle *out);
 bool        disk_wakeable(const struct vm_task *t);     // BLOCK_DISK: ist der Auftrag fertig / ein Platz frei?
 
+/* Etappe 15: Programme bekommen nur einen Ausschnitt (der Rest gehört den Sicherungen) */
+void          disk_set_user(uint64_t first, uint64_t count);
+struct kobj  *kobj_disk_user(void);             // der Ausschnitt für Programme (ohne Sicherungen: die ganze Platte)
+void          disk_ckpt_info(const struct kobj *o, uint8_t *kind, uint32_t *dev, uint64_t *first, uint64_t *count);
+struct kobj  *disk_ckpt_make(uint8_t kind, uint32_t dev, uint64_t first, uint64_t count);
+uint32_t      disk_dev_index(const void *d);
+void         *disk_dev_by_index(uint32_t i);
+
 /* Für den Schritt-Modus: Ausschnitt eines Platten-Objekts */
 void        disk_view_info(const struct kobj *o, uint64_t *first, uint64_t *count, uint32_t *dev);
