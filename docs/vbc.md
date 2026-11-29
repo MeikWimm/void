@@ -158,8 +158,9 @@ solange sie gebunden ist, kommt Strg+C (Zeichen 3) nicht mehr bei `getc` an. Pro
 Bindung, ein neues `ev.bind` ersetzt die alte — auf einen Task deshalb nur mit Schreibrecht (wie
 `kill`). Ist die Schlange voll, hält der Kanal bis zu 32 Kernel-Nachrichten zusätzlich zurück
 (`pending` zählt sie mit); darüber hinaus werden sie verworfen — das trifft nur diesen Kanal.
-Strg+C wartet pro Kanal höchstens einmal (weitere werden zusammengefasst). Liest der Zuhörer gerade
-selbst die Tastatur (`getc`), bekommt er Strg+C stattdessen als Zeichen 3. Zurückgehaltene
+Strg+C wartet pro Kanal höchstens einmal (weitere werden zusammengefasst). Als Nachricht kommt es
+nur, wenn der Zuhörer gerade mit `recv` auf genau diesen Kanal wartet; sonst (er tippt oder läuft)
+ist es ein gewöhnliches Zeichen 3, das er selbst liest. Zurückgehaltene
 Kernel-Nachrichten rücken vor wartenden Absendern nach. Der Kernel hält einen Verweis auf das Sendeende,
 solange die Bindung besteht.
 
@@ -177,8 +178,10 @@ welcher Task welcher Job ist. Fälschen lässt sich damit nichts: erreichbar ist
 sind; `cap.slot` auf das leere Handle bricht ab ("Handle ist leer").
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
-hat — sonst blieben Waisen, die niemand mehr beenden kann. Endet ein Task normal, laufen seine
-Kinder weiter und gehören ab dann seinem Erzeuger (so erreicht `kill` auch Enkel). Endet der Start-Task (die Shell), beendet der Kernel alle übrigen Tasks.
+hat — sonst blieben Waisen, die niemand mehr beenden kann. Dafür merkt sich jeder Task seine
+Vorfahren (bis zu 32). Endet ein Task normal, laufen seine Kinder weiter; `kill` auf den fertigen
+Task beendet dann nur noch seine Nachkommen (die Shell tut das beim Ende jedes Jobs: ein Job umfasst
+alles, was er gestartet hat). Wer einen eigenen Vorfahren beendet, überlebt selbst samt Nachkommen. Endet der Start-Task (die Shell), beendet der Kernel alle übrigen Tasks.
 
 Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
 der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung

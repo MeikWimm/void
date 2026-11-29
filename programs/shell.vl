@@ -215,6 +215,7 @@ fn job_ende(con: handle, uhr: handle, k: int) {
     let task: handle = cap_at(job_get(k));
     let code: int = wait(task);         // wartet nicht: der Task ist schon fertig
     let st: int = status(task);
+    kill(task);         // ein Job umfasst alles, was er gestartet hat: was davon noch läuft, endet mit ihm
     drop(task);
     job_set(k, 0);
     print(con, "  [");
@@ -321,14 +322,14 @@ fn ps(con: handle, tl: handle) {
         return;
     }
     let n: int = task_list(tl, liste, size(liste));
-    print(con, "     ID  von  Zustand                Laufzeit  Anweisungen  Name\n");
+    print(con, "     ID    von  Zustand                Laufzeit  Anweisungen  Name\n");
     let i: int = 0;
     while i < n {
         let r: ptr = liste + i * 64;
         print(con, "  ");
         print_rechts(con, load64(r), 5);
         print(con, "  ");
-        print_rechts(con, load64(r + 8), 3);
+        print_rechts(con, load64(r + 8), 5);
         print(con, "  ");
         let st: int = load64(r + 16);
         let warum: int = load8(r + 24);

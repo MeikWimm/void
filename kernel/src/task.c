@@ -168,6 +168,21 @@ struct task *task_create(struct kobj *prog, int parent) {
     t->state = TASK_READY;
     t->id = next_id++;
     t->parent = parent;
+    // Vorfahren = die des Erzeugers + der Erzeuger selbst (so findet kill alle Nachkommen,
+    // auch wenn Zwischenglieder schon fertig sind)
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *p = &tasks[i];
+        if (p != t && p->state != TASK_FREE && p->id == parent) {
+            int skip = p->nanc + 1 > TASK_ANCESTORS ? p->nanc + 1 - TASK_ANCESTORS : 0;
+            for (int k = skip; k < p->nanc; k++) {
+                t->anc[t->nanc++] = p->anc[k];
+            }
+            break;
+        }
+    }
+    if (parent != 0) {
+        t->anc[t->nanc++] = parent;
+    }
     ksnprintf(t->name, sizeof t->name, "%s", m->name);
     t->vm = vm;
     vm->owner = t;
@@ -197,14 +212,6 @@ static void task_finish(struct task *t, enum task_state how) {
         t->prog = NULL;
     }
     record(t);
-    // Lebende Kinder gehen an den eigenen Erzeuger über — so bleibt der Baum verbunden, und
-    // kill auf einen Vorfahren erreicht auch Enkel, deren Elternteil schon fertig ist
-    for (int i = 0; i < MAX_TASKS; i++) {
-        struct task *c = &tasks[i];
-        if (c->parent == t->id && (c->state == TASK_READY || c->state == TASK_BLOCKED)) {
-            c->parent = t->parent;
-        }
-    }
     sched_gen++;
     if (t->id == stop_id) {
         stop_done = true;
@@ -278,9 +285,11 @@ void task_changed(void) {
     sched_gen++;
 }
 
-bool task_waits_for_key(int id) {
+bool task_waits_on(int id, const struct kobj *chan_end) {
     for (int i = 0; i < MAX_TASKS; i++) {
-        if (tasks[i].id == id && tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY) {
+        struct task *t = &tasks[i];
+        if (t->id == id && t->state == TASK_BLOCKED && t->vm->block == BLOCK_RECV &&
+            chan_same(t->vm->block_obj, chan_end)) {
             return true;
         }
     }
@@ -358,24 +367,36 @@ static uint64_t tasklist_fill(struct vm_task *caller, uint8_t *out, uint64_t max
     return n;
 }
 
-/*
- * kill beendet einen Task UND alles, was er (direkt oder indirekt) gestartet hat. Sonst
- * blieben Waisen zurück, die niemand mehr beenden kann: nur der Erzeuger hatte ihr Handle.
- */
-static void kill_tree(struct task *k, const struct vm_task *self, int by) {
-    if (k->vm == self) {
-        return;                 // wer einen Vorfahren beendet, überlebt selbst samt seinen Kindern (er läuft ja gerade)
-    }
-    // Erst die Kinder (von unten nach oben): endete k zuerst, hingen sie schon am Großelternteil
-    for (int i = 0; i < MAX_TASKS; i++) {
-        struct task *c = &tasks[i];
-        if (c->parent == k->id && (c->state == TASK_READY || c->state == TASK_BLOCKED)) {
-            kill_tree(c, self, by);     // Tiefe höchstens MAX_TASKS
+static bool descends_from(const struct task *c, int id) {
+    for (int k = 0; k < c->nanc; k++) {
+        if (c->anc[k] == id) {
+            return true;
         }
     }
-    if (k->state == TASK_READY || k->state == TASK_BLOCKED) {
-        ksnprintf(k->trap, sizeof k->trap, "beendet von Task %d", by);
-        task_finish(k, TASK_KILLED);
+    return false;
+}
+
+/*
+ * kill beendet einen Task UND alles, was er (direkt oder indirekt) gestartet hat — auch wenn er
+ * selbst schon fertig ist: dann nur seine Nachkommen. Sonst blieben Waisen, die niemand mehr
+ * beenden kann (nur der Erzeuger hatte ihr Handle). Wer dabei einen eigenen Vorfahren trifft,
+ * überlebt selbst samt seinen Nachkommen — er läuft ja gerade.
+ */
+static void kill_tree(struct task *k, const struct vm_task *self, int by) {
+    const struct task *me = self != NULL ? self->owner : NULL;
+    int root = k->id;
+    // Liegt der Aufrufer selbst im Teilbaum (er beendet einen Vorfahren)? Dann bleiben er und seine Nachkommen
+    bool me_inside = me != NULL && (me == k || descends_from(me, root));
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *c = &tasks[i];
+        bool live = c->state == TASK_READY || c->state == TASK_BLOCKED;
+        if (!live || c == me || (me_inside && descends_from(c, me->id))) {
+            continue;
+        }
+        if (c == k || descends_from(c, root)) {
+            ksnprintf(c->trap, sizeof c->trap, "beendet von Task %d", by);
+            task_finish(c, TASK_KILLED);
+        }
     }
 }
 
@@ -427,9 +448,7 @@ const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
                 // Sich selbst beenden hieße, den eigenen Speicher freizugeben, während man noch läuft
                 return "kill: ein Task kann sich nicht selbst beenden (dafür gibt es return)";
             }
-            if (!done) {
-                kill_tree(k, t, t->owner ? ((struct task *)t->owner)->id : 0);
-            }
+            kill_tree(k, t, t->owner ? ((struct task *)t->owner)->id : 0);    // ist k fertig: nur die Nachkommen
             *out = 0;
             return NULL;
         }
@@ -512,14 +531,16 @@ static bool external(struct task *t) {
     return t->vm->block == BLOCK_RECV && event_external(t->vm->block_obj);
 }
 
-static bool caps_hold(const struct task *w, const struct kobj *o) {
+/* Hält w das Objekt o mit diesen Rechten — selbst oder in einer Nachricht, die w abholen kann? */
+static bool caps_hold(const struct task *w, const struct kobj *o, uint32_t need) {
     for (uint32_t s = 0; s < CAP_SLOTS; s++) {
-        const struct kobj *x = w->vm->caps.e[s].obj;
-        if (x == o) {
+        const struct cap_entry *e = &w->vm->caps.e[s];
+        const struct kobj *x = e->obj;
+        if (x == o && (e->rights & need) == need) {
             return true;
         }
-        // ein Handle in einer wartenden Nachricht, die w abholen kann
-        if (x != NULL && x->type == KOBJ_CHANNEL && x == chan_rx_of(x) && chan_carries(x, o)) {
+        if (x != NULL && x->type == KOBJ_CHANNEL && x == chan_rx_of(x) && (e->rights & CAP_R_READ) &&
+            chan_carries(x, o, need)) {
             return true;
         }
     }
@@ -543,12 +564,12 @@ static bool can_wake(struct task *b, const bool *helpers) {
             if (o == &w->obj) return true;
             break;
         case BLOCK_RECV:
-            if (caps_hold(w, chan_tx_of(o))) return true;
-            if (caps_hold(w, o)) return true;   // wer das Empfangsende hält, kann mit sender() senden
+            if (caps_hold(w, chan_tx_of(o), CAP_R_WRITE)) return true;
+            if (caps_hold(w, o, CAP_R_READ)) return true;   // wer das Empfangsende hält, kann mit sender() senden
             if (w->watch_tx != NULL && chan_same(w->watch_tx, o)) return true;
             break;
         case BLOCK_SEND:
-            if (caps_hold(w, chan_rx_of(o))) return true;
+            if (caps_hold(w, chan_rx_of(o), CAP_R_READ)) return true;
             break;
         default:
             return true;    // Taste, Zeit: von außen
@@ -594,7 +615,30 @@ static bool resolve_deadlock(void) {
         }
     }
     if (nv == 0) {
-        victim[youngest] = true;
+        // Jeder wartet auf das Ende eines anderen Verklemmten: einen wählen, der selbst IM Kreis hängt
+        // (wer nur am Kreis wartet, wacht auf, wenn der Kreis aufgelöst ist). dep[b][w]: w's Ende weckt b
+        bool reach[MAX_TASKS][MAX_TASKS];
+        for (int b2 = 0; b2 < MAX_TASKS; b2++) {
+            for (int w2 = 0; w2 < MAX_TASKS; w2++) {
+                bool one[MAX_TASKS] = { false };
+                one[w2] = true;
+                reach[b2][w2] = dead[b2] && dead[w2] && b2 != w2 && can_wake(&tasks[b2], one);
+            }
+        }
+        for (int m = 0; m < MAX_TASKS; m++) {                   // Warshall: transitive Hülle
+            for (int b2 = 0; b2 < MAX_TASKS; b2++) {
+                for (int w2 = 0; w2 < MAX_TASKS; w2++) {
+                    reach[b2][w2] = reach[b2][w2] || (reach[b2][m] && reach[m][w2]);
+                }
+            }
+        }
+        int pick = -1;
+        for (int i = 0; i < MAX_TASKS; i++) {
+            if (dead[i] && reach[i][i] && (pick < 0 || tasks[i].id > tasks[pick].id)) {
+                pick = i;
+            }
+        }
+        victim[pick >= 0 ? pick : youngest] = true;
     }
     for (int i = 0; i < MAX_TASKS; i++) {
         if (victim[i]) {
@@ -690,9 +734,9 @@ void sched_run(int first) {
                 break;
             }
         }
-        // Verklemmungen suchen: wenn niemand bereit ist — und sonst einmal pro Timer-Tick, damit ein
+        // Verklemmungen suchen: wenn niemand bereit ist — und sonst alle 100 ms, damit ein
         // rechnender Hintergrund-Job einen Wartekreis nicht für immer am Leben hält
-        bool check = (t == NULL || timer_ticks() != last_check) && sched_gen != clean_gen;
+        bool check = (t == NULL || timer_ticks() - last_check >= 10) && sched_gen != clean_gen;
         if (check) {
             last_check = timer_ticks();
             if (break_wait_cycles() || resolve_deadlock()) {

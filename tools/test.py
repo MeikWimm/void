@@ -524,6 +524,17 @@ def t_strgc(vm):
     vm.send("\x03")
     vm.expect(r"\[echo abgebrochen \(Strg\+C\)", 30)
     vm.expect(r"\nvoid> ", 30)
+    # 4a. Strg+C direkt nach dem Tippen (die Shell läuft vielleicht gerade): die Zeile darf nie ausgeführt werden
+    for i in range(6):
+        vm.send("echo QQ%d" % i)
+        time.sleep(0.01 * i)
+        vm.send("\x03")
+        time.sleep(0.3)
+        vm.send("\r")
+        time.sleep(0.2)
+    vm.line("zeit")
+    if re.search(r"\nQQ\d\n", vm.text()):
+        raise Failed("eine mit Strg+C verworfene Zeile wurde trotzdem ausgeführt")
     # 4. Strg+C an der Eingabezeile verwirft die Zeile — und trifft den NÄCHSTEN Job nicht
     vm.send("ech")
     time.sleep(0.2)
@@ -617,6 +628,13 @@ def t_ereignisse(vm):
     t = vm.line("ps")
     if len(re.findall(r"  endlos\n", t[t.rindex("void> ps"):])) != vorher:
         raise Failed("endlos (Enkel) lebt nach Strg+C weiter")
+    # Ende eines Jobs nimmt mit, was er noch laufen hat (starter -> endlos) — keine Waise in der ersten Shell
+    t = vm.line("ps")
+    vorher = len(re.findall(r"  endlos\n", t[t.rindex("void> ps"):]))
+    vm.line("run starter +katalog")
+    t = vm.line("ps")
+    if len(re.findall(r"  endlos\n", t[t.rindex("void> ps"):])) != vorher:
+        raise Failed("das endlos von starter überlebt das Ende des Jobs")
     # ende mit laufenden Hintergrund-Jobs (flut, endlos)
     vm.line("run endlos &")
     vm.send("ende\r")

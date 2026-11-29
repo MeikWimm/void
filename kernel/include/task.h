@@ -21,6 +21,7 @@
  */
 
 #define MAX_TASKS 16
+#define TASK_ANCESTORS 32   // so viele Vorfahren merkt sich ein Task (tiefere Ketten: die ältesten fallen weg)
 
 enum task_state { TASK_FREE = 0, TASK_READY, TASK_BLOCKED, TASK_DONE, TASK_TRAPPED, TASK_KILLED };
 
@@ -32,6 +33,8 @@ struct task {
     struct kobj     obj;            // das Objekt hinter Task-Handles (wait, status, kill)
     struct kobj    *prog;           // Programm, aus dem der Task stammt
     int             parent;         // id des Erzeugers (0 = Kernel)
+    int             anc[TASK_ANCESTORS];    // Vorfahren (ids), ältester zuerst — für kill auf ganze Bäume
+    int             nanc;
     int64_t         exit_code;
     char            trap[96];
     uint64_t        slices, preempted, blocked, executed;
@@ -42,7 +45,7 @@ struct task {
 
 /* notify(task, tx, marke): beim Ende eine Nachricht an tx (übernimmt den Verweis auf tx) */
 void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag);
-bool task_waits_for_key(int id);    // wartet dieser Task gerade in getc?
+bool task_waits_on(int id, const struct kobj *chan_end);    // wartet dieser Task gerade in recv auf diesem Kanal?
 void task_changed(void);            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
 
 void        task_init(void);

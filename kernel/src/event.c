@@ -42,9 +42,10 @@ bool event_interrupt(void) {
         st.listening = false;
         return false;
     }
-    if (task_waits_for_key(intr_owner)) {
-        // Der Zuhörer liest gerade selbst die Tastatur (die Shell an ihrer Eingabezeile, kein Job im
-        // Vordergrund): dann bekommt er Strg+C als Zeichen 3 — und kann die Zeile verwerfen.
+    if (!task_waits_on(intr_owner, intr_tx)) {
+        // Als Nachricht nur, wenn der Zuhörer gerade auf genau diesen Kanal wartet (die Shell, während
+        // ein Job im Vordergrund läuft). Sonst — er tippt gerade, oder er läuft — ist Strg+C ein
+        // Zeichen (3), das er selbst liest: an der Eingabezeile verwirft es die Zeile.
         return false;
     }
     st.interrupts++;

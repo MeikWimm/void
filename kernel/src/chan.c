@@ -276,12 +276,12 @@ struct kobj *chan_rx_of(const struct kobj *end) {
     return &((struct chan *)end->data)->rx;
 }
 
-bool chan_carries(const struct kobj *rx, const struct kobj *o) {
+bool chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need) {
     const struct chan *c = rx->data;
     for (uint32_t k = 0; k < c->count; k++) {
         const struct msg *m = &c->q[(c->head + k) % QUEUE];
         for (uint8_t i = 0; i < m->nh; i++) {
-            if (m->obj[i] == o) {
+            if (m->obj[i] == o && (m->rights[i] & need) == need) {
                 return true;
             }
         }

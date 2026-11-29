@@ -31,8 +31,8 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
 /* Nachricht an tx schicken; übernimmt den Verweis auf tx. */
 void event_post(struct kobj *tx, uint64_t tag);
 
-/* Strg+C: an die Bindung schicken. false = niemand hört zu, oder der Zuhörer liest gerade selbst
-   die Tastatur — dann ist es ein normales Zeichen (3). */
+/* Strg+C: an die Bindung schicken. false = niemand hört zu, oder der Zuhörer wartet gerade nicht
+   auf seinen Kanal (er tippt oder läuft) — dann ist es ein normales Zeichen (3). */
 bool event_interrupt(void);
 
 /* Kann der Kanal hinter diesem Empfangsende von außen geweckt werden (Strg+C)? */
