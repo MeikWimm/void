@@ -512,23 +512,49 @@ void vm_task_free(struct vm_task *t) {
 /*
  * Text aus einem Programm ist nicht vertrauenswürdig: Steuerzeichen und
  * Escape-Sequenzen könnten die Konsole umstellen oder Kernel-Meldungen
- * fälschen. Erlaubt sind druckbare Zeichen (auch UTF-8), \n, \t und \b;
- * alles andere wird zu '?'. Danach den Dekoder zurücksetzen, damit eine
- * halbe UTF-8-Sequenz am Ende nicht die nächste Kernel-Ausgabe verschluckt.
+ * fälschen. Erlaubt sind druckbare Zeichen, \n, \t, \b und vollständige
+ * UTF-8-Zeichen (ohne die Steuerzeichen U+0080–U+009F); alles andere wird
+ * zu '?'. Ein Zeichen, das am Ende des Textes nur halb da ist, ebenfalls —
+ * sonst verschluckte die Konsole damit den Anfang der nächsten Ausgabe.
  */
+static int utf8_len(const uint8_t *s, uint64_t left) {
+    uint8_t c = s[0];
+    int len = c >= 0xC2 && c <= 0xDF ? 2 : (c & 0xF0) == 0xE0 ? 3 : c >= 0xF0 && c <= 0xF4 ? 4 : 0;
+    if (len == 0 || (uint64_t)len > left) {
+        return 0;
+    }
+    for (int k = 1; k < len; k++) {
+        if ((s[k] & 0xC0) != 0x80) {
+            return 0;
+        }
+    }
+    if (c == 0xC2 && s[1] < 0xA0) {
+        return 0;       // U+0080–U+009F: C1-Steuerzeichen (0x9B wirkt in manchen Terminals wie ESC [)
+    }
+    return len;
+}
+
 static void console_write_untrusted(const uint8_t *s, uint64_t n) {
     char buf[64];
     size_t k = 0;
-    for (uint64_t i = 0; i < n; i++) {
+    for (uint64_t i = 0; i < n; ) {
         uint8_t c = s[i];
-        buf[k++] = (c >= 0x20 && c != 0x7F) || c == '\n' || c == '\t' || c == '\b' ? (char)c : '?';
-        if (k == sizeof buf) {
+        int len = c < 0x80 ? 1 : utf8_len(s + i, n - i);
+        if (k + 4 > sizeof buf) {
             kwrite(buf, k);
             k = 0;
         }
+        if (len > 1) {
+            for (int j = 0; j < len; j++) {
+                buf[k++] = (char)s[i + j];
+            }
+            i += (uint64_t)len;
+            continue;
+        }
+        buf[k++] = len == 1 && ((c >= 0x20 && c != 0x7F) || c == '\n' || c == '\t' || c == '\b') ? (char)c : '?';
+        i++;
     }
     kwrite(buf, k);
-    console_reset_decoder();
 }
 
 static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {

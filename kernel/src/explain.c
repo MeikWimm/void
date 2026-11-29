@@ -39,6 +39,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_VMM]      = "VMM: eigene Seitentabellen",
     [PH_RECLAIM]  = "Bootloader-Speicher zurückholen",
     [PH_HEAP]     = "Heap: kmalloc und kfree",
+    [PH_OUTPUT]   = "Ausgabe: Ring und Schattenbild",
     [PH_SELFTEST] = "Selbsttest der Speicherverwaltung",
     [PH_ACPI]     = "ACPI: die Hardware-Beschreibung der Firmware",
     [PH_APIC]     = "Interrupt-Controller: PIC aus, APIC an",
@@ -56,7 +57,7 @@ static const char *const titles[PH_COUNT] = {
 static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
-    [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
+    [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
     [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
@@ -121,6 +122,18 @@ static const char *const intros[PH_COUNT] = {
         "großer Fächer (16, 32, ... 1024 Byte), angesprochen über die HHDM. Große Objekte bekommen eigene\n"
         "Seiten im Heap-Bereich, rechtsbündig vor einer ungemappten Guard-Seite — wer über das Ende schreibt,\n"
         "löst sofort einen Page Fault aus. Hier ein echtes Beispiel, gerade eben angelegt:\n",
+    [PH_OUTPUT] =
+        "Jede Ausgabe geht auf zwei langsame Geräte: die serielle Schnittstelle (87 µs pro Zeichen) und den\n"
+        "Bildschirm. Liefe das mit gesperrten Interrupts, hielte eine lange Zeile den Timer auf — mehr als\n"
+        "10 ms, und ein Tick ginge verloren. Deshalb zwei Schritte:\n"
+        "  1. kprintf formatiert in einen Ring im RAM. Nur das (Mikrosekunden) geschieht mit gesperrten\n"
+        "     Interrupts, damit kein Handler mitten in eine Zeile schreibt.\n"
+        "  2. Den Ring leeren, mit eingeschalteten Interrupts. Ein Handler, der etwas ausgibt, reiht es nur\n"
+        "     ein; wer gerade leert, nimmt es mit. In der Panic geht alles wieder direkt hinaus.\n"
+        "Und ab jetzt (es gibt einen Heap) zeichnet die Konsole in ein Schattenbild im RAM. Framebuffer-\n"
+        "Speicher lässt sich schnell beschreiben, aber nur sehr langsam lesen — Scrollen musste bisher den\n"
+        "ganzen Bildschirm lesen. Jetzt sind die Zeilen des Schattenbilds ein Ring (Scrollen = \"oben\" eine\n"
+        "Zeile weiter), und auf den Bildschirm kommen nur geänderte Stellen.\n",
     [PH_SELFTEST] =
         "mm_selftest() prüft bei jedem Start, ob die Speicherverwaltung tut, was sie verspricht:\n"
         "  - PMM: 64 Seiten holen, keine doppelt, Muster schreiben und prüfen, alles zurückgeben\n"
@@ -245,12 +258,18 @@ static void drain_keyboard(void) {
 }
 
 static bool wait_key(void) {
-    kprintf("\n" ANSI_GRAY "[Enter/Leertaste] weiter    [q] ohne Anhalten zu Ende booten" ANSI_RESET);
+    // Erst alte Tasten verwerfen, DANN die Aufforderung zeigen: wer nach der Aufforderung
+    // tippt, darf nicht verloren gehen (die Ausgabe kann dauern — der Bildschirm zieht nach).
     if (keyboard_ready()) {
         // Ab Etappe 4 gehört Port 0x60 dem Interrupt-Handler — wir lesen seinen Puffer.
         drain_keyboard();
         while (serial_poll() >= 0) {
         }
+    } else {
+        drain_input();
+    }
+    kprintf("\n" ANSI_GRAY "[Enter/Leertaste] weiter    [q] ohne Anhalten zu Ende booten" ANSI_RESET);
+    if (keyboard_ready()) {
         for (;;) {
             int32_t c = keyboard_getc();
             if (c >= 0) {
@@ -263,7 +282,6 @@ static bool wait_key(void) {
             __asm__ volatile ("hlt");       // bis zum nächsten Interrupt schlafen (Timer weckt alle 10 ms)
         }
     }
-    drain_input();
     for (;;) {
         uint8_t st = inb(PS2_STATUS);
         if (st & 1) {
@@ -679,6 +697,23 @@ static void page_heap(void) {
             hs.small_objects, hs.large_objects, hs.slabs);
 }
 
+static void page_output(void) {
+    const struct console_stats *cs = console_stats();
+    const struct kprintf_stats *ks = kprintf_stats();
+    char a[16];
+    section("Zustand");
+    kprintf("  Ausgabe-Ring   %u KiB, bisher %lu Byte durch, %lu-mal geleert, höchster Füllstand %u Byte%s\n",
+            64, ks->bytes, ks->drains, ks->max_used, ks->dropped ? " (Bytes verworfen!)" : "");
+    if (cs->shadow_bytes) {
+        kprintf("  Schattenbild   %s im Heap, %lu x %lu Zeichen\n", size_str(cs->shadow_bytes, a, sizeof a),
+                (uint64_t)console_cols(), cs->shadow_bytes / 4 / FONT_HEIGHT / FONT_WIDTH / console_cols());
+    } else {
+        kprintf("  Schattenbild   " ANSI_YELLOW "keins" ANSI_RESET " (kein Bildschirm oder kein Speicher) — direkt gezeichnet\n");
+    }
+    kprintf("  Bildschirm     %lu Zeichen gezeichnet, %lu-mal gescrollt, %lu-mal übertragen (%lu Pixel)\n",
+            cs->glyphs, cs->scrolls, cs->flushes, cs->pixels_copied);
+}
+
 static void page_selftest(void) {
     struct pmm_stats ps = pmm_stats();
     section("Zustand");
@@ -730,10 +765,18 @@ static void page_apic(void) {
             (as->svr & (1 << 8)) ? "eingeschaltet" : "AUS", as->svr & 0xFF);
     kprintf("  I/O APIC     phys %#lx, ID %u, %u Leitungen (alle maskiert, bis ein Treiber eine freischaltet)\n",
             as->ioapic_phys, as->ioapic_id, as->ioapic_entries);
+    for (int i = 0; i < 2; i++) {
+        uint32_t v = i == 0 ? as->lint0 : as->lint1;
+        kprintf("  LINT%d        %#x: %s\n", i, v, (v & (1 << 16)) ? "maskiert (alter PIC, nicht gebraucht)"
+                : ((v >> 8) & 7) == 4 ? (as->nmi_from_madt ? "NMI (laut MADT) — Hardwarefehler, Watchdog"
+                                                           : "NMI (PC-Standard) — Hardwarefehler, Watchdog")
+                : "?");
+    }
     section("Vektoren, die void jetzt benutzt");
     kprintf("  0x00–0x1F  CPU-Exceptions (Etappe 2)\n"
             "  0x21       Tastatur (ISA-IRQ 1 über den I/O APIC) — nächster Schritt\n"
             "  0x40       Timer im Local APIC — übernächster Schritt\n"
+            "  0x02       NMI über LINT1 (nicht maskierbar, eigener Notfall-Stack)\n"
             "  0xE0–0xEF  alter PIC (maskiert; kommt höchstens als Phantom, dann ohne EOI)\n"
             "  0xFF       Phantom-Interrupt des Local APIC (ohne EOI)\n");
     kprintf("  Die Speicherseiten der APIC-Register sind ungecacht gemappt: jeder Zugriff muss am Chip ankommen.\n");
@@ -1020,6 +1063,7 @@ void explain_step(enum phase p) {
     case PH_VMM:      page_vmm();      break;
     case PH_RECLAIM:  page_reclaim();  break;
     case PH_HEAP:     page_heap();     break;
+    case PH_OUTPUT:   page_output();   break;
     case PH_SELFTEST: page_selftest(); break;
     case PH_ACPI:     page_acpi();     break;
     case PH_APIC:     page_apic();     break;
@@ -1222,7 +1266,13 @@ void explain_export(bool crashed) {
     jf("\"pt_pages\":%lu,\"maps_2m\":%lu,\"maps_4k\":%lu,", vs.pt_pages, vs.maps_2m, vs.maps_4k);
     jf("\"heap_slabs\":%lu,\"heap_small\":%lu,\"heap_large\":%lu,", hs.slabs, hs.small_objects,
        hs.large_objects);
-    jf("\"bitmap_phys\":\"%#lx\",\"bitmap_bytes\":%lu}", bphys, bbytes);
+    jf("\"bitmap_phys\":\"%#lx\",\"bitmap_bytes\":%lu,", bphys, bbytes);
+    const struct kprintf_stats *ks = kprintf_stats();
+    const struct console_stats *cs = console_stats();
+    jf("\"out_bytes\":%lu,\"out_drains\":%lu,\"out_dropped\":%lu,\"out_max\":%u,\"out_ring\":%u,", ks->bytes,
+       ks->drains, ks->dropped, ks->max_used, 64 * 1024);
+    jf("\"shadow_bytes\":%lu,\"glyphs\":%lu,\"scrolls\":%lu,\"flushes\":%lu,\"pixels_copied\":%lu}",
+       cs->shadow_bytes, cs->glyphs, cs->scrolls, cs->flushes, cs->pixels_copied);
 
     // Etappe 4: Hardware, Interrupts, Zeit, Eingabe
     jf(",\"tsc_hz\":%lu", trace_tsc_hz());

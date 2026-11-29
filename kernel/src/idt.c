@@ -45,6 +45,11 @@ void idt_set_handler(uint8_t vector, interrupt_handler handler) {
 
 /* Wird von isr_common (isr.S) für jeden Interrupt aufgerufen. */
 static uint64_t spurious_count;
+static volatile uint32_t irq_depth;     // > 0: gerade in einem Handler für einen Hardware-Interrupt
+
+bool in_interrupt(void) {
+    return irq_depth > 0;
+}
 
 void interrupt_dispatch(struct interrupt_frame *frame) {
     uint64_t v = frame->vector;
@@ -63,8 +68,12 @@ void interrupt_dispatch(struct interrupt_frame *frame) {
 
     interrupt_handler h = handlers[v];
     if (h != NULL) {
+        if (v >= 32) {
+            irq_depth++;
+        }
         h(frame);
         if (v >= 32) {
+            irq_depth--;
             lapic_eoi();    // Hardware-Interrupt erledigt: der Local APIC darf den nächsten schicken
         }
     } else if (v < 32) {
@@ -76,7 +85,9 @@ void interrupt_dispatch(struct interrupt_frame *frame) {
     } else {
         // Unerwarteter Interrupt ohne Handler: melden und trotzdem quittieren,
         // sonst blockiert der Local APIC alle Interrupts gleicher oder niedrigerer Priorität.
+        irq_depth++;        // die Warnung nur einreihen — ausgegeben wird außerhalb des Handlers
         kprintf("\x1b[33mWarnung:\x1b[0m unbehandelter Interrupt, Vektor %lu\n", frame->vector);
+        irq_depth--;
         TRACE(TC_INT, "unbehandelter Interrupt, Vektor %#lx", v);
         lapic_eoi();
     }

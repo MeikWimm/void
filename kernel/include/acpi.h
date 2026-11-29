@@ -32,6 +32,14 @@ struct acpi_iso {
     uint16_t flags;         // Polarität (Bits 0–1) und Trigger-Art (Bits 2–3)
 };
 
+/* Local APIC NMI: an welchem LINT-Eingang welcher CPU kommen NMIs an? (uid 0xFF = alle CPUs) */
+struct acpi_lapic_nmi {
+    uint8_t  uid;           // ACPI-Prozessor-ID
+    uint8_t  lint;          // 0 oder 1
+    uint16_t flags;         // Polarität (Bits 0–1) und Trigger-Art (Bits 2–3), wie bei den Overrides
+};
+#define ACPI_MAX_NMIS 8
+
 struct acpi_info {
     bool     present;
     uint8_t  revision;              // 0 = ACPI 1.0 (RSDT), sonst XSDT
@@ -45,6 +53,9 @@ struct acpi_info {
     uint64_t lapic_phys;
     int      ncpus;
     uint8_t  cpu_apic_ids[16];
+    uint8_t  cpu_uids[16];          // ACPI-Prozessor-ID zu cpu_apic_ids[i]
+    int      nnmis;
+    struct acpi_lapic_nmi nmis[ACPI_MAX_NMIS];
     int      nioapics;
     struct acpi_ioapic ioapics[ACPI_MAX_IOAPICS];
     int      nisos;

@@ -72,6 +72,7 @@ static void parse_madt(const struct sdt_header *h) {
         switch (type) {
         case 0:     // Prozessor mit Local APIC
             if ((*(const uint32_t *)(e + 4) & 3) && info.ncpus < 16) {    // aktiv oder einschaltbar
+                info.cpu_uids[info.ncpus] = e[2];
                 info.cpu_apic_ids[info.ncpus++] = e[3];
             }
             break;
@@ -89,6 +90,14 @@ static void parse_madt(const struct sdt_header *h) {
                 iso->irq = e[3];
                 iso->gsi = *(const uint32_t *)(e + 4);
                 iso->flags = *(const uint16_t *)(e + 8);
+            }
+            break;
+        case 4:     // Local APIC NMI: an welchem LINT-Eingang NMIs ankommen
+            if (len >= 6 && info.nnmis < ACPI_MAX_NMIS) {
+                struct acpi_lapic_nmi *n = &info.nmis[info.nnmis++];
+                n->uid = e[2];
+                n->flags = (uint16_t)(e[3] | e[4] << 8);
+                n->lint = e[5] & 1;
             }
             break;
         case 5:     // 64-Bit-Adresse des Local APIC (ersetzt die 32-Bit-Angabe)

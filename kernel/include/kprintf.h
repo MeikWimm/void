@@ -24,3 +24,20 @@ void kwrite(const char *s, size_t n);
 __attribute__((format(printf, 3, 4)))
 int ksnprintf(char *buf, size_t size, const char *fmt, ...);
 int kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
+
+/*
+ * Ausgabe-Ring (kprintf.c): kprintf formatiert in einen Ring und leert ihn dann mit
+ * eingeschalteten Interrupts auf Serial + Bildschirm. In Interrupt-Handlern wird nur
+ * eingereiht; kprintf_flush() leert, was liegen geblieben ist (z. B. vor hlt).
+ */
+#include <stdint.h>
+void kprintf_flush(void);
+void kprintf_panic_mode(void);          // ab jetzt direkt ausgeben (panic_enter)
+
+struct kprintf_stats {
+    uint64_t bytes;         // durch den Ring gegangen
+    uint64_t drains;        // so oft geleert
+    uint64_t dropped;       // verworfen (Ring voll)
+    uint32_t max_used;      // höchster Füllstand
+};
+const struct kprintf_stats *kprintf_stats(void);

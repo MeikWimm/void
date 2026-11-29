@@ -39,7 +39,15 @@ make debug        # QEMU wartet auf GDB an :1234
 make trace        # Boot aufzeichnen -> build/trace.html (Viewer im Browser)
 make trace TEST=uaf   # ... mit einem Selbsttest, z. B. einem Absturz
 make trace UEFI=1 MEM=1G
+make test         # alle Boot-Tests in QEMU (ohne Fenster), dauert ~1 Minute
+make test ONLY="shell nmi"   # nur diese Tests; python3 tools/test.py -l listet alle
 ```
+
+`make test` startet void für jeden Test in einem eigenen QEMU (parallel), tippt über die serielle
+Schnittstelle Befehle ein und prüft die Ausgabe, den Trace auf COM2 und — per `screendump` aus dem
+QEMU-Monitor — Pixel für Pixel, ob auf dem Bildschirm dasselbe steht wie im Terminal. Dazu gehören
+alle Selbsttests aus dem Boot-Menü, der Schritt-für-Schritt-Modus, UEFI, ein NMI von außen und ein
+Test, ob lange Ausgaben Timer-Interrupts verschlucken (`test=ticks`).
 
 Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
 
@@ -84,6 +92,12 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 7 | Tasks ohne `fork` (`task.spawn` mit genau den übergebenen Handles), präemptiver Round-Robin-Scheduler, Warten auf Taste/Zeit/Task | ✅ |
 | 8 | Kanäle: Nachrichten mit bis zu 256 Bytes und 4 Handles, Empfangs- und Sendeenden, Warten bei voll/leer, Ende-Erkennung | ✅ |
 | 9 | Shell als VL-Programm (`programs/shell.vl`): `ls`, `run NAME [+lesen] [+katalog]`, `rechte`, `zeit`, `echo` — gibt gestarteten Programmen nur die genannten Rechte | ✅ |
+| 10 | Fundament: `make test` (Boot-Tests in QEMU inkl. Bildschirmvergleich), Ausgabe über einen Ring mit eingeschalteten Interrupts, Schattenbild im RAM, NMI über LINT1 | ✅ |
+| 11 | Fehler als Rückgabewert: `open`/`spawn` liefern bei Fehlern ein leeres Handle, `is_none`, `last_error` | |
+| 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill`, Ctrl-C (nur für Halter eines „Unterbrechungs“-Handles) | |
+| 13 | Capabilities widerrufen (Caretaker) | |
+| 14 | PCI und virtio-blk: eine Platte als Capability-Objekt | |
+| 15 | Persistenz: orthogonal wie EROS — alle Tasks, Kanäle und Handles überleben einen Neustart | |
 
 ## Aufbau
 
@@ -98,6 +112,7 @@ tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bau
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
 tools/vasm.py       Assembler für den void-Bytecode
 tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fälle, die er ablehnen muss
+tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
 programs/           void-Programme (Bytecode-Assembler), tests/ = absichtlich fehlerhafte
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
@@ -138,4 +153,9 @@ nachvollziehen oder ändern kann.
 | 8 | Kanal = zwei Objekte (Empfangs- und Sendeende) | "keine Sender mehr" ist dann einfach "Sendeende hat keine Verweise mehr" |
 | 8 | mitgeschickte Handles werden kopiert, nicht verschoben | einfacher; wer sein eigenes nicht mehr braucht, schließt es (drop) |
 | 8 | Handles einer empfangenen Nachricht holt man mit take(i) | `recv` liefert nur eine Zahl; so bleibt der Verifier-Typ "Handle" erhalten |
+| 10 | Ausgabe: formatieren in einen Ring (Interrupts kurz aus), leeren mit Interrupts an | lange Ausgaben verschluckten Timer-Ticks (gemessen: 12 von 72); Handler reihen nur ein, damit sie kurz bleiben |
+| 10 | Schattenbild im RAM, Zeilen als Ring; auf den Bildschirm nur geänderte Stellen | Framebuffer lesen ist sehr langsam (write-combining); Scrollen kopiert dann nichts mehr |
+| 10 | Programmtext: halbe UTF-8-Zeichen am Ende werden zu `?` (statt den Dekoder der Konsole zurückzusetzen) | mit dem Ring kommt die Ausgabe später an der Konsole an — ein Zurücksetzen wirkte zur falschen Zeit |
+| 10 | NMI-Eingang aus der MADT (sonst LINT1), NMI bleibt fatal | ein maskiertes LINT1 verschluckt Hardwarefehler stillschweigend |
+| 10 | Schritt-Modus verwirft alte Tasten *vor* der Aufforderung, nicht danach | sonst gingen Tasten verloren, die man direkt nach der Aufforderung drückt (fand `make test`) |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

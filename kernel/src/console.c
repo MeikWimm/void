@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "console.h"
 #include "font.h"
+#include "heap.h"
 
 /*
  * Der Framebuffer ist ein einfaches Stück Speicher: Pixel (x, y) liegt bei
@@ -33,6 +34,20 @@ static struct {
     int      nparams;
 
     bool     ready;
+
+    /*
+     * Schattenbild (ab console_use_shadow, also sobald es einen Heap gibt): gezeichnet
+     * wird in eine Kopie im RAM, auf den echten Framebuffer kommen nur geänderte Stellen
+     * (console_flush). Grund: Framebuffer-Speicher ist "write-combining" — schreiben geht
+     * schnell, LESEN ist sehr langsam. Scrollen musste bisher den ganzen Bildschirm lesen.
+     * Die Zeilen im Schattenbild sind ein Ring: Scrollen ist nur "top + 1", nichts wird kopiert.
+     */
+    uint32_t *shadow;           // NULL = direkt in den Framebuffer zeichnen
+    size_t   sstride;           // Pixel pro Zeile im Schattenbild (= cols * FONT_WIDTH)
+    size_t   top;               // welche Schattenzeile gerade oben auf dem Bildschirm steht
+    bool     all_dirty;         // nach Scrollen/Löschen: alles neu übertragen
+    struct { uint16_t lo, hi; } dirty[CONSOLE_MAX_ROWS];   // geänderte Spalten [lo, hi) je Textzeile
+    struct console_stats stats;
 } con;
 
 /* Die 16 Standard-ANSI-Farben (0–7 normal, 8–15 hell), als 0xRRGGBB. */
@@ -71,6 +86,40 @@ static void fill_rect(size_t x0, size_t y0, size_t w, size_t h, uint32_t px) {
     }
 }
 
+/* Pixelzeile y (0..15) der Textzeile row: im Schattenbild, falls es eins gibt, sonst im Framebuffer. */
+static volatile uint32_t *row_line(size_t row, size_t y) {
+    if (con.shadow != NULL) {
+        size_t r = (con.top + row) % con.rows;
+        return con.shadow + (r * FONT_HEIGHT + y) * con.sstride;
+    }
+    return con.fb + (row * FONT_HEIGHT + y) * con.stride;
+}
+
+static void mark_dirty(size_t row, size_t lo, size_t hi) {
+    if (con.shadow == NULL || row >= CONSOLE_MAX_ROWS) {
+        return;
+    }
+    if (con.dirty[row].hi <= con.dirty[row].lo) {
+        con.dirty[row].lo = (uint16_t)lo;
+        con.dirty[row].hi = (uint16_t)hi;
+        return;
+    }
+    if (lo < con.dirty[row].lo) con.dirty[row].lo = (uint16_t)lo;
+    if (hi > con.dirty[row].hi) con.dirty[row].hi = (uint16_t)hi;
+}
+
+/* Eine ganze Textzeile mit der Standard-Hintergrundfarbe füllen. */
+static void clear_row(size_t row) {
+    uint32_t px = pixel(DEFAULT_BG_RGB);
+    for (size_t y = 0; y < FONT_HEIGHT; y++) {
+        volatile uint32_t *line = row_line(row, y);
+        for (size_t x = 0; x < con.cols * FONT_WIDTH; x++) {
+            line[x] = px;
+        }
+    }
+    mark_dirty(row, 0, con.cols);
+}
+
 /* Typografische Zeichen außerhalb des Fonts durch ASCII-Verwandte ersetzen. */
 static uint32_t fallback(uint32_t cp) {
     switch (cp) {
@@ -92,19 +141,30 @@ static void draw_glyph(uint32_t cp, size_t col, size_t row) {
     }
     const uint8_t *glyph = font_glyphs[cp - FONT_FIRST];
     uint32_t fg = fg_pixel(), bg = bg_pixel();
-    size_t x0 = col * FONT_WIDTH, y0 = row * FONT_HEIGHT;
+    size_t x0 = col * FONT_WIDTH;
 
     for (size_t y = 0; y < FONT_HEIGHT; y++) {
-        volatile uint32_t *line = con.fb + (y0 + y) * con.stride + x0;
+        volatile uint32_t *line = row_line(row, y) + x0;
         uint8_t bits = glyph[y];
         for (size_t x = 0; x < FONT_WIDTH; x++) {
             line[x] = (bits & (0x80 >> x)) ? fg : bg;
         }
     }
+    mark_dirty(row, col, col + 1);
+    con.stats.glyphs++;
 }
 
 /* Alles eine Textzeile nach oben schieben, unterste Zeile leeren. */
 static void scroll(void) {
+    con.stats.scrolls++;
+    if (con.shadow != NULL) {
+        // Ring: die bisher oberste Zeile wird zur untersten — nichts kopieren, nur leeren
+        con.top = (con.top + 1) % con.rows;
+        clear_row(con.rows - 1);
+        con.all_dirty = true;
+        return;
+    }
+    // Ohne Schattenbild (früh im Start): den Framebuffer lesen und verschieben — langsam
     size_t line_px = FONT_HEIGHT * con.stride;
     size_t total = (con.rows - 1) * line_px;
     // Bewusst eine einfache Schleife statt memmove: der Framebuffer ist
@@ -161,18 +221,79 @@ void console_reset_parser(void) {
     con.bright = false;
 }
 
-void console_reset_decoder(void) {
-    con.state = ST_NORMAL;
-    con.utf8_left = 0;
-}
-
 void console_disable(void) {
     con.ready = false;
 }
 
 void console_clear(void) {
-    fill_rect(0, 0, con.width, con.height, pixel(DEFAULT_BG_RGB));
+    if (con.shadow != NULL) {
+        con.top = 0;
+        for (size_t r = 0; r < con.rows; r++) {
+            clear_row(r);
+        }
+        con.all_dirty = true;
+    } else {
+        fill_rect(0, 0, con.width, con.height, pixel(DEFAULT_BG_RGB));
+    }
     con.col = con.row = 0;
+}
+
+/* Geänderte Stellen des Schattenbilds in den Framebuffer übertragen (nur schreiben, nie lesen). */
+void console_flush(void) {
+    if (!con.ready || con.shadow == NULL) {
+        return;
+    }
+    bool any = false;
+    for (size_t r = 0; r < con.rows && r < CONSOLE_MAX_ROWS; r++) {
+        size_t lo = con.dirty[r].lo, hi = con.dirty[r].hi;
+        if (con.all_dirty) {
+            lo = 0;
+            hi = con.cols;
+        }
+        if (hi <= lo) {
+            continue;
+        }
+        any = true;
+        size_t x0 = lo * FONT_WIDTH, n = (hi - lo) * FONT_WIDTH;
+        for (size_t y = 0; y < FONT_HEIGHT; y++) {
+            const uint32_t *src = (const uint32_t *)row_line(r, y) + x0;
+            volatile uint32_t *dst = con.fb + (r * FONT_HEIGHT + y) * con.stride + x0;
+            for (size_t x = 0; x < n; x++) {
+                dst[x] = src[x];
+            }
+        }
+        con.stats.pixels_copied += (uint64_t)n * FONT_HEIGHT;
+        con.dirty[r].lo = con.dirty[r].hi = 0;
+    }
+    con.all_dirty = false;
+    con.stats.flushes += any;
+}
+
+bool console_use_shadow(void) {
+    if (!con.ready || con.shadow != NULL || con.rows > CONSOLE_MAX_ROWS) {
+        return false;
+    }
+    size_t sstride = con.cols * FONT_WIDTH;
+    size_t bytes = sstride * con.rows * FONT_HEIGHT * sizeof(uint32_t);
+    uint32_t *buf = kmalloc(bytes);
+    if (buf == NULL) {
+        return false;
+    }
+    // Ein einziges Mal den Framebuffer lesen: was schon auf dem Bildschirm steht, übernehmen
+    for (size_t y = 0; y < con.rows * FONT_HEIGHT; y++) {
+        for (size_t x = 0; x < sstride; x++) {
+            buf[y * sstride + x] = con.fb[y * con.stride + x];
+        }
+    }
+    con.sstride = sstride;
+    con.top = 0;
+    con.shadow = buf;
+    con.stats.shadow_bytes = bytes;
+    return true;
+}
+
+const struct console_stats *console_stats(void) {
+    return &con.stats;
 }
 
 /* Eine fertige ESC[...]-Sequenz ausführen. */

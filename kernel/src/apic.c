@@ -77,6 +77,45 @@ static void pic_disable(void) {
     state.pic_masked = true;
 }
 
+/*
+ * Die zwei LINT-Eingänge des Local APIC. Im PC hängt an LINT0 der alte PIC ("ExtINT")
+ * und an LINT1 die NMI-Leitung des Chipsatzes (Speicher- und Busfehler, Watchdogs).
+ * Wer sie nicht einrichtet, verliert NMIs stillschweigend — der LVT-Eintrag ist nach
+ * dem Einschalten maskiert. Welcher Eingang die NMIs bekommt, steht in der MADT
+ * (Eintrag "Local APIC NMI"); fehlt der, gilt der PC-Standard LINT1.
+ */
+#define LVT_MASKED   (1u << 16)
+#define LVT_NMI      (4u << 8)      // Zustellart NMI (Vektor wird ignoriert: immer 2)
+#define LVT_LOW      (1u << 13)     // aktiv-low
+
+static void lint_init(void) {
+    const struct acpi_info *ai = acpi_info();
+    uint32_t lvt[2] = { LVT_MASKED, LVT_MASKED };   // PIC an LINT0 brauchen wir nicht (maskiert)
+    uint8_t uid = 0xFF;
+    for (int i = 0; i < ai->ncpus; i++) {
+        if (ai->cpu_apic_ids[i] == lapic_id()) {
+            uid = ai->cpu_uids[i];
+        }
+    }
+    for (int i = 0; i < ai->nnmis; i++) {
+        const struct acpi_lapic_nmi *n = &ai->nmis[i];
+        if (n->uid == 0xFF || n->uid == uid) {
+            // NMIs sind immer flankengesteuert; nur die Polarität zählt
+            lvt[n->lint] = LVT_NMI | ((n->flags & 3) == 3 ? LVT_LOW : 0);
+            state.nmi_from_madt = true;
+        }
+    }
+    if (!state.nmi_from_madt) {
+        lvt[1] = LVT_NMI;
+    }
+    lapic_write(LAPIC_LVT_LINT0, lvt[0]);
+    lapic_write(LAPIC_LVT_LINT1, lvt[1]);
+    state.lint0 = lvt[0];
+    state.lint1 = lvt[1];
+    TRACE(TC_INT, "LINT0 = %#lx, LINT1 = %#lx (NMI-Eingang aus der MADT: %lu, sonst PC-Standard LINT1)",
+          (uint64_t)lvt[0], (uint64_t)lvt[1], (uint64_t)state.nmi_from_madt);
+}
+
 static void lapic_init(void) {
     uint64_t base = rdmsr(MSR_APIC_BASE);
     /*
@@ -104,6 +143,7 @@ static void lapic_init(void) {
     // SVR: Bit 8 = APIC an; unteres Byte = Vektor für Phantom-Interrupts
     lapic_write(LAPIC_SVR, (1 << 8) | VEC_SPURIOUS);
     lapic_eoi();                                        // evtl. Liegengebliebenes quittieren
+    lint_init();
 
     state.lapic_id = lapic_id();
     state.lapic_version = lapic_read(LAPIC_VERSION);

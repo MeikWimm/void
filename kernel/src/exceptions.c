@@ -105,6 +105,14 @@ void exception_fatal(struct interrupt_frame *f, uint64_t cr2) {
         }
         break;
     }
+    case 2: {
+        // Grund steht (beim PC) in "System Control Port B": Bit 7 = Speicher-/Busfehler, Bit 6 = I/O-Kanal
+        uint8_t b = inb(0x61);
+        kprintf("  Ein NMI kommt von außen (LINT1 des Local APIC): Speicher- oder Busfehler, ein Watchdog —\n"
+                "  oder in QEMU der Monitor-Befehl \"nmi\". Port 0x61 = %#04x%s%s. void hält an.\n", b,
+                (b & 0x80) ? ", Speicher-/Busfehler (SERR#)" : "", (b & 0x40) ? ", I/O-Kanalfehler (IOCHK#)" : "");
+        break;
+    }
     case 14:
         explain_page_fault(f->error_code, cr2);
         break;

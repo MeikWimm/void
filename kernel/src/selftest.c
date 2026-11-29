@@ -9,6 +9,8 @@
 #include "kprintf.h"
 #include "kstring.h"
 #include "panic.h"
+#include "timer.h"
+#include "trace.h"
 
 /*
  * noinline, damit im Stack-Trace mehrere Ebenen sichtbar sind
@@ -172,6 +174,30 @@ __attribute__((noinline)) static void test_badfree(void) {
     kfree(&local);
 }
 
+/*
+ * Lange Ausgaben dürfen den Timer nicht aufhalten. Vergleich: wie viele Timer-Interrupts
+ * kamen, und wie viele hätten es laut TSC sein müssen? Fehlen welche, waren die
+ * Interrupts zu lange gesperrt (mehr als 10 ms am Stück: dann geht ein Tick verloren).
+ */
+static void test_ticks(void) {
+    static char line[400];
+    for (size_t i = 0; i < sizeof line - 1; i++) {
+        line[i] = (char)('a' + i % 26);
+    }
+    line[sizeof line - 1] = '\0';
+    uint64_t t0 = rdtsc(), k0 = timer_ticks();
+    for (int i = 0; i < 60; i++) {
+        kprintf("%s\n", line);     // ein kprintf mit 400 Zeichen (über 4 Bildschirmzeilen)
+    }
+    uint64_t t1 = rdtsc(), k1 = timer_ticks();
+    uint64_t us = (t1 - t0) * 1000000 / timer_tsc_hz();
+    uint64_t expected = us * TIMER_HZ / 1000000;
+    uint64_t got = k1 - k0;
+    int64_t lost = (int64_t)expected - (int64_t)got;
+    kprintf("  Ausgabe-Test: %lu ms, %lu Timer-Interrupts, erwartet %lu -> verloren: %ld\n",
+            us / 1000, got, expected, lost > 0 ? lost : 0);
+}
+
 static const struct {
     const char *name;
     void (*fn)(void);
@@ -194,6 +220,7 @@ static const struct {
     { "badfree",  test_badfree,  "Stack-Adresse an kfree geben" },
     { "freelist", test_freelist, "Freilisten-Zeiger eines freien Objekts überschreiben" },
     { "pmmdoublefree", test_pmmdoublefree, "physische Seite doppelt freigeben" },
+    { "ticks",    test_ticks,    "lange Ausgaben: gehen dabei Timer-Interrupts verloren? (kein Absturz)" },
     { "exhaust",  test_exhaust,  "Speicher mit kleinen Objekten füllen und wieder freigeben (kein Absturz)" },
 };
 

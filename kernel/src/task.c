@@ -373,6 +373,7 @@ void sched_run(void) {
             for (int i = 0; i < MAX_TASKS; i++) {
                 key_wanted |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY;
             }
+            kprintf_flush();        // was Interrupt-Handler eingereiht haben, jetzt ausgeben
             __asm__ volatile ("cli");
             if (!key_wanted || !input_available()) {
                 __asm__ volatile ("sti; hlt");

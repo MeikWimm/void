@@ -4,11 +4,12 @@
 #include "console.h"
 #include "cpu.h"
 #include "serial.h"
+#include "idt.h"
 
 /*
  * Ein einziger Formatierer (format()), der jedes erzeugte Zeichen an eine
- * Ausgabefunktion weiterreicht. kprintf schickt die Zeichen an Serial +
- * Bildschirm, ksnprintf schreibt sie in einen Puffer.
+ * Ausgabefunktion weiterreicht. kprintf schreibt die Zeichen in den
+ * Ausgabe-Ring (unten), ksnprintf in einen Puffer.
  */
 
 typedef void (*emit_fn)(char c, void *ctx);
@@ -221,20 +222,130 @@ static int format(emit_fn emit, void *ctx, const char *fmt, va_list ap) {
     return n;
 }
 
-/* --- kprintf: Serial + Bildschirm ------------------------------------------ */
+/* --- kprintf: über einen Ring auf Serial + Bildschirm ------------------------ */
 
-static void emit_console(char c, void *ctx) {
-    (void)ctx;
+/*
+ * Ausgeben ist langsam: die serielle Schnittstelle schafft ~11.500 Zeichen pro
+ * Sekunde (87 µs pro Zeichen), und Zeichnen + Scrollen kostet auch. Früher lief
+ * das alles mit gesperrten Interrupts — eine lange Zeile hielt den Timer über
+ * 10 ms auf, und Ticks gingen verloren.
+ *
+ * Jetzt in zwei Schritten:
+ *   1. Formatieren in einen Ring im RAM. Das geht in Mikrosekunden, nur dafür
+ *      sind die Interrupts kurz aus — so kann ein Interrupt-Handler nie mitten
+ *      in eine Zeile (oder eine Farb-Escape-Sequenz) hineinschreiben.
+ *   2. Den Ring leeren ("drain"): Serial + Bildschirm, mit eingeschalteten
+ *      Interrupts. Das tut genau einer zur Zeit (draining). Kommt währenddessen
+ *      ein Interrupt-Handler mit eigener Ausgabe, reiht er sie nur ein — wer
+ *      gerade leert, nimmt sie mit. Handler selbst leeren nie: in ihnen sind
+ *      die Interrupts aus, und genau das soll nicht lange dauern.
+ *
+ * In der Panic (kprintf_panic_mode) geht alles wieder direkt hinaus — dort
+ * soll jede Zeile sofort erscheinen, auch wenn der Fehler beim Leeren passierte.
+ */
+
+#define RING_SIZE (64 * 1024)           // Zweierpotenz: Index = Zähler % RING_SIZE
+static char ring[RING_SIZE];
+static volatile uint32_t ring_head, ring_tail;   // laufen frei über; head - tail = belegt
+static volatile bool draining;
+static volatile bool direct;            // Panic: am Ring vorbei
+static struct kprintf_stats st;
+
+static void emit_direct(char c) {
     serial_putc(c);
     console_putc(c);
 }
 
-int kvprintf(const char *fmt, va_list ap) {
-    // Interrupts aus: sonst könnte eine Ausgabe aus einem Handler mitten in
-    // diese hineinplatzen (z. B. in eine halbe Farb-Escape-Sequenz).
+/* Nur mit gesperrten Interrupts aufrufen. */
+static void ring_put(char c, void *ctx) {
+    (void)ctx;
+    if (direct) {
+        emit_direct(c);
+        return;
+    }
+    if (ring_head - ring_tail >= RING_SIZE) {
+        st.dropped++;               // voll (nur denkbar, wenn Handler sehr viel ausgeben): verwerfen
+        return;
+    }
+    ring[ring_head % RING_SIZE] = c;
+    ring_head++;
+    uint32_t used = ring_head - ring_tail;
+    if (used > st.max_used) {
+        st.max_used = used;
+    }
+    st.bytes++;
+}
+
+void kprintf_flush(void) {
+    if (direct) {
+        console_flush();
+        return;
+    }
+    if (in_interrupt()) {
+        return;                     // Handler: nur einreihen (siehe oben)
+    }
     uint64_t f = irq_save();
-    int n = format(emit_console, NULL, fmt, ap);
+    if (draining) {                 // leert schon jemand (wir haben ihn unterbrochen): der nimmt es mit
+        irq_restore(f);
+        return;
+    }
+    draining = true;
     irq_restore(f);
+    st.drains++;
+
+    char chunk[64];
+    for (;;) {
+        f = irq_save();
+        size_t n = 0;
+        while (n < sizeof chunk && ring_tail != ring_head) {
+            chunk[n++] = ring[ring_tail % RING_SIZE];
+            ring_tail++;
+        }
+        irq_restore(f);
+        if (n == 0) {
+            console_flush();        // Bildschirm nachziehen — dabei kann neue Ausgabe kommen
+            f = irq_save();
+            if (ring_tail == ring_head) {
+                draining = false;
+                irq_restore(f);
+                return;
+            }
+            irq_restore(f);
+            continue;
+        }
+        for (size_t i = 0; i < n && !direct; i++) {
+            serial_putc(chunk[i]);  // Interrupts sind hier AN
+            console_putc(chunk[i]);
+        }
+        if (direct) {               // während des Leerens kam eine Panic: sie gibt selbst aus
+            return;
+        }
+    }
+}
+
+void kprintf_panic_mode(void) {
+    if (direct) {
+        return;
+    }
+    direct = true;
+    // Was noch im Ring steht, ist älter als die Panic-Meldung: zuerst ausgeben.
+    while (ring_tail != ring_head) {
+        emit_direct(ring[ring_tail % RING_SIZE]);
+        ring_tail++;
+    }
+}
+
+const struct kprintf_stats *kprintf_stats(void) {
+    return &st;
+}
+
+int kvprintf(const char *fmt, va_list ap) {
+    // Formatieren mit gesperrten Interrupts: dauert nur Mikrosekunden (kein I/O),
+    // und eine Ausgabe aus einem Handler kann so nicht mitten in diese hineinplatzen.
+    uint64_t f = irq_save();
+    int n = format(ring_put, NULL, fmt, ap);
+    irq_restore(f);
+    kprintf_flush();
     return n;
 }
 
@@ -279,14 +390,27 @@ int ksnprintf(char *out, size_t size, const char *fmt, ...) {
 }
 
 void kwrite(const char *s, size_t n) {
-    // In Stücken: zwischendurch dürfen Interrupts kommen (lange Ausgaben dauern seriell ~87 µs pro Byte)
+    // In Stücken in den Ring; ist er voll, erst leeren (außerhalb von Handlern geht das immer)
     for (size_t done = 0; done < n; ) {
-        size_t chunk = n - done < 64 ? n - done : 64;
         uint64_t f = irq_save();
+        size_t room = RING_SIZE - (ring_head - ring_tail);
+        size_t chunk = n - done < 256 ? n - done : 256;
+        if (chunk > room && !direct) {
+            chunk = room;
+        }
         for (size_t i = 0; i < chunk; i++) {
-            emit_console(s[done + i], NULL);
+            ring_put(s[done + i], NULL);
         }
         irq_restore(f);
         done += chunk;
+        if (chunk == 0) {
+            if (in_interrupt() || draining) {
+                f = irq_save();
+                st.dropped += n - done;     // niemand kann gerade leeren: der Rest geht verloren
+                irq_restore(f);
+                return;
+            }
+        }
+        kprintf_flush();
     }
 }

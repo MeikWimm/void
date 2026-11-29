@@ -7,6 +7,7 @@
 #   make debug      QEMU wartet auf GDB (gdb build/void.elf -ex 'target remote :1234')
 #   make trace      Boot aufzeichnen und als build/trace.html anzeigen (Viewer)
 #                   Optionen: TEST=uaf (Selbsttest), UEFI=1, MEM=1G
+#   make test       Automatische Boot-Tests in QEMU (tools/test.py), ONLY="shell nmi" für eine Auswahl
 #   make clean      Build-Ordner löschen
 
 BUILD   := build
@@ -55,7 +56,7 @@ PROGRAMS  := $(BUILD)/programs.tar
 
 QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown
 
-.PHONY: all run run-uefi run-headless debug trace check-vl clean distclean
+.PHONY: all run run-uefi run-headless debug trace check-vl test clean distclean
 
 all: $(ISO)
 
@@ -159,6 +160,11 @@ trace: $(KERNEL) $(PROGRAMS) limine/limine
 # Der VL-Compiler muss diese Programme ablehnen — mit der Meldung aus ihrer ersten Zeile
 check-vl:
 	python3 tools/vl_tests/run.py
+
+# Boot-Tests: jeder Test startet void in QEMU (ohne Fenster), tippt Befehle und prüft
+# serielle Ausgabe, Bildschirm (screendump) und Trace. Baut je Kommandozeile ein eigenes ISO.
+test: $(KERNEL) $(PROGRAMS) limine/limine check-vl
+	python3 tools/test.py $(ONLY)
 
 clean:
 	rm -rf $(BUILD)

@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <limine.h>
 
 /*
@@ -18,13 +19,27 @@
 
 bool console_init(struct limine_framebuffer *fb);
 void console_putc(char c);
+
+/*
+ * Schattenbild: ab console_use_shadow() (braucht den Heap) wird in eine Kopie im RAM
+ * gezeichnet; console_flush() überträgt die geänderten Stellen auf den Bildschirm.
+ * Wer console_putc aufruft, muss danach irgendwann console_flush aufrufen (kprintf.c tut das).
+ */
+#define CONSOLE_MAX_ROWS 256
+bool console_use_shadow(void);
+void console_flush(void);
+
+struct console_stats {
+    uint64_t shadow_bytes;      // 0 = kein Schattenbild
+    uint64_t glyphs, scrolls, flushes, pixels_copied;
+};
+const struct console_stats *console_stats(void);
 void console_clear(void);
 size_t console_cols(void);   // Zeichen pro Zeile, 0 = kein Bildschirm
 
 /* Für panic: Escape/UTF-8-Zustand verwerfen bzw. Bildschirmausgabe ganz abschalten. */
 void console_reset_parser(void);
 void console_disable(void);
-void console_reset_decoder(void);   // halbe Escape-/UTF-8-Sequenz verwerfen (Farben bleiben)
 
 /* ANSI-Farbcodes zum Einbauen in Strings, z. B. kprintf(ANSI_RED "Fehler" ANSI_RESET) */
 #define ANSI_RESET   "\x1b[0m"

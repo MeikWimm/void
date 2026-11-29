@@ -106,6 +106,7 @@ __attribute__((noreturn)) static void echo_loop(void) {
             c = s == '\r' ? '\n' : s == 0x7F ? '\b' : s;    // Terminal: Enter = CR, Rücktaste = DEL
         }
         if (c < 0) {
+            kprintf_flush();
             __asm__ volatile ("hlt");
             continue;
         }
@@ -251,6 +252,16 @@ __attribute__((noreturn)) void kmain(void) {
     heap_init();
     TRACE(TC_MEM, "Heap bereit: kleine Objekte in Slabs, große ab %#lx", (uint64_t)KHEAP_BASE);
     explain_step(PH_HEAP);
+
+    // Etappe 10: Bildschirm über ein Schattenbild im RAM (braucht den Heap)
+    trace_phase(PH_OUTPUT);
+    if (console_use_shadow()) {
+        TRACE(TC_BOOT, "Konsole zeichnet jetzt in ein Schattenbild (%lu KiB im Heap)",
+              console_stats()->shadow_bytes / 1024);
+    }
+    TRACE(TC_BOOT, "Ausgabe-Ring: %lu Byte bisher, höchster Füllstand %lu", kprintf_stats()->bytes,
+          (uint64_t)kprintf_stats()->max_used);
+    explain_step(PH_OUTPUT);
 
     trace_phase(PH_SELFTEST);
     kprintf(ANSI_BOLD "Speicher" ANSI_RESET "\n");

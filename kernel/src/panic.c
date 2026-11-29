@@ -174,6 +174,9 @@ bool panic_enter(const char *what, uint64_t where) {
     switch (panic_state) {
     case RUNNING:
         panic_state = PANICKING;
+        // Ab hier am Ausgabe-Ring vorbei: jede Zeile soll sofort erscheinen. Was noch im
+        // Ring wartete, kommt vorher heraus (es ist älter als die Panic).
+        kprintf_panic_mode();
         // Falls der Fehler mitten in einer Escape-Sequenz passiert ist:
         // Parser zurücksetzen, sonst verschluckt er den Anfang der Meldung.
         console_reset_parser();

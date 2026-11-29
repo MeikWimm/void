@@ -1,0 +1,557 @@
+#!/usr/bin/env python3
+"""Automatische Boot-Tests für void (make test).
+
+Jeder Test startet void in QEMU ohne Fenster — mit einer eigenen Kernel-
+Kommandozeile (z. B. test=uaf oder step=1) —, liest die serielle Konsole mit,
+tippt bei Bedarf Befehle ein und prüft die Ausgabe. COM2 (der Trace-Export
+aus explain.c) landet in einer Datei und wird mitgeprüft.
+
+  python3 tools/test.py              alle Tests
+  python3 tools/test.py shell nmi    nur diese (Namen oder Anfänge davon)
+  python3 tools/test.py -l           Tests auflisten
+  python3 tools/test.py -v shell     Konsole des Tests mit ausgeben
+  python3 tools/test.py -j 1         nacheinander statt parallel
+
+Ein Test besteht aus Schritten wie  vm.expect("void> ")  (warten, bis das
+kommt) und  vm.send("ls\\r")  (tippen). Schlägt ein Schritt fehl, zeigt der
+Bericht das Ende der Konsole.
+"""
+import argparse
+import concurrent.futures
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+BUILD = os.path.join(ROOT, "build")
+OVMF = "/usr/share/edk2/ovmf/OVMF_CODE.fd"
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+TRACE_END = "@@VOID-TRACE-END@@"
+
+
+class Failed(Exception):
+    pass
+
+
+# ============================================================ ISO bauen
+
+def build_iso(cmdline, path):
+    """Wie build_iso im Makefile, aber mit timeout 0 und einer festen Kommandozeile."""
+    root = path + ".root"
+    shutil.rmtree(root, ignore_errors=True)
+    os.makedirs(os.path.join(root, "boot", "limine"))
+    os.makedirs(os.path.join(root, "EFI", "BOOT"))
+    shutil.copy(os.path.join(BUILD, "void.elf"), os.path.join(root, "boot", "void.elf"))
+    shutil.copy(os.path.join(BUILD, "programs.tar"), os.path.join(root, "boot", "programs.tar"))
+    with open(os.path.join(root, "boot", "limine", "limine.conf"), "w") as f:
+        f.write("timeout: 0\n\n/void\n    protocol: limine\n    path: boot():/boot/void.elf\n"
+                "    module_path: boot():/boot/programs.tar\n    cmdline: %s\n" % cmdline)
+    lim = os.path.join(ROOT, "limine")
+    for name in ("limine-bios.sys", "limine-bios-cd.bin", "limine-uefi-cd.bin"):
+        shutil.copy(os.path.join(lim, name), os.path.join(root, "boot", "limine"))
+    shutil.copy(os.path.join(lim, "BOOTX64.EFI"), os.path.join(root, "EFI", "BOOT"))
+    subprocess.run(["xorriso", "-as", "mkisofs", "-R", "-r", "-J", "-b", "boot/limine/limine-bios-cd.bin",
+                    "-no-emul-boot", "-boot-load-size", "4", "-boot-info-table", "-hfsplus",
+                    "-apm-block-size", "2048", "--efi-boot", "boot/limine/limine-uefi-cd.bin",
+                    "-efi-boot-part", "--efi-boot-image", "--protective-msdos-label", root, "-o", path],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    subprocess.run([os.path.join(lim, "limine"), "bios-install", path], check=True,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    shutil.rmtree(root)
+
+
+# ============================================================ QEMU steuern
+
+class Vm:
+    """Ein laufendes void in QEMU. COM1 = stdin/stdout, COM2 = Datei, Monitor = Unix-Socket."""
+
+    def __init__(self, iso, uefi=False, mem="256M"):
+        # Kurzer Pfad: Unix-Sockets dürfen höchstens 108 Zeichen lang sein
+        self.tmp = tempfile.mkdtemp(prefix="vt-", dir="/tmp" if os.path.isdir("/tmp") else None)
+        self.mon_path = os.path.join(self.tmp, "m")
+        self.com2 = os.path.join(self.tmp, "com2")
+        cmd = ["qemu-system-x86_64", "-M", "q35", "-m", mem, "-cdrom", iso, "-boot", "d",
+               "-display", "none", "-no-reboot", "-no-shutdown",
+               "-serial", "stdio", "-serial", "file:" + self.com2,
+               "-monitor", "unix:%s,server=on,wait=off" % self.mon_path]
+        if uefi:
+            cmd += ["-drive", "if=pflash,unit=0,format=raw,file=%s,readonly=on" % OVMF]
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                     stderr=subprocess.PIPE)
+        self.raw = bytearray()
+        self.lock = threading.Lock()
+        self.pos = 0            # bis hierher hat expect() schon gelesen
+        self.started = time.time()
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def _reader(self):
+        while True:
+            b = self.proc.stdout.read1(4096)
+            if not b:
+                return
+            with self.lock:
+                self.raw += b
+
+    def text(self):
+        """Bisherige Konsolenausgabe, ohne Farben und CR."""
+        with self.lock:
+            s = self.raw.decode("utf-8", errors="replace")
+        return ANSI.sub("", s).replace("\r", "")
+
+    def expect(self, pattern, timeout=60):
+        """Warten, bis pattern (regulärer Ausdruck) nach der letzten Stelle auftaucht."""
+        rx = re.compile(pattern)
+        deadline = time.time() + timeout
+        while True:
+            t = self.text()
+            m = rx.search(t, self.pos)
+            if m:
+                self.pos = m.end()
+                return m
+            if self.proc.poll() is not None:
+                raise Failed("QEMU hat sich beendet, bevor %r kam" % pattern)
+            if time.time() > deadline:
+                raise Failed("nach %d s nicht gesehen: %r" % (timeout, pattern))
+            time.sleep(0.05)
+
+    def expect_not(self, pattern, where=None):
+        t = self.text() if where is None else where
+        m = re.search(pattern, t)
+        if m:
+            raise Failed("unerwartet in der Ausgabe: %r" % m.group(0))
+
+    def send(self, s, delay=0.0):
+        """Tippen (über COM1). Enter im Terminal ist \\r."""
+        for ch in (s if delay else [s]):
+            self.proc.stdin.write(ch.encode("utf-8"))
+            self.proc.stdin.flush()
+            if delay:
+                time.sleep(delay)
+
+    def line(self, cmd, prompt="void> ", timeout=60):
+        """Einen Shell-Befehl eintippen und warten, bis die Shell wieder bereit ist."""
+        self.send(cmd + "\r")
+        self.expect(re.escape(prompt), timeout)
+        return self.text()
+
+    def monitor(self, cmd):
+        """Befehl an den QEMU-Monitor (z. B. "nmi")."""
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        for _ in range(100):
+            try:
+                s.connect(self.mon_path)
+                break
+            except OSError:
+                time.sleep(0.05)
+        s.sendall((cmd + "\n").encode())
+        time.sleep(0.3)
+        s.close()
+
+    def com2_text(self, wait_for=TRACE_END, timeout=30):
+        deadline = time.time() + timeout
+        while True:
+            try:
+                with open(self.com2, encoding="utf-8", errors="replace") as f:
+                    t = f.read()
+            except OSError:
+                t = ""
+            if wait_for is None or wait_for in t or time.time() > deadline:
+                return t
+            time.sleep(0.1)
+
+    def close(self):
+        if self.proc.poll() is None:
+            self.proc.kill()
+        self.proc.wait()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
+# ============================================================ Bildschirm prüfen
+
+_FONT = None
+
+
+def font():
+    """Die Schrift aus kernel/src/font.c: Liste von 16 Bytes je Zeichen ab U+0020."""
+    global _FONT
+    if _FONT is None:
+        with open(os.path.join(ROOT, "kernel", "src", "font.c")) as f:
+            _FONT = [[int(b, 16) for b in m.group(1).split(",")]
+                     for m in re.finditer(r"\{((?:\s*0x[0-9a-f]{2},?){16})\s*\}", f.read())]
+    return _FONT
+
+
+def screendump(vm):
+    """Bildschirm über den QEMU-Monitor holen: (Breite, Höhe, Pixel als bytes RGB)."""
+    path = os.path.join(vm.tmp, "screen.ppm")
+    vm.monitor("screendump " + path)
+    for _ in range(50):
+        if os.path.exists(path) and os.path.getsize(path) > 15:
+            break
+        time.sleep(0.1)
+    with open(path, "rb") as f:
+        data = f.read()
+    m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+(\d+)\s", data)
+    if not m:
+        raise Failed("screendump lieferte kein PPM-Bild")
+    w, h = int(m.group(1)), int(m.group(2))
+    return w, h, data[m.end():m.end() + w * h * 3]
+
+
+def check_screen(vm, nlines=4):
+    """Die letzten Zeilen der seriellen Ausgabe müssen auf dem Bildschirm stehen — Pixel für Pixel,
+    untereinander, und darunter nur noch leere Zeilen (nach "Bildschirm löschen" steht der Text oben)."""
+    time.sleep(0.3)
+    w, h, px = screendump(vm)
+    rows, cols = h // 16, w // 8
+    bg = px[(h - 1) * w * 3 + (w - 1) * 3:(h - 1) * w * 3 + (w - 1) * 3 + 3]   # Ecke unten rechts: Rand
+    expected = vm.text().split("\n")[-nlines:]
+    glyphs = font()
+
+    def row_matches(row, text):
+        for col in range(cols):
+            ch = text[col] if col < len(text) else " "
+            cp = ord(ch)
+            if not 0x20 <= cp <= 0xFF:
+                continue
+            g = glyphs[cp - 0x20]
+            for y in range(16):
+                o = ((row * 16 + y) * w + col * 8) * 3
+                bits = 0
+                for x in range(8):
+                    if px[o + 3 * x:o + 3 * x + 3] != bg:
+                        bits |= 0x80 >> x
+                if bits != g[y]:
+                    return False
+        return True
+
+    # von unten: leere Zeilen überspringen, dann müssen die erwarteten Zeilen kommen
+    last = rows - 1
+    while last >= nlines - 1 and row_matches(last, "") and expected[-1].strip():
+        last -= 1
+    for k, text in enumerate(reversed(expected)):
+        if not row_matches(last - k, text):
+            raise Failed("Bildschirm Zeile %d: erwartet %r — steht dort nicht" % (last - k, text))
+
+
+# ============================================================ Die Tests
+
+TESTS = []      # (name, kommandozeile, funktion, optionen)
+
+
+def test(name, cmdline="", uefi=False, needs=None):
+    def deco(fn):
+        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "doc": (fn.__doc__ or "").strip()}))
+        return fn
+    return deco
+
+
+NO_CRASH = r"KERNEL PANIC|CPU-EXCEPTION|unbehandelter Interrupt"
+
+
+def boot_to_shell(vm, timeout=120):
+    vm.expect(r"Etappe 9 ok", timeout)
+    vm.expect(r"void> ", 30)
+
+
+# Testprogramme in programs/tests/ und was mit ihnen beim Start passieren muss
+BOOT_PROGRAMS = [
+    ("badjump", r"abgelehnt .*Sprungtiefe"),
+    ("forge", r"abgelehnt .*erwartet Handle, liegt Zahl"),
+    ("underflow", r"abgelehnt .*Stapel leer"),
+    ("deep", r"abgebrochen Aufrufe zu tief"),
+    ("div0", r"abgebrochen Division durch 0"),
+    ("escalate", r"abgebrochen Handle hat kein Leserecht"),
+    ("forever", r"abgebrochen Zeitbudget aufgebraucht"),
+    ("inject", r"abgebrochen Handle hat kein Leserecht"),
+    ("kanalkreis", r"beendet +Exit-Code 0"),
+    ("oob", r"abgebrochen Speicherzugriff außerhalb"),
+    ("usedropped", r"abgebrochen Handle ist geschlossen"),
+    ("vl_grenze", r"abgebrochen Index außerhalb des Puffers"),
+]
+
+
+@test("boot", "")
+def t_boot(vm):
+    """Normaler Start bis zur Shell, alle Programme geprüft, Trace auf COM2."""
+    boot_to_shell(vm)
+    t = vm.text()
+    vm.expect_not(NO_CRASH)
+    # Jedes Testprogramm: abgelehnt vom Verifier oder zur Laufzeit abgebrochen — der Kernel läuft weiter
+    for name, want in BOOT_PROGRAMS:
+        # bis zur nächsten Zeile, die wieder links mit "  name" beginnt (dazwischen: Ausgaben des Programms)
+        m = re.search(r"tests/%s\.vbc +([\s\S]*?)(?=\n  \S|\n\n)" % name, t)
+        if not m or not re.search(want, m.group(1)):
+            raise Failed("tests/%s.vbc: erwartet %r, war %r" % (name, want, m.group(0) if m else None))
+    for name in ("hello", "fib", "caps", "primzahlen", "sprache"):
+        if not re.search(r"%s\.vbc\s+geprüft.*läuft:" % name, t):
+            raise Failed("%s.vbc lief beim Start nicht" % name)
+    if "beendet    Exit-Code" not in t:
+        raise Failed("kein Programm ist beim Start normal beendet")
+    c2 = vm.com2_text()
+    if TRACE_END not in c2 or '"crashed": false' not in c2.replace('"crashed":false', '"crashed": false'):
+        raise Failed("Trace-Export auf COM2 fehlt oder meldet einen Absturz")
+
+
+@test("shell", "")
+def t_shell(vm):
+    """Shell-Befehle: hilfe, ls, rechte, zeit, echo, run (mit und ohne Rechte), ende."""
+    boot_to_shell(vm)
+    vm.pos = len(vm.text())
+    t = vm.line("hilfe")
+    if "run NAME" not in t[-2000:]:
+        raise Failed("hilfe zeigt run nicht")
+    vm.line("ls")
+    for prog in ("hello", "shell", "echo", "rechner"):
+        if not re.search(r"\n  %s\n" % prog, vm.text()):
+            raise Failed("ls zeigt %s nicht" % prog)
+    vm.line("rechte")
+    if not re.search(r"Konsole: lesen schreiben weitergeben", vm.text()):
+        raise Failed("rechte: Konsole hat nicht alle Rechte")
+    vm.line("zeit")
+    if not re.search(r"\d+,\d{3} s seit dem Start", vm.text()):
+        raise Failed("zeit zeigt keine Zeit")
+    vm.line("echo Grüße aus void")
+    if "\nGrüße aus void\n" not in vm.text():
+        raise Failed("echo gibt den Text nicht (oder ohne Umlaute) aus")
+    vm.line("run hello")
+    if not re.search(r"\[hello beendet, Exit-Code 0, \d+ ms\]", vm.text()):
+        raise Failed("run hello endet nicht mit Exit-Code 0")
+    # echo ohne +lesen: kein Leserecht -> echo bricht ab, die Shell bleibt
+    vm.line("run echo")
+    if not re.search(r"\[echo abgebrochen", vm.text()):
+        raise Failed("run echo ohne +lesen bricht nicht ab")
+    # echo mit +lesen: fragt nach dem Namen
+    vm.send("run echo +lesen\r")
+    vm.expect(r"Wie heißt du\?", 30)
+    vm.send("Ada\r")
+    vm.expect(r"Ada", 30)
+    vm.expect(r"\[echo beendet", 30)
+    vm.expect(r"void> ", 30)
+    # Ein Programm, das selbst Programme startet, braucht den Katalog
+    vm.line("run tasks +katalog", timeout=120)
+    if not re.search(r"\[tasks beendet, Exit-Code", vm.text()):
+        raise Failed("run tasks +katalog endet nicht normal")
+    vm.line("bla")
+    if "unbekannter Befehl: bla" not in vm.text():
+        raise Failed("unbekannter Befehl wird nicht gemeldet")
+    vm.send("ende\r")
+    vm.expect(r"Shell beendet", 30)
+    vm.expect(r"zurück zur einfachen Eingabe", 30)
+    vm.expect_not(NO_CRASH)
+
+
+@test("step", "step=1")
+def t_step(vm):
+    """Schritt-für-Schritt-Modus: jede Seite erscheint, Enter blättert weiter."""
+    m = vm.expect(r"Schritt 1/(\d+)", 60)
+    total = int(m.group(1))
+    for _ in range(3 * total):
+        # Seitenende, die Tastatur-Probe ("Enter = weiter") — oder schon die Shell
+        m = vm.expect(r"\[Enter/Leertaste\] weiter|\(Enter = weiter\)|void> ", 60)
+        if m.group(0) == "void> ":
+            break
+        vm.send("\r")
+    else:
+        raise Failed("Schritt-Modus endet nicht")
+    check_screen(vm, 2)
+    pages = {int(k) for k in re.findall(r"Schritt (\d+)/%d" % total, vm.text())}
+    if pages != set(range(1, total + 1)):
+        raise Failed("Seiten fehlen: %s" % sorted(set(range(1, total + 1)) - pages))
+    vm.expect_not(NO_CRASH)
+
+
+@test("screen", "")
+def t_screen(vm):
+    """Der Bildschirm (Schattenbild -> Framebuffer) zeigt dasselbe wie die serielle Konsole."""
+    boot_to_shell(vm)
+    check_screen(vm, 3)
+    vm.line("echo Bildschirm-Test äöü ß ÄÖÜ ¿¡")
+    vm.line("zeit")
+    check_screen(vm, 5)
+    # Rücktaste: "abc" tippen, zwei Zeichen löschen, "x" dazu -> "ax"
+    vm.send("echo abc\b\bx\r")
+    vm.expect(r"void> ", 30)
+    if "\nax\n" not in vm.text():
+        raise Failed("Rücktaste: Shell gab nicht 'ax' aus")
+
+
+@test("step-q", "step=1")
+def t_step_q(vm):
+    """Schritt-Modus mit q: bootet ohne weiteres Anhalten zu Ende."""
+    vm.expect(r"Schritt 1/\d+", 60)
+    vm.send("q")
+    boot_to_shell(vm)
+
+
+@test("run-echo", "run=echo")
+def t_run_echo(vm):
+    """Boot-Eintrag run=echo: interaktives Programm vor der Shell."""
+    vm.expect(r"echo\.vbc startet", 120)
+    vm.expect(r"Wie heißt du\?", 30)
+    vm.send("Grace\r")
+    vm.expect(r"Grace", 30)
+    vm.expect(r"echo\.vbc beendet, Exit-Code 0", 30)
+    boot_to_shell(vm)
+
+
+@test("memmap", "memmap=full")
+def t_memmap(vm):
+    """memmap=full: komplette Speicherkarte."""
+    vm.expect(r"Speicherkarte \(\d+ Bereiche\)", 60)
+    vm.expect(r"Kernel", 10)
+    boot_to_shell(vm)
+
+
+@test("uefi", "", uefi=True, needs=OVMF)
+def t_uefi(vm):
+    """Start über UEFI-Firmware (OVMF)."""
+    vm.expect(r"Firmware: UEFI", 120)
+    boot_to_shell(vm)
+    vm.expect_not(NO_CRASH)
+
+
+# Selbsttests: (Name, was in der Ausgabe stehen muss)
+CRASHES = [
+    ("panic", r"KERNEL PANIC"),
+    ("div0", r"CPU-EXCEPTION.*Division durch 0"),
+    ("null", r"CPU-EXCEPTION.*Page Fault"),
+    ("gpf", r"CPU-EXCEPTION.*General Protection"),
+    ("ud", r"CPU-EXCEPTION.*[Uu]ngültige"),
+    ("stack", r"CPU-EXCEPTION.*Double Fault[\s\S]*übergelaufen"),
+    ("nullcall", r"CPU-EXCEPTION.*Page Fault"),
+    ("intpanic", r"KERNEL PANIC"),
+    ("istpanic", r"KERNEL PANIC"),
+    ("uaf", r"CPU-EXCEPTION.*Page Fault"),
+    ("overflow", r"CPU-EXCEPTION.*Page Fault"),
+    ("doublefree", r"KERNEL PANIC"),
+    ("writeafterfree", r"KERNEL PANIC"),
+    ("badfree", r"KERNEL PANIC"),
+    ("freelist", r"KERNEL PANIC"),
+    ("pmmdoublefree", r"KERNEL PANIC"),
+]
+
+
+def make_crash_test(name, pattern):
+    def fn(vm):
+        vm.expect(pattern, 120)
+        vm.expect(r"Stack-Trace", 30)
+        c2 = vm.com2_text()
+        if TRACE_END not in c2 or not re.search(r'"crashed":\s*true', c2):
+            raise Failed("Trace aus der Panic fehlt auf COM2")
+    fn.__doc__ = "Selbsttest test=%s: muss mit %s enden, Trace aus der Panic" % (name, pattern)
+    return fn
+
+
+for _n, _p in CRASHES:
+    test("crash-" + _n, "test=" + _n)(make_crash_test(_n, _p))
+
+
+@test("crash-int3", "test=int3")
+def t_int3(vm):
+    """Breakpoint ist behebbar: Meldung, dann geht der Start weiter."""
+    vm.expect(r"Breakpoint, weiter bei", 120)
+    boot_to_shell(vm)
+
+
+@test("exhaust", "test=exhaust")
+def t_exhaust(vm):
+    """Heap füllen und freigeben: kein Absturz."""
+    boot_to_shell(vm, timeout=240)
+    vm.expect_not(NO_CRASH)
+
+
+@test("ticks", "test=ticks")
+def t_ticks(vm):
+    """Lange Ausgaben (60 x 400 Zeichen) dürfen keine Timer-Interrupts verschlucken."""
+    m = vm.expect(r"Ausgabe-Test: (\d+) ms, (\d+) Timer-Interrupts, erwartet (\d+) -> verloren: (\d+)", 120)
+    lost, expected = int(m.group(4)), int(m.group(3))
+    if lost > 1 + expected // 50:       # Messungenauigkeit: höchstens 1 Tick + 2 %
+        raise Failed("%d von %d Timer-Interrupts verloren" % (lost, expected))
+    boot_to_shell(vm)
+
+
+@test("nmi", "")
+def t_nmi(vm):
+    """NMI (QEMU-Monitor "nmi", kommt über LINT1 des Local APIC): Meldung statt Stille."""
+    boot_to_shell(vm)
+    vm.monitor("nmi")
+    vm.expect(r"CPU-EXCEPTION.*NMI", 30)
+
+
+# ============================================================ Ablauf
+
+def run_one(entry, isos, verbose):
+    name, cmdline, fn, opt = entry
+    vm = Vm(isos[cmdline], uefi=opt["uefi"])
+    t0 = time.time()
+    try:
+        fn(vm)
+        ok, why = True, ""
+    except Failed as e:
+        ok, why = False, str(e)
+    except Exception as e:     # Fehler im Test selbst
+        ok, why = False, "%s: %s" % (type(e).__name__, e)
+    dt = time.time() - t0
+    out = vm.text()
+    vm.close()
+    return name, ok, why, dt, out
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("names", nargs="*")
+    ap.add_argument("-l", "--list", action="store_true")
+    ap.add_argument("-v", "--verbose", action="store_true")
+    ap.add_argument("-j", "--jobs", type=int, default=max(1, min(8, (os.cpu_count() or 2) // 2)))
+    args = ap.parse_args()
+
+    if args.list:
+        for name, cmdline, fn, opt in TESTS:
+            print("  %-22s %-18s %s" % (name, cmdline or "-", opt["doc"]))
+        return 0
+
+    chosen = [t for t in TESTS if not args.names or any(t[0].startswith(n) for n in args.names)]
+    if not chosen:
+        print("keine passenden Tests (-l zeigt alle)")
+        return 2
+    skipped = [t for t in chosen if t[3]["needs"] and not os.path.exists(t[3]["needs"])]
+    chosen = [t for t in chosen if t not in skipped]
+
+    os.makedirs(os.path.join(BUILD, "test"), exist_ok=True)
+    isos = {}
+    for c in sorted({t[1] for t in chosen}):
+        key = re.sub(r"[^a-zA-Z0-9]+", "_", c) or "default"
+        path = os.path.join(BUILD, "test", key + ".iso")
+        build_iso(c, path)
+        isos[c] = path
+
+    print("%d Tests, %d parallel" % (len(chosen), args.jobs))
+    failed = []
+    t0 = time.time()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as ex:
+        futs = [ex.submit(run_one, t, isos, args.verbose) for t in chosen]
+        for f in concurrent.futures.as_completed(futs):
+            name, ok, why, dt, out = f.result()
+            print("  %s %-22s %5.1f s  %s" % ("ok  " if ok else "FEHL", name, dt, why))
+            if args.verbose or not ok:
+                tail = out if args.verbose else out[-3000:]
+                print("    --- Konsole%s ---" % ("" if args.verbose else " (Ende)"))
+                print("\n".join("    | " + l for l in tail.splitlines()))
+            if not ok:
+                failed.append(name)
+    for t in skipped:
+        print("  --   %-22s übersprungen (%s fehlt)" % (t[0], t[3]["needs"]))
+    print("%d von %d bestanden in %.0f s%s" % (len(chosen) - len(failed), len(chosen), time.time() - t0,
+                                               "" if not failed else " — fehlgeschlagen: " + ", ".join(failed)))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

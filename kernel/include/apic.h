@@ -39,6 +39,8 @@ struct apic_state {
     uint8_t  kbd_irq, kbd_vector;
     uint32_t kbd_gsi;
     uint64_t kbd_redirection;       // roher Eintrag in der I/O-APIC-Tabelle
+    uint32_t lint0, lint1;          // LVT-Einträge der beiden LINT-Eingänge
+    bool     nmi_from_madt;         // NMI-Eingang laut MADT (sonst: PC-Standard LINT1)
 };
 const struct apic_state *apic_state(void);
 

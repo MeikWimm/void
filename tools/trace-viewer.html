@@ -360,6 +360,14 @@ const VIEWS = {
     return [$("h3", {}, "Heap am Ende des Starts"), stats([["Slab-Seiten", fmt(s.heap_slabs)],
       ["kleine Objekte", fmt(s.heap_small)], ["große Objekte", fmt(s.heap_large)]])];
   },
+  output: () => {
+    const s = TRACE.stats;
+    return [$("h3", {}, "Ausgabe am Ende des Starts"), stats([
+      ["Ausgabe-Ring", `${size(s.out_ring)}, ${fmt(s.out_bytes)} Byte durch, ${fmt(s.out_drains)}-mal geleert`],
+      ["höchster Füllstand", `${fmt(s.out_max)} Byte` + (s.out_dropped ? ` — ${fmt(s.out_dropped)} Byte verworfen!` : "")],
+      ["Schattenbild", s.shadow_bytes ? size(s.shadow_bytes) + " im Heap" : "keins (direkt gezeichnet)"],
+      ["Bildschirm", `${fmt(s.glyphs)} Zeichen, ${fmt(s.scrolls)}-mal gescrollt, ${fmt(s.flushes)} Übertragungen (${fmt(s.pixels_copied)} Pixel)`]])];
+  },
   acpi: () => {
     const a = TRACE.acpi;
     if (!a || !a.present) return [$("p", { class: "dim" }, "Keine ACPI-Daten im Trace.")];

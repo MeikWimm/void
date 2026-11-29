@@ -1,4 +1,5 @@
 #pragma once
+#include <stdbool.h>
 #include <stdint.h>
 
 /*
@@ -25,5 +26,6 @@ struct interrupt_frame {
 typedef void (*interrupt_handler)(struct interrupt_frame *frame);
 
 void idt_init(void);
+bool in_interrupt(void);             // läuft gerade ein Handler für einen Hardware-Interrupt?
 void idt_set_handler(uint8_t vector, interrupt_handler handler);
 uint64_t idt_spurious_count(void);   // Phantom-Interrupts (APIC 0xFF, alter PIC)

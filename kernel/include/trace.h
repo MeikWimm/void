@@ -42,6 +42,7 @@ enum phase {
     PH_VMM,
     PH_RECLAIM,
     PH_HEAP,
+    PH_OUTPUT,      // Etappe 10: Ausgabe über Ring und Schattenbild
     PH_SELFTEST,
     PH_ACPI,        // Etappe 4: Hardware-Beschreibung lesen
     PH_APIC,        // Interrupt-Controller
