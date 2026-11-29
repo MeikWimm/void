@@ -1,0 +1,32 @@
+// briefkasten — Etappe 16 (Fund aus dem Review): das letzte Sendeende liegt in einer Liste, von der
+// wir nur noch ein Handle mit Schreibrecht haben — einen "Briefkasten". Herausholen können wir es
+// nicht mehr, aber den Platz leeren: dann hat der Kanal keinen Sender mehr, und recv liefert -1.
+// Die Verklemmungs-Suche darf das wartende Kind deshalb nicht vorher abbrechen.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "  briefkasten braucht den Katalog: run briefkasten +katalog\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let l: handle = hlist(1);
+    hput(l, 0, tx);
+    drop(tx);
+    let kasten: handle = restrict(l, R_WRITE);
+    drop(l);
+    let k: handle = spawn(open(kat, "briefkasten_kind"), con, rx);
+    drop(rx);
+    sleep(uhr, 400);                        // das Kind wartet derweil auf eine Nachricht
+    hput(kasten, 0, none());                // der letzte Sender ist weg: recv beim Kind liefert -1
+    print(con, "  briefkasten: Platz geleert, das Kind endete mit Exit-Code ");
+    print_int(con, wait(k));
+    print(con, "\n");
+    return 0;
+}

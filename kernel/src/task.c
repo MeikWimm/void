@@ -581,8 +581,11 @@ static bool caps_hold(const struct task *w, const struct kobj *o, uint32_t need)
             chan_carries(x, o, need)) {
             return true;
         }
-        // Etappe 16: aus einer Handle-Liste (Leserecht) kann er sich das Handle jederzeit holen
-        if (x != NULL && x->type == KOBJ_HLIST && (e->rights & CAP_R_READ) && hlist_carries(x, o, need)) {
+        // Etappe 16: aus einer Handle-Liste (Leserecht) kann er sich das Handle jederzeit holen. Geht es nur
+        // darum, ob er es SCHLIESSEN kann (need == 0), reicht jedes Handle auf die Liste: hput(l, i, none())
+        // oder das letzte drop(l) lässt den Platz los
+        if (x != NULL && x->type == KOBJ_HLIST && ((e->rights & CAP_R_READ) || need == 0) &&
+            hlist_carries(x, o, need)) {
             return true;
         }
     }
@@ -652,7 +655,9 @@ static bool can_wake(struct task *b, const bool *helpers) {
             if (o == &w->obj) return true;
             break;
         case BLOCK_RECV:
-            if (caps_hold(w, chan_tx_of(o), CAP_R_WRITE)) return true;
+            // Wer irgendein Handle auf das Sendeende hat, kann es schließen — ist es das letzte, liefert recv
+            // -1: auch das weckt (Etappe 16, Fund aus dem Review; vorher zählte nur, wer senden darf)
+            if (caps_hold(w, chan_tx_of(o), 0)) return true;
             if (caps_hold(w, o, CAP_R_READ)) return true;   // wer das Empfangsende hält, kann mit sender() senden
             if (w->watch.obj != NULL && chan_same(w->watch.obj, o)) return true;
             break;

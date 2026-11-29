@@ -333,6 +333,7 @@ BOOT_PROGRAMS = [
     ("hlist_empfang", r"abgebrochen list\.put: Empfangsenden dürfen nicht in Listen"),
     ("hlist_platz", r"abgebrochen list\.get: diesen Platz gibt es in der Liste nicht"),
     ("hlist_gross", r"abgebrochen list\.new: eine Liste hat 1 bis 256 Plätze"),
+    ("hlist_art", r"abgebrochen Handle ist von der falschen Art"),
     ("vl_feld", r"abgebrochen Index außerhalb des Feldes"),
     ("vl_bereich", r"abgebrochen Bereich ungültig"),
 ]
@@ -600,6 +601,13 @@ def t_vl2(vm):
     t = vm.text()[b:]
     if "listenpost: <- Post aus der Liste, nach 400 ms" not in t or "Verklemmung" in t:
         raise Failed("listenpost: %r" % t[-600:])
+    # Nur noch ein Briefkasten (Schreibrecht) auf die Liste mit dem letzten Sendeende: hput(l, 0, none())
+    # weckt den Wartenden später noch — die Verklemmungs-Suche darf ihn vorher nicht abbrechen
+    b = len(vm.text())
+    vm.line("run briefkasten +katalog", timeout=30)
+    t = vm.text()[b:]
+    if "briefkasten: Platz geleert, das Kind endete mit Exit-Code 5" not in t or "Verklemmung" in t:
+        raise Failed("briefkasten: %r" % t[-600:])
     # Jobs in der Liste der Shell: acht Hintergrund-Jobs, keiner belegt einen Platz ihrer Tabelle
     for _ in range(8):
         vm.line("run uhrwerk &")

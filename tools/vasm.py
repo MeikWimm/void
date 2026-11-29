@@ -146,6 +146,8 @@ def assemble(src):
                 name, _, typ = " ".join(w[1:]).partition(":")
                 if typ.strip() not in TYPES:
                     raise AsmError("Zeile %d: local NAME: i|h erwartet" % lineno)
+                if any(n == name.strip() for n, _ in cur.params + cur.locals):
+                    raise AsmError("Zeile %d: lokale Variable %s gibt es schon" % (lineno, name.strip()))
                 cur.locals.append((name.strip(), TYPES[typ.strip()]))
             else:
                 cur.body.append((lineno, w))
@@ -156,6 +158,8 @@ def assemble(src):
             consts[w[1]] = int(w[2], 0)
         elif w[0] == "data":
             name = w[1]
+            if name in symbols:
+                raise AsmError("Zeile %d: Daten %s gibt es schon" % (lineno, name))
             blob = bytes(int(w[3], 0)) if w[2] == "zero" else parse_string(w[2])
             data_pos = (data_pos + 7) & ~7
             data.append((data_pos, blob))
@@ -164,6 +168,8 @@ def assemble(src):
             data_pos += len(blob)
         elif w[0] == "func":
             name, params, result = parse_signature(raw.split("func", 1)[1].split(";")[0].strip(), lineno)
+            if any(f.name == name for f in funcs):
+                raise AsmError("Zeile %d: Funktion %s gibt es schon" % (lineno, name))
             cur = Func(name, params, result, lineno)
         else:
             raise AsmError("Zeile %d: unbekannt außerhalb einer Funktion: %s" % (lineno, w[0]))

@@ -524,6 +524,9 @@ struct kobj *ckpt_robj(struct ckpt_r *r) {
 
 static uint8_t rvia(struct ckpt_r *r, uint32_t *rights, struct kobj **via) {
     *rights = ckpt_r32(r);
+    if (*rights & ~CAP_R_ALL) {
+        ckpt_fail(r, "unbekannte Rechte-Bits");      // Fund aus dem Test: sonst stünden sie im Handle
+    }
     uint8_t nvia = ckpt_r8(r);
     if (nvia > CAP_VIA) {
         ckpt_fail(r, "zu viele Widerrufer");

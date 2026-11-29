@@ -1,0 +1,7 @@
+// erwartet: Namen mit __ sind für den Compiler reserviert
+import "std.vl";
+fn std__print(_c: handle, _s: str) {
+}
+fn main() -> int {
+    return 0;
+}

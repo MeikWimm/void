@@ -61,7 +61,7 @@ Immediates folgen direkt dem Opcode.
 | `0x02` | `drop` | | `[x] → []` |
 | `0x03` | `dup` | | `[x] → [x x]` |
 | `0x04` | `swap` | | `[a b] → [b a]` |
-| `0x05` | `trap` | u8 Grund | Laufzeitfehler mit Grund (1 Puffer-Index, 2 abort, 3 Text-Index, 4 Feld-Index, 5 Bereich a..b) |
+| `0x05` | `trap` | u8 Grund | Laufzeitfehler mit Grund (1 Puffer-Index, 2 abort, 3 Text-Index, 4 Feld-Index, 5 Bereich a..b, 6 falsche Art von Handle) |
 | `0x10` | `i64.const` | i64 | `[] → [i]` |
 | `0x20` | `local.get` | u8 Index | `[] → [t]` |
 | `0x21` | `local.set` | u8 Index | `[t] → []` |
@@ -100,7 +100,7 @@ Immediates folgen direkt dem Opcode.
 | `0x80` | `cap.slot` | | `[h] → [i]` Platz eines eigenen Handles |
 | `0x81` | `cap.revoker` | | `[] → [h]` neuer Widerrufer (lesen, schreiben, weitergeben) |
 | `0x82` | `cap.wrap` | | `[h, h Widerrufer] → [h']` Kopie von h, die zusätzlich an diesem Widerrufer hängt (Leserecht auf ihn) |
-| `0x83` | `list.new` | | `[i n] → [h]` neue Handle-Liste mit n leeren Plätzen (1–256), Rechte lesen, schreiben, weitergeben |
+| `0x83` | `list.new` | | `[i n] → [h]` neue Handle-Liste mit n leeren Plätzen (1–256, sonst Abbruch), Rechte lesen, schreiben, weitergeben; kein Speicher, Tabelle voll oder alle Listen zusammen schon 8192 Plätze: das leere Handle (`err.text`) |
 | `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.

@@ -1173,6 +1173,14 @@ static void page_hlist(void) {
     struct kobj *w = revoker_create();
     if (l == NULL || w == NULL) {
         kprintf("  (kein Speicher)\n");
+        if (l != NULL) {        // was angelegt ist, gleich wieder freigeben
+            kobj_get(l);
+            kobj_put(l);
+        }
+        if (w != NULL) {
+            kobj_get(w);
+            kobj_put(w);
+        }
         return;
     }
     cap_grant(&t, 0, kobj_console(), CAP_R_WRITE | CAP_R_TRANSFER);

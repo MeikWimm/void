@@ -61,6 +61,13 @@ class VLError(Exception):
         return self.render()
 
 
+class Silent(VLError):
+    """Folgefehler eines schon gemeldeten Fehlers (kaputte Struktur, Konstante ...): nicht noch einmal melden."""
+
+    def __init__(self):
+        super().__init__(None, "Folgefehler")
+
+
 class VLErrors(Exception):
     def __init__(self, errors):
         super().__init__("%d Fehler" % len(errors))
@@ -103,6 +110,9 @@ def lex(src, file):
         m = TOKEN_RE.match(src, pos)
         col = pos - line_start + 1
         if not m:
+            if src[pos] in "\"'":
+                raise VLError(Tok("?", None, line, col, 1, file),
+                              "Text ohne schließendes %s (Texte enden in derselben Zeile)" % src[pos])
             raise VLError(Tok("?", None, line, col, 1, file), "unerwartetes Zeichen %r" % src[pos])
         kind = m.lastgroup
         val = m.group(kind)
@@ -115,7 +125,15 @@ def lex(src, file):
         elif kind == "id" and val in KEYWORDS:
             here.kind = "kw"
             toks.append(here)
+        elif kind == "id" and "__" in val:
+            # Der Compiler setzt Modulname und Name mit __ zusammen (std__print): ein Name mit __
+            # könnte sonst eine Funktion eines anderen Moduls verdecken
+            raise VLError(here, "Namen mit __ sind für den Compiler reserviert: %s" % val,
+                          ["%s schreiben" % re.sub("_+", "_", val)])
         elif kind == "num":
+            if len(val) > 1 and val[0] == "0" and val[1] not in "xX":
+                raise VLError(here, "Zahl mit führender 0: %s" % val, ["VL kennt keine Oktalzahlen — %s schreiben" % val.lstrip("0")
+                                                                       if val.strip("0") else "0 schreiben"])
             here.val = int(val, 0)
             toks.append(here)
         elif kind in ("char", "str"):
@@ -682,13 +700,28 @@ BUILTIN_CODE = {
     "checkpoint": ["cap.call 0 0"], "last_checkpoint": ["cap.call 1 0"],
     "hlist": ["list.new"], "hput": ["list.put"], "hget": ["cap.callh 0 1"], "hlen": ["cap.call 0 0"],
 }
+# Welche Art von Objekt erwartet eine eingebaute Funktion als erstes Argument? (T_* von unten)
+# Nur für cap.call: dort bedeutet dieselbe Operationsnummer bei jedem Objekttyp etwas anderes (hlen auf
+# einem Widerrufer wäre revoke, auf der Uhr now). Nicht dabei: send und hput (chan.send und list.put
+# sind eigene Anweisungen und prüfen die Art selbst) und die cap.callh-Operationen open, sender, take,
+# slice, hget (Operation und Anzahl der Argumente passen dort nur zu genau einem Objekttyp).
+BUILTIN_KIND = {
+    "write": 1, "write_bytes": 1, "getc": 1, "now": 2, "sleep": 2,
+    "programs": 3, "program_name": 3,
+    "wait": 5, "status": 5, "kill": 5,
+    "recv": 6, "pending": 6,
+    "task_list": 8, "revoke": 9, "revoked": 9,
+    "disk_size": 10, "disk_read": 10, "disk_write": 10, "disk_flush": 10,
+    "checkpoint": 11, "last_checkpoint": 11,
+    "hlen": 12,
+}
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
                   "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "T_HLIST": 12, "SECTOR": 512}
 
 # Trap-Gründe (kernel/src/vm.c): 1 Puffer, 2 abort, 3 Text, 4 Feld/Ausschnitt, 5 Bereich a..b
-TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE = 1, 3, 4, 5
+TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE, TRAP_KIND = 1, 3, 4, 5, 6
 RET2 = "g___ret2"       # zweiter Rückgabewert (Länge), wenn eine Funktion str oder []T zurückgibt
 
 
@@ -761,7 +794,7 @@ class Compiler:
         items = Parser(lex(src, display)).program()
         prefix = ""
         if not root:
-            stem = re.sub(r"[^A-Za-z0-9_]", "_", os.path.splitext(os.path.basename(ap))[0])
+            stem = re.sub(r"[^A-Za-z0-9]+", "_", os.path.splitext(os.path.basename(ap))[0]).strip("_") or "m"
             prefix, k = stem + "__", 2
             while prefix in self.prefixes:
                 prefix, k = "%s%d__" % (stem, k), k + 1
@@ -779,11 +812,12 @@ class Compiler:
                              ["gesucht neben %s und in programs/lib/" % display])
                 sub = self.load(target, it.atok)
                 if it.alias is None:
-                    m.imports.append((sub, it.atok))
+                    if all(x is not sub for x, _ in m.imports):
+                        m.imports.append((sub, it.atok))
                 else:
                     # Ein Modul darf wie eine eingebaute Funktion heißen (text.word neben text(p, n)):
                     # ein Modulname steht immer vor einem Punkt, eine Funktion vor einer Klammer
-                    if it.alias in m.aliases or it.alias in BUILTIN_CONSTS:
+                    if it.alias in m.aliases or it.alias in BUILTIN_CONSTS or it.alias in m.syms:
                         self.err(it.atok, "%s ist schon vergeben" % it.alias)
                     m.aliases[it.alias] = sub
             else:
@@ -849,6 +883,10 @@ class Compiler:
     def check_clashes(self):
         """Eigene Definitionen dürfen keine pub-Namen der direkt importierten Module verdecken."""
         for m in self.modules.values():
+            for alias in m.aliases:
+                for sub, itok in m.imports:
+                    if alias in sub.syms and sub.syms[alias].pub:
+                        self.errors.append(VLError(itok, "Modulname %s gibt es schon in %s" % (alias, sub.display)))
             for name, s in m.syms.items():
                 for sub, itok in m.imports:
                     if name in sub.syms and sub.syms[name].pub:
@@ -856,7 +894,27 @@ class Compiler:
                             name, sub.display, itok.line), ["VL erlaubt kein Überdecken von Namen — umbenennen"]))
 
     # --- Konstanten und Typen -----------------------------------------------------
+    def guarded(self, s, fn):
+        """Konstante, Struktur oder var auflösen; scheitert es, ist das Symbol kaputt und meldet sich nur einmal."""
+        if getattr(s, "broken", False):
+            raise Silent()
+        try:
+            return fn()
+        except VLError:
+            s.broken = True
+            s.busy = False
+            raise
+
     def const_sym(self, s):
+        return self.guarded(s, lambda: self._const_sym(s))
+
+    def struct_of(self, s):
+        return self.guarded(s, lambda: self._struct_of(s))
+
+    def var_sym(self, s):
+        return self.guarded(s, lambda: self._var_sym(s))
+
+    def _const_sym(self, s):
         if s.value is None:
             if s.busy:
                 self.err(s.node.tok, "Konstante %s hängt von sich selbst ab" % s.name)
@@ -908,7 +966,7 @@ class Compiler:
                 return self.const_sym(s)
         return None
 
-    def struct_of(self, s):
+    def _struct_of(self, s):
         if s.ty is None:
             s.ty = StructT(s.name if s.mod.prefix == "" else "%s.%s" % (s.mod.display, s.name), s)
         st = s.ty
@@ -1000,7 +1058,7 @@ class Compiler:
             self.err(te.tok, "%s kann nicht vom Typ %s sein" % (what, t), [hint] if hint else [])
         return t
 
-    def var_sym(self, s):
+    def _var_sym(self, s):
         if s.ty is None:
             if s.busy:
                 self.err(s.node.tok, "var %s hängt von sich selbst ab" % s.name)
@@ -1039,8 +1097,14 @@ class Compiler:
             for s in m.syms.values():
                 try:
                     self.global_item(s)
+                except Silent:
+                    pass
                 except VLError as e:
                     self.errors.append(e)
+        total = 16 + sum((size + 7) // 8 * 8 for _, size, _ in self.globals)
+        if total > 1 << 20 and not self.errors:
+            self.errors.append(VLError(None, "Puffer und var brauchen zusammen %d Bytes — ein Programm hat höchstens "
+                                             "1 MiB (1048576) Speicher" % total))
         main = root.syms.get("main")
         if main is None or main.kind != "fn":
             self.errors.append(VLError(None, "keine Funktion main in %s" % root.display))
@@ -1052,6 +1116,8 @@ class Compiler:
                 break
             try:
                 self.fn_out[s.mangled] = self.function(s)
+            except Silent:
+                pass
             except VLError as e:
                 self.errors.append(e)
         if self.errors:
@@ -1103,6 +1169,8 @@ class Compiler:
                     v = e.value
                 elif t == INT:
                     v = self.const_eval(e, s.mod)
+                elif t == BOOL:
+                    self.err(e.tok, "Anfangswert einer var vom Typ bool ist true oder false")
                 else:
                     self.err(e.tok, "Anfangswert gibt es nur für var vom Typ int (feste Zahl) und bool",
                              ["Felder und Strukturen beginnen mit Nullen"])
@@ -1118,6 +1186,10 @@ class Compiler:
         self.locals = []        # (vm-name, vm-typ) — alle Locals der Funktion
         self.code = []
         self.temps = 0
+        self.free_temps = []    # Temporäre, die eine fertige Anweisung zurückgegeben hat
+        self.used_temps = []    # gerade benutzte (gestapelt: verschachtelte Anweisungen geben nur ihre zurück)
+        self.vnames = 0         # zählt nur hoch: jede neue Variable bekommt einen eigenen Namen in der VM
+        self.free_vars = {"i": [], "h": []}     # Locals aus geschlossenen Blöcken, nach VM-Typ
         self.loops = []         # Sprungmarken (break, continue)
         self.labels = 0
         self.cur_calls, self.cur_strings = set(), set()
@@ -1150,20 +1222,28 @@ class Compiler:
             self.err(tok, "%s ist eingebaut — bitte einen anderen Namen wählen" % name)
         if self.find(self.mod, name, tok) is not None or name in self.mod.aliases:
             self.err(tok, "%s ist schon eine Konstante, ein Puffer, eine var, Struktur, Funktion oder ein Modul" % name)
-        idx = sum(len(sc) for sc in self.scopes) + len(self.locals)
-        base = "v%d_%s" % (idx, name)
+        base = "v%d_%s" % (self.vnames, name)
+        self.vnames += 1
+        slots = vm_slots(ty)
         vm = [base + "_p", base + "_n"] if is_text(ty) else [base]
-        v = Var(name, ty, vm, tok, fixed)
-        self.scopes[-1][name] = v
         if not param:
-            for n, t in zip(vm, vm_slots(ty)):
-                self.locals.append((n, t))
+            # Ein Block ist zu Ende: seine Locals nimmt die nächste Variable (let setzt sie immer)
+            vm = [self.free_vars[t].pop() if self.free_vars[t] else n for n, t in zip(vm, slots)]
+            for n, t in zip(vm, slots):
+                if (n, t) not in self.locals:
+                    self.locals.append((n, t))
+        v = Var(name, ty, vm, tok, fixed)
+        v.param = param
+        self.scopes[-1][name] = v
         return v
 
     def check_unused(self, scope):
         for v in scope.values():
             if v.reads == 0 and not v.name.startswith("_"):
                 self.err(v.tok, "%s wird nie gelesen (entfernen oder _%s nennen)" % (v.name, v.name))
+            if not v.param:
+                for n, t in zip(v.vm, vm_slots(v.ty)):
+                    self.free_vars[t].append(n)
 
     def lookup(self, name, tok=None):
         for sc in reversed(self.scopes):
@@ -1172,10 +1252,27 @@ class Compiler:
         return None
 
     def temp(self):
-        n = "t%d" % self.temps
-        self.temps += 1
-        self.locals.append((n, "i"))
+        if self.free_temps:
+            n = self.free_temps.pop()
+        else:
+            n = "t%d" % self.temps
+            self.temps += 1
+            self.locals.append((n, "i"))
+        self.used_temps.append(n)
         return n
+
+    def temp_h(self):
+        """Handle-Temporäres für die Art-Prüfung (eins pro Funktion reicht: dazwischen wird nichts ausgewertet)."""
+        n = "th"
+        if (n, "h") not in self.locals:
+            self.locals.append((n, "h"))
+        return n
+
+    def temp_k(self):
+        """Zahl-Temporäres für die Art-Prüfung (lebt nur innerhalb dieser paar Anweisungen)."""
+        if ("tk", "i") not in self.locals:
+            self.locals.append(("tk", "i"))
+        return "tk"
 
     def label(self, base):
         self.labels += 1
@@ -1192,7 +1289,12 @@ class Compiler:
         for s in stmts:
             if ends:
                 self.err(s.tok, "unerreichbarer Code (nach return, break oder continue)")
+            mark = len(self.used_temps)
             ends = self.stmt(s)
+            # Temporäre leben nur innerhalb ihrer Anweisung (die Grenze einer for-Schleife lebt so lange
+            # wie die ganze Schleife: deren Anweisung endet erst danach)
+            self.free_temps += self.used_temps[mark:]
+            del self.used_temps[mark:]
         if new_scope:
             self.check_unused(self.scopes.pop())
         return ends
@@ -1741,6 +1843,7 @@ class Compiler:
                     self.emit("drop")
                     return PTR
                 if r.place:
+                    e.place_size = size_of(r.ty)      # für die Prüfung bei recv, disk_read ...
                     return PTR
                 self.err(a.tok, "addr(...) nimmt einen Text, Ausschnitt oder Speicherplatz, nicht %s" % (r.ty or "nichts"))
             if r.place:
@@ -1768,8 +1871,17 @@ class Compiler:
                 self.err(a.tok, "cap(n): n muss eine feste Zahl 0..31 sein", ["cap_at(i) nimmt auch Variablen"])
             self.emit("cap.get %d" % k)
             return HANDLE
-        for a, pt in zip(e.args, ptys):
+        for k, (a, pt) in enumerate(zip(e.args, ptys)):
             self.want(a, self.rvalue(a), PRIMS[pt])
+            if k == 0 and name in BUILTIN_KIND:
+                # Dieselbe Operationsnummer bedeutet bei jedem Objekttyp etwas anderes (hlen auf einem
+                # Widerrufer wäre revoke): VL prüft die Art. Leer oder widerrufen (0) lässt es durch —
+                # dann bricht die Operation selbst ab, mit dem richtigen Grund
+                # Art t ist in Ordnung, wenn t * (t - K) == 0
+                th, tk = self.temp_h(), self.temp_k()
+                self.emit("local.tee " + th, "cap.type", "local.tee " + tk, "local.get " + tk,
+                          "push %d" % BUILTIN_KIND[name], "sub", "mul", "if", "trap %d" % TRAP_KIND, "end",
+                          "local.get " + th)
         # Builtins, die der Kernel in einen Puffer schreiben lässt (Ziel, max = letztes Argument):
         # die VM prüft nur den ganzen Programmspeicher — ist das Ziel ein Puffername, prüft VL
         # hier, dass max hineinpasst (sonst schriebe der Kernel in den nächsten Puffer).
@@ -1777,9 +1889,10 @@ class Compiler:
                   "disk_read": 2, "disk_write": 2}.get(name)
         if target is not None:
             bs = self.buf_sym(e.args[target])
-            if bs is not None:
+            size = bs.node.size if bs is not None else getattr(e.args[target], "place_size", None)
+            if size is not None:
                 # Platte: das letzte Argument zählt Sektoren — so viele ganze passen in den Puffer
-                room = bs.node.size // 512 if name in ("disk_read", "disk_write") else bs.node.size
+                room = size // 512 if name in ("disk_read", "disk_write") else size
                 t = self.temp()
                 self.emit("local.tee " + t, "push %d" % room, "gt_u",
                           "if", "trap %d" % TRAP_BUF, "end", "local.get " + t)
@@ -1802,7 +1915,9 @@ def main():
     except VLErrors as es:
         for e in es.errors[:MAX_ERRORS]:
             sys.stderr.write(e.render() + "\n\n")
-        sys.stderr.write("%d Fehler\n" % len(es.errors))
+        more = " (die ersten %d gezeigt; danach hört der Compiler auf zu suchen)" % MAX_ERRORS \
+            if len(es.errors) >= MAX_ERRORS else ""
+        sys.stderr.write("%d Fehler%s\n" % (len(es.errors), more))
         return 1
     except VLError as e:
         sys.stderr.write(e.render() + "\n")

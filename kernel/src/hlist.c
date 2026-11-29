@@ -28,6 +28,19 @@ struct hlist {
 };
 
 static struct hlist *all;
+
+/* Zähler "liegt in einer Liste" am Objekt: die Verklemmungs-Suche fragt oft, ob irgendeine Liste
+   ein Handle auf o hält — so muss sie nur suchen, wenn es überhaupt eins gibt */
+static void listed(const struct cap_ref *r, int d) {
+    if (r->obj != NULL) {
+        r->obj->listed += (uint32_t)d;
+    }
+}
+
+static void slot_release(struct slot *s) {
+    listed(&s->r, -1);
+    cap_ref_release(&s->r);
+}
 static struct hlist_stats st;
 static uint32_t next_id = 1;
 
@@ -46,7 +59,7 @@ static void release(struct kobj *o) {
     unlink(l);
     // Erst aushängen, dann die Verweise abgeben: ein put kann weitere Objekte freigeben
     for (uint32_t i = 0; i < l->n; i++) {
-        cap_ref_release(&l->s[i].r);
+        slot_release(&l->s[i]);
     }
     kfree(l);
 }
@@ -68,7 +81,7 @@ static struct hlist *make(uint32_t n, uint32_t id) {
 }
 
 struct kobj *hlist_create(uint32_t n) {
-    if (n == 0 || n > HLIST_MAX) {
+    if (n == 0 || n > HLIST_MAX || st.slots + n > HLIST_TOTAL) {
         return NULL;
     }
     struct hlist *l = make(n, next_id++);
@@ -85,17 +98,26 @@ cap_handle hlist_new(struct vm_task *t, uint64_t n, const char **err) {
         *err = "list.new: eine Liste hat 1 bis 256 Plätze";
         return CAP_HANDLE_NONE;
     }
+    // Woran der Aufrufer nichts kann, ist kein Abbruch, sondern ein leeres Handle (wie open/spawn)
+    *err = NULL;
+    if (st.slots + n > HLIST_TOTAL) {
+        ksnprintf(t->last_err, sizeof t->last_err, "list.new: alle Handle-Listen zusammen haben schon %u Plätze",
+                  (unsigned)st.slots);
+        return CAP_HANDLE_NONE;
+    }
     struct kobj *o = hlist_create((uint32_t)n);
     if (o == NULL) {
-        *err = "list.new: kein Speicher";
+        ksnprintf(t->last_err, sizeof t->last_err, "list.new: kein Speicher");
         return CAP_HANDLE_NONE;
     }
     cap_handle h = cap_install(&t->caps, o, CAP_R_ALL);
     if (h == CAP_HANDLE_NONE) {
         kobj_get(o);
         kobj_put(o);            // niemand hält sie: gleich wieder weg
-        *err = "list.new: Handle-Tabelle ist voll";
+        ksnprintf(t->last_err, sizeof t->last_err, "list.new: Handle-Tabelle ist voll");
+        return CAP_HANDLE_NONE;
     }
+    t->last_err[0] = '\0';
     return h;
 }
 
@@ -139,11 +161,12 @@ const char *hlist_put_tab(struct cap_table *t, cap_handle l, uint64_t i, cap_han
         }
         cap_ref_from(&neu, e);
     }
-    struct cap_ref old = li->s[i].r;
+    struct slot old = li->s[i];
     li->s[i].r = neu;
     li->s[i].cut = false;
+    listed(&neu, +1);
     st.puts++;
-    cap_ref_release(&old);      // zuletzt: kann Objekte freigeben (nie die Liste — wir halten sie)
+    slot_release(&old);         // zuletzt: kann Objekte freigeben (nie die Liste — wir halten sie)
     return NULL;
 }
 
@@ -207,7 +230,9 @@ uint32_t hlist_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
     uint32_t n = 0;
     for (struct hlist *l = all; l != NULL; l = l->next) {
         for (uint32_t i = 0; i < l->n; i++) {
+            struct kobj *o = l->s[i].r.obj;
             if (cap_ref_cut(&l->s[i].r, w, d)) {
+                o->listed--;
                 l->s[i].cut = true;
                 n++;
             }
@@ -228,6 +253,9 @@ bool hlist_carries(const struct kobj *list, const struct kobj *o, uint32_t need)
 }
 
 bool hlist_any_ref(const struct kobj *o, bool (*ok)(const struct cap_ref *r, const void *ctx), const void *ctx) {
+    if (o == NULL || o->listed == 0) {
+        return false;
+    }
     for (const struct hlist *l = all; l != NULL; l = l->next) {
         for (uint32_t i = 0; i < l->n; i++) {
             if (l->s[i].r.obj == o && ok(&l->s[i].r, ctx)) {
@@ -297,7 +325,12 @@ struct kobj *hlist_ckpt_obj(struct ckpt_r *r, uint32_t idx, uint32_t n) {
         ckpt_fail(r, "Handle-Liste unsinnig");
         return NULL;
     }
+    if (st.slots + n > HLIST_TOTAL) {
+        ckpt_fail(r, "zu viele Plätze in Handle-Listen");
+        return NULL;
+    }
     loading[idx] = make(n, 0);
+    st.created++;
     if (loading[idx] == NULL) {
         ckpt_fail(r, "kein Speicher für Handle-Listen");
         return NULL;
@@ -319,6 +352,7 @@ void hlist_ckpt_load(struct ckpt_r *r) {
         for (uint32_t i = 0; i < n && !ckpt_failed(r); i++) {
             l->s[i].cut = ckpt_r8(r);
             ckpt_rref(r, &l->s[i].r);
+            listed(&l->s[i].r, +1);
             const struct kobj *o = l->s[i].r.obj;
             if (o != NULL && (o->type == KOBJ_HLIST || (o->type == KOBJ_CHANNEL && chan_rx_of(o) == o))) {
                 ckpt_fail(r, "Liste oder Empfangsende in einer Handle-Liste");     // keine Kreise
@@ -345,7 +379,7 @@ void hlist_ckpt_release(void) {
     for (uint32_t k = 0; loading != NULL && k < nloading; k++) {
         struct hlist *l = loading[k];
         for (uint32_t i = 0; l != NULL && i < l->n; i++) {
-            cap_ref_release(&l->s[i].r);
+            slot_release(&l->s[i]);
         }
     }
 }
@@ -359,6 +393,7 @@ void hlist_ckpt_end(bool ok) {
         if (!ok) {
             unlink(l);
             st.freed--;             // nie wirklich da gewesen
+            st.created--;
             kfree(l);
         } else if (l->obj.refs == 0) {
             kobj_get(&l->obj);      // hält niemand (sollte nicht vorkommen): gleich freigeben

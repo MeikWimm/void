@@ -1,0 +1,4 @@
+// Lauftest: VL prüft die Art eines Handles — hlen auf der Konsole bricht ab, statt write zu rufen
+fn main() -> int {
+    return hlen(cap(0));
+}

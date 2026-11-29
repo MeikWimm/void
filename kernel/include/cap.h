@@ -52,6 +52,7 @@ struct kobj {
     const char    *name;
     void         (*release)(struct kobj *o);    // aufgerufen, wenn refs auf 0 fällt
     void          *data;        // gehört zum Objekttyp (Task, Modul, Kanal ...)
+    uint32_t       listed;      // Etappe 16: so viele Plätze in Handle-Listen zeigen hierher
 };
 
 void kobj_get(struct kobj *o);

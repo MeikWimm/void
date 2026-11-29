@@ -825,7 +825,8 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             // Absichtlicher Abbruch mit Grund (z. B. von VL eingefügte Prüfungen)
             static const char *const why[] = { "trap", "Index außerhalb des Puffers", "abort() aufgerufen",
                                                "Index außerhalb des Textes", "Index außerhalb des Feldes",
-                                               "Bereich ungültig (a..b)" };
+                                               "Bereich ungültig (a..b)",
+                                               "Handle ist von der falschen Art für diese Operation" };
             return trap(t, im[0] < sizeof why / sizeof why[0] ? why[im[0]] : "trap", fr->func, pc);
         }
         case OP_NOP: break;
@@ -1147,7 +1148,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         case OP_LISTNEW: {          // [n] -> [neue Handle-Liste mit n Plätzen]
             const char *why;
             cap_handle h = hlist_new(t, S[t->sp - 1], &why);
-            if (h == CAP_HANDLE_NONE) {
+            if (why != NULL) {
                 return trap(t, why, fr->func, pc);
             }
             S[t->sp - 1] = h;

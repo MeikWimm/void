@@ -1,0 +1,6 @@
+// erwartet: höchstens 1 MiB
+var a: [100000]int;
+var b: [100000]int;
+fn main() -> int {
+    return a[0] + b[0];
+}

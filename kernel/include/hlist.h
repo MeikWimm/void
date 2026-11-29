@@ -26,8 +26,12 @@
  */
 
 #define HLIST_MAX 256
+/* Bis Etappe 17 Kontingente bringt: höchstens so viele Plätze in allen Listen zusammen (~450 KiB) */
+#define HLIST_TOTAL 8192
 
-cap_handle  hlist_new(struct vm_task *t, uint64_t n, const char **err);                    // list.new
+/* list.new: n außerhalb 1..256 ist ein Programmierfehler (*err, Abbruch); kein Speicher, Tabelle voll
+   oder zu viele Plätze insgesamt: das leere Handle, der Grund steht für err.text bereit */
+cap_handle  hlist_new(struct vm_task *t, uint64_t n, const char **err);
 const char *hlist_put(struct vm_task *t, cap_handle l, uint64_t i, cap_handle h);          // list.put
 /* cap.call auf eine Liste: 0 len() */
 const char *hlist_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,

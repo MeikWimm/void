@@ -23,7 +23,8 @@
  * Keine Kreise: Empfangsenden dürfen nicht in Nachrichten reisen (nur per
  * spawn), und stirbt ein Empfangsende, werden seine wartenden Nachrichten
  * sofort verworfen. Damit kann keine Nachricht ihren eigenen Kanal am Leben
- * halten, und Freigaben verschachteln sich höchstens zwei Ebenen tief.
+ * halten, und Freigaben verschachteln sich höchstens drei Ebenen tief (seit Etappe 16:
+ * Empfangsende -> Nachricht -> Handle-Liste -> Sendeende oder Task).
  */
 
 #define QUEUE 8
@@ -302,8 +303,8 @@ bool chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need) {
                 return true;
             }
             // Etappe 16: eine Handle-Liste in der Nachricht trägt ihren Inhalt mit
-            if (m->h[i].obj != NULL && m->h[i].obj->type == KOBJ_HLIST && (m->h[i].rights & CAP_R_READ) &&
-                hlist_carries(m->h[i].obj, o, need)) {
+            if (m->h[i].obj != NULL && m->h[i].obj->type == KOBJ_HLIST &&
+                ((m->h[i].rights & CAP_R_READ) || need == 0) && hlist_carries(m->h[i].obj, o, need)) {
                 return true;
             }
         }

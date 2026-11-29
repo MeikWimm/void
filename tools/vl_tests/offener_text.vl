@@ -1,0 +1,5 @@
+// erwartet: Text ohne schließendes
+fn main() -> int {
+    let s: str = "offen;
+    return len(s);
+}

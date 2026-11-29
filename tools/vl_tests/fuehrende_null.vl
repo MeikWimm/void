@@ -1,0 +1,4 @@
+// erwartet: Zahl mit führender 0
+fn main() -> int {
+    return 07;
+}

@@ -1,0 +1,6 @@
+// erwartet: Modulname zahl gibt es schon
+import "hilfe/modul.vl" as zahl;
+import "hilfe/modul.vl";
+fn main() -> int {
+    return zahl.zahl();
+}

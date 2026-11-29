@@ -1,0 +1,7 @@
+// Etappe 16 (Fund aus dem Test): hlen auf einem Widerrufer würde ihn sonst umlegen (op 0 = revoke).
+// VL prüft die Art des Handles vor dem Aufruf.
+
+fn main() -> int {
+    let w: handle = revoker();
+    return hlen(w);
+}

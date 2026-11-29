@@ -1,0 +1,12 @@
+// briefkasten_kind — wartet auf eine Nachricht, die nie kommt; endet, wenn der letzte Sender weg ist.
+// Handles: 0 Konsole, 1 Empfangsende.
+
+buf post[16];
+
+fn main() -> int {
+    let rx: handle = cap(1);
+    if recv(rx, post, size(post)) == 0 - 1 {
+        return 5;                           // kein Sender mehr
+    }
+    return 1;
+}

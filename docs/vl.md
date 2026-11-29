@@ -34,7 +34,7 @@ fn main() -> int {
 | `int` | 64-Bit-Ganzzahl | Überlauf rechnet modulo 2^64 |
 | `bool` | `true`, `false` | Ergebnis von Vergleichen; `if`/`while` verlangen `bool` |
 | `handle` | Handle | nur von `cap(n)` und `restrict`; nie aus einer Zahl |
-| `ptr` | Adresse im Programmspeicher | Puffername, `addr(text)`, `ptr + int`; nie aus einer Zahl |
+| `ptr` | Adresse im Programmspeicher | Puffername, `addr(x)`, `ptr + int` — damit erreicht man jede Stelle des eigenen Speichers (nie fremden); `let p: ptr = 5;` geht nicht |
 | `str` | Text (Adresse + Länge) | Literale `"..."`, `text(p, n)`, `s[a..b]`; unveränderlich |
 | `[N]T` | Feld mit N Elementen | nur im Programmspeicher (`var`, Strukturfeld); seit VL 2.0 |
 | `[]T` | Ausschnitt (Adresse + Länge) | `x[a..b]`, `x[..]`; als Variable und Parameter; seit VL 2.0 |
@@ -56,6 +56,8 @@ Es gibt **keine stillen Umwandlungen**: `1 + true`, `if 1`, `let h: handle = 0;`
 - Vergleiche lassen sich nicht verketten (`a < b < c`).
 - `cap(n)` nimmt nur eine feste Zahl 0–31.
 - Eingebaute Namen (`len`, `kind`, `text`, `R_READ` ...) lassen sich nicht neu vergeben (seit VL 2.0).
+- Namen mit `__` sind für den Compiler reserviert (er setzt Modul und Name damit zusammen: `std__print`).
+- Zahlen mit führender 0 (`07`) gibt es nicht — VL kennt keine Oktalzahlen.
 - Ein Index oder Bereich, der schon beim Übersetzen feststeht, wird schon beim Übersetzen geprüft.
 
 Zur **Laufzeit** prüft VL zusätzlich jeden Zugriff `puffer[i]` gegen die Puffergröße, bei
@@ -254,11 +256,27 @@ drop(t);
 hput(jt, k - 1, none());                // Platz leeren
 ```
 
+`hlist` liefert das leere Handle, wenn es nicht geht, obwohl das Programm alles richtig macht (kein
+Speicher, Handle-Tabelle voll, alle Listen zusammen haben schon 8192 Plätze — echte Kontingente kommen
+mit Etappe 17); der Grund steht dann in `last_error`.
+
 Die Liste ist selbst ein Handle: `restrict(l, R_READ)` ist ein Bund, aus dem man nur nehmen kann,
 `restrict(l, R_WRITE)` ein Briefkasten, in den man nur legen kann (`programs/bund.vl`). Ein
 Widerruf schneidet auch Handles in Listen ab (`hget` liefert dann einen Grabstein), die Sicherung
-nimmt Listen mit. Listen in Listen und Empfangsenden in Listen gibt es nicht — wie bei Nachrichten:
+nimmt Listen mit. Rechte und Widerrufer gelten für die Liste, nicht für ihren Inhalt: wer mit
+einer Leseliste `hget` macht, bekommt die Handles mit den Rechten, die sie beim Hineinlegen hatten —
+und wird eine geliehene Liste widerrufen, bleiben Handles, die schon herausgeholt sind (wie bei jedem
+Caretaker: zurückgenommen wird das Verliehene). Listen in Listen und Empfangsenden in Listen gibt es nicht — wie bei Nachrichten:
 keine Kreise, die sich selbst am Leben halten.
+
+### Die Art eines Handles
+
+Für VL ist jedes Handle nur `handle` — ob Konsole, Uhr oder Widerrufer, weiß erst der Kernel. Weil
+dieselbe Operationsnummer bei jedem Objekttyp etwas anderes bedeutet (`hlen` auf einem Widerrufer
+wäre `revoke`), prüft VL bei `cap.call`-Operationen vor dem Aufruf mit `cap.type`, ob die Art passt
+(`hlen` braucht eine Handle-Liste, `wait` einen Task ...). Sonst: Abbruch „Handle ist von der falschen
+Art für diese Operation“. Leere und widerrufene Handles lässt die Prüfung durch — dann bricht die
+Operation selbst ab, mit dem genaueren Grund.
 
 ### Fehlermeldungen
 
