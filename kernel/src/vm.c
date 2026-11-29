@@ -659,6 +659,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_CATALOG: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;                // count, name
     case KOBJ_TASK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // wait, status, kill
     case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 ? CAP_R_READ : RIGHTS_UNKNOWN;     // recv, pending, handles
+    case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
     default:           return RIGHTS_UNKNOWN;
     }
 }

@@ -45,6 +45,10 @@ void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag);
 
 void        task_init(void);
 struct kobj *kobj_catalog(void);
+struct kobj *kobj_tasklist(void);   // Etappe 12.5: alle Tasks ansehen (ps)
+
+/* Ein Eintrag der Taskliste, wie task_list() ihn in den Programmspeicher schreibt (64 Bytes). */
+#define TASKLIST_RECORD 64
 
 /* Ein Programm aus programs.tar als Programm-Objekt öffnen (prüft es dabei). */
 struct kobj *program_open(const char *name, char *err, size_t errlen);

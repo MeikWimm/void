@@ -95,6 +95,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 10 | Fundament: `make test` (Boot-Tests in QEMU inkl. Bildschirmvergleich), Ausgabe über einen Ring mit eingeschalteten Interrupts, Schattenbild im RAM, NMI über LINT1 | ✅ |
 | 11 | Fehler als Rückgabewert: `open`/`spawn` liefern bei Fehlern ein leeres Handle (`none`, `is_none`, `last_error`; Beispiel `programs/grenzen.vl`) | ✅ |
 | 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill N`, Strg+C — Ereignisse (Task-Ende, Strg+C) kommen als Nachrichten (`notify`), Strg+C nur an den Halter des Unterbrechungs-Handles | ✅ |
+| 12.5 | Taskliste: `ps` in der Shell zeigt alle Tasks — nur wer ein Handle auf die Taskliste hat (die erste Shell), und nur ansehen | ✅ |
 | 13 | Capabilities widerrufen (Caretaker) | |
 | 14 | PCI und virtio-blk: eine Platte als Capability-Objekt | |
 | 15 | Persistenz: orthogonal wie EROS — alle Tasks, Kanäle und Handles überleben einen Neustart | |
@@ -169,4 +170,5 @@ nachvollziehen oder ändern kann.
 | 12 | `cap_at(i)`/`slot_of(h)`: eigene Handles über die Platznummer | VL kann Handles nicht in Puffern speichern (sie würden fälschbar); eine Platznummer gilt nur in der eigenen Tabelle — wie CPtrs in seL4 |
 | 12 | Strg+C an der Eingabezeile der Shell wird verworfen | die Shell wartet dort in `getc` und sieht die Nachricht erst danach; ein altes Strg+C darf den nächsten Job nicht beenden |
 | 12 | Wartekreise (`wait`) werden aufgelöst, sobald niemand mehr bereit ist — unabhängig von anderen Wartenden | die Shell wartet jetzt auf einen Kanal, an den Strg+C gebunden ist; ohne das bliebe ein Kreis für immer hängen |
+| 12.5 | Taskliste als Kernel-Objekt, nur die erste Shell, nur lesen; ein Aufruf liefert einen Schnappschuss | keine globale Prozessliste (keine globalen Namen); ansehen ist ein Recht, beenden bleibt beim Task-Handle |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

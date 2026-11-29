@@ -144,6 +144,8 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
     if (interrupt) {
         // Etappe 12: Strg+C — nur lesen (notify), NICHT weitergeben: es gibt genau einen Zuhörer
         cap_grant(&t->vm->caps, 3, kobj_interrupt(), CAP_R_READ);
+        // Etappe 12.5: alle Tasks ansehen (ps) — ebenfalls nur lesen, nicht weitergeben
+        cap_grant(&t->vm->caps, 4, kobj_tasklist(), CAP_R_READ);
     }
     sched_run();
     // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)

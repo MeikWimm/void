@@ -198,8 +198,8 @@ static const char *const intros[PH_COUNT] = {
         "wartet der Sender; ist sie leer, der Empfänger; gibt es keinen Sender mehr, liefert recv -1.\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
-        "Sie bekommt vom Kernel vier Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog und die\n"
-        "Unterbrechung (Strg+C, nur lesen — sie kann sie nicht weitergeben, es gibt genau einen Zuhörer).\n"
+        "Sie bekommt vom Kernel fünf Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
+        "Unterbrechung (Strg+C) und die Taskliste (ps) — die letzten beiden nur lesen, nicht weitergeben.\n"
         "Startet sie ein Programm, gibt sie ihm nur, was im Befehl steht:\n"
         "    run hello                Konsole zum Schreiben + Uhr (beide mit Weitergaberecht)\n"
         "    run echo +lesen          ... und die Tastatur\n"

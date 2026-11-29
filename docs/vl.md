@@ -93,7 +93,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
 | `size(puffer) -> int` | Größe eines Puffers |
@@ -112,6 +112,7 @@ Kommentare `// ...`.
 | `is_none(h) -> bool` | ist h leer? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
 | `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende) oder Unterbrechung (Strg+C) |
+| `task_list(liste, puffer, max) -> int` | Schnappschuss aller Tasks (64 Bytes pro Task, Aufbau in docs/vbc.md); nur mit der Taskliste |
 | `cap_at(i) -> handle`, `slot_of(h) -> int` | eigenes Handle über seinen Platz in der Handle-Tabelle (leer, wenn dort keins liegt) |
 
 ### Auf mehrere Dinge warten

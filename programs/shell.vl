@@ -1,7 +1,7 @@
 // shell — die Kommandozeile von void, ein ganz normales VL-Programm.
 //
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
-//          3 Unterbrechung (Strg+C; nur die erste Shell hat sie — sonst leer).
+//          3 Unterbrechung (Strg+C), 4 Taskliste (ps) — beide hat nur die erste Shell, sonst leer.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
 // beim Befehl steht:   run NAME [+lesen] [+katalog] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
@@ -29,6 +29,7 @@ buf job_hinten[8];          // 1 = im Hintergrund gestartet
 buf job_name[320];          // 8 x 40 Bytes
 buf job_namelen[8];
 buf ereignis_buf[8];        // eine Ereignis-Nachricht: 8 Bytes Marke
+buf liste[1024];            // ps: Schnappschuss der Taskliste, 64 Bytes pro Task (höchstens 16)
 
 // ---------------------------------------------------------------- Eingabe
 
@@ -131,6 +132,7 @@ fn hilfe(con: handle) {
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
+    print(con, "  ps                         alle Tasks im System (braucht die Taskliste)\n");
     print(con, "  kill N                     Job N beenden\n");
     print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
@@ -292,6 +294,82 @@ fn zahl(a: int, b: int) -> int {
     return z;
 }
 
+// ---------------------------------------------------------------- ps
+
+// Zahl rechtsbündig in einem Feld der Breite w
+fn print_rechts(con: handle, z: int, w: int) {
+    let stellen: int = 1;
+    let rest: int = z;
+    while rest >= 10 {
+        rest = rest / 10;
+        stellen = stellen + 1;
+    }
+    while stellen < w {
+        print(con, " ");
+        stellen = stellen + 1;
+    }
+    print_int(con, z);
+}
+
+fn ps(con: handle, tl: handle) {
+    if kind(tl) != T_TASKLIST {
+        print(con, "  ps: diese Shell hat keine Taskliste (nur die erste Shell bekommt sie)\n");
+        return;
+    }
+    let n: int = task_list(tl, liste, size(liste));
+    print(con, "     ID  von  Zustand                Laufzeit  Anweisungen  Name\n");
+    let i: int = 0;
+    while i < n {
+        let r: ptr = liste + i * 64;
+        print(con, "  ");
+        print_rechts(con, load64(r), 5);
+        print(con, "  ");
+        print_rechts(con, load64(r + 8), 3);
+        print(con, "  ");
+        let st: int = load64(r + 16);
+        let warum: int = load8(r + 24);
+        if st == 1 {
+            print(con, "bereit             ");
+        } else if st == 2 {
+            if warum == 1 {
+                print(con, "wartet auf Taste   ");
+            } else if warum == 2 {
+                print(con, "wartet auf Zeit    ");
+            } else if warum == 3 {
+                print(con, "wartet auf Task    ");
+            } else if warum == 4 {
+                print(con, "wartet beim Senden ");
+            } else {
+                print(con, "wartet auf Nachricht");
+                print(con, "");
+            }
+        } else if st == 3 {
+            print(con, "fertig             ");
+        } else if st == 4 {
+            print(con, "abgebrochen        ");
+        } else {
+            print(con, "beendet (kill)     ");
+        }
+        if warum != 5 || st != 2 {
+            print(con, " ");
+        }
+        print_rechts(con, load64(r + 32) / 1000, 7);
+        print(con, " ms  ");
+        print_rechts(con, load64(r + 40), 11);
+        print(con, "  ");
+        let k: int = 0;
+        while k < 16 && load8(r + 48 + k) != 0 {
+            k = k + 1;
+        }
+        write_bytes(con, r + 48, k);
+        if load8(r + 25) == 1 {
+            print(con, "   <- diese Shell");
+        }
+        print(con, "\n");
+        i = i + 1;
+    }
+}
+
 fn kill_job(con: handle, n: int, pos: int) {
     let a: int = skip_spaces(pos, n);
     let k: int = zahl(a, word_end(a, n));
@@ -414,6 +492,7 @@ fn main() -> int {
     let uhr: handle = cap(1);
     let kat: handle = cap(2);
     let unt: handle = cap_at(3);        // Unterbrechung — nur die erste Shell hat sie
+    let tl: handle = cap_at(4);         // Taskliste (ps) — ebenso
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -445,6 +524,8 @@ fn main() -> int {
             run(con, uhr, kat, ev_rx, ev_tx, n, b);
         } else if str_eq(befehl, "jobs") {
             jobs(con, uhr);
+        } else if str_eq(befehl, "ps") {
+            ps(con, tl);
         } else if str_eq(befehl, "kill") {
             kill_job(con, n, b);
         } else if str_eq(befehl, "rechte") {
@@ -453,6 +534,9 @@ fn main() -> int {
             zeige_rechte(con, kat, "Katalog");
             if kind(unt) == T_INTERRUPT {
                 zeige_rechte(con, unt, "Unterbrechung (Strg+C)");
+            }
+            if kind(tl) == T_TASKLIST {
+                zeige_rechte(con, tl, "Taskliste (ps)");
             }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;

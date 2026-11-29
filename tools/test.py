@@ -545,6 +545,27 @@ def t_strgc(vm):
         raise Failed("die äußere Shell brach ab")
 
 
+@test("ps", "")
+def t_ps(vm):
+    """Etappe 12.5: ps zeigt alle Tasks (Taskliste); eine verschachtelte Shell hat keine."""
+    boot_to_shell(vm)
+    vm.line("run zaehler &")
+    t = vm.line("ps")
+    me = re.search(r"\n +(\d+) +0  bereit +\d+ ms +\d+  shell   <- diese Shell\n", t)
+    if not me:
+        raise Failed("ps zeigt die Shell selbst nicht")
+    if not re.search(r"\n +\d+ +%s  wartet auf Zeit +\d+ ms +\d+  zaehler\n" % me.group(1), t):
+        raise Failed("ps zeigt den Hintergrund-Job (Erzeuger = Shell) nicht")
+    if "Taskliste (ps): lesen" not in vm.line("rechte"):
+        raise Failed("rechte zeigt die Taskliste nicht")
+    vm.send("run shell +lesen +katalog\r")
+    vm.expect(r"void-Shell[^\n]*\nvoid> ", 30)
+    if "ps: diese Shell hat keine Taskliste" not in vm.line("ps"):
+        raise Failed("die verschachtelte Shell hat eine Taskliste")
+    vm.line("ende")
+    vm.expect_not(NO_CRASH)
+
+
 @test("step-q", "step=1")
 def t_step_q(vm):
     """Schritt-Modus mit q: bootet ohne weiteres Anhalten zu Ende."""

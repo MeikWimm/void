@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben") |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -135,6 +135,7 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Kanal (Empfang) | 4 | `handles` | – | Handles in der zuletzt empfangenen Nachricht |
 | Kanal (Empfang) | callh 1 | `take` | i | i-tes Handle der zuletzt empfangenen Nachricht |
 | Kanal (Empfang) | callh 2 | `sender` | – | neues Sendeende |
+| Taskliste | 0 | `task_list` | Adresse, max | Anzahl Einträge: Schnappschuss aller Tasks, 64 Bytes pro Task (siehe unten) |
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.
 Ungesetzte Handle-Locals enthalten es, `cap.none` legt es auf den Stapel. `cap.type` liefert
@@ -156,6 +157,13 @@ Quellen: ein **Task** meldet einmal sein Ende (ist er schon zu Ende: sofort); di
 solange sie gebunden ist, kommt Strg+C (Zeichen 3) nicht mehr bei `getc` an. Pro Quelle eine
 Bindung, ein neues `ev.bind` ersetzt die alte. Ist die Schlange voll, hält der Kernel die Nachricht
 zurück, bis Platz ist. Der Kernel hält einen Verweis auf das Sendeende, solange die Bindung besteht.
+
+**Taskliste** (Etappe 12.5, Typ 8): Es gibt keine globale Prozessliste — nur wer ein Handle auf
+die Taskliste hat (die erste Shell, nur lesen, nicht weitergebbar), sieht alle Tasks. Ein Eintrag:
+Byte 0 ID, 8 ID des Erzeugers (0 = Kernel), 16 Zustand (1 bereit, 2 wartet, 3 fertig, 4 abgebrochen,
+5 beendet), 24 worauf er wartet (1 Taste, 2 Zeit, 3 Task, 4 Senden, 5 Empfangen), 25 = 1 für den
+Aufrufer selbst, 32 Laufzeit in µs, 40 ausgeführte Anweisungen, 48 Name (16 Bytes, ohne `.vbc`).
+Nur ansehen: beenden kann man einen Task weiterhin nur mit seinem eigenen Handle.
 
 **Handles über die Platznummer**: `cap.at` und `cap.slot` erlauben, eigene Handles über ihren Platz in
 der Handle-Tabelle anzusprechen (wie eine CPtr in seL4) — etwa, um sich in einem Puffer zu merken,

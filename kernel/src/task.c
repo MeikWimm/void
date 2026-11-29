@@ -270,6 +270,64 @@ void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag) {
     t->watch_tag = tag;
 }
 
+/* ===== Taskliste (Etappe 12.5) ================================================ */
+
+/*
+ * Es gibt keine globale Prozessliste, die jeder sehen kann — wer sie sehen will,
+ * braucht ein Handle auf dieses Objekt (nur die erste Shell bekommt eins). Und
+ * auch dann nur ANSEHEN: beenden kann man einen Task nur mit seinem eigenen Handle.
+ */
+static struct kobj tasklist_obj = { .type = KOBJ_TASKLIST, .refs = 1, .name = "Taskliste" };
+
+struct kobj *kobj_tasklist(void) {
+    return &tasklist_obj;
+}
+
+static void put64(uint8_t *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) {
+        p[i] = (uint8_t)(v >> (8 * i));
+    }
+}
+
+/*
+ * Schnappschuss aller Tasks in den Speicher des Aufrufers, 64 Bytes pro Task:
+ *    0  ID              8  ID des Erzeugers (0 = Kernel)
+ *   16  Zustand: 1 bereit, 2 wartet, 3 fertig, 4 abgebrochen, 5 beendet (kill)
+ *   24  worauf er wartet: 0 nichts, 1 Taste, 2 Zeit, 3 Task, 4 Senden, 5 Empfangen
+ *   25  1 = das ist der Aufrufer selbst
+ *   32  Laufzeit in µs     40  ausgeführte Anweisungen
+ *   48  Name (16 Bytes, ohne ".vbc", mit Nullen aufgefüllt)
+ * Ein einziger Aufruf: das Bild ist in sich stimmig, auch wenn Tasks kommen und gehen.
+ */
+static uint64_t tasklist_fill(struct vm_task *caller, uint8_t *out, uint64_t max) {
+    uint64_t n = 0;
+    uint64_t now = timer_now_us();
+    for (int i = 0; i < MAX_TASKS && (n + 1) * TASKLIST_RECORD <= max; i++) {
+        struct task *t = &tasks[i];
+        if (t->state == TASK_FREE) {
+            continue;
+        }
+        uint8_t *r = out + n * TASKLIST_RECORD;
+        memset(r, 0, TASKLIST_RECORD);
+        bool live = t->state == TASK_READY || t->state == TASK_BLOCKED;
+        put64(r + 0, (uint64_t)t->id);
+        put64(r + 8, (uint64_t)t->parent);
+        put64(r + 16, t->state == TASK_READY ? 1 : t->state == TASK_BLOCKED ? 2 : t->state == TASK_DONE ? 3
+                    : t->state == TASK_TRAPPED ? 4 : 5);
+        r[24] = t->state == TASK_BLOCKED ? (uint8_t)t->vm->block : 0;   // BLOCK_KEY = 1 ... BLOCK_RECV = 5
+        r[25] = t->vm != NULL && t->vm == caller;
+        put64(r + 32, (live ? now : t->ended_us) - t->started_us);
+        put64(r + 40, live ? t->vm->executed : t->executed);
+        size_t len = strlen(t->name);
+        if (len > 4 && strcmp(t->name + len - 4, ".vbc") == 0) {
+            len -= 4;
+        }
+        memcpy(r + 48, t->name, len < 16 ? len : 16);
+        n++;
+    }
+    return n;
+}
+
 /* ===== Operationen auf Katalog, Programm, Task ============================== */
 
 const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
@@ -330,6 +388,13 @@ const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
     }
     case KOBJ_PROGRAM:
         return "Programm: nur zum Starten (task.spawn)";
+    case KOBJ_TASKLIST:
+        if (op == 0 && n == 2) {                    // task_list(adr, max) -> Anzahl Einträge
+            if (!vm_mem_range(t, a[0], a[1])) return "task_list: Ziel liegt außerhalb des Programmspeichers";
+            *out = tasklist_fill(t, t->mem + a[0], a[1]);
+            return NULL;
+        }
+        return "Taskliste kennt diese Operation nicht";
     default:
         return chan_call(t, e, op, a, n, out);
     }
