@@ -16,8 +16,11 @@
  *   Task           einmal, wenn er endet (ist er schon zu Ende: sofort)
  *   Unterbrechung  bei jedem Strg+C (nur wer ein Handle darauf hat: die Shell)
  *
- * Pro Quelle gibt es höchstens eine Bindung; neues notify ersetzt die alte.
- * Ist die Schlange des Kanals voll, wartet die Nachricht im Kernel, bis Platz ist.
+ * Pro Quelle gibt es höchstens eine Bindung; neues notify ersetzt die alte
+ * (bei einem Task braucht notify deshalb das Schreibrecht, wie kill).
+ * Ist die Schlange des Kanals voll, hält der KANAL bis zu 32 Kernel-Nachrichten
+ * zurück; darüber hinaus werden sie verworfen — das trifft nur diesen Kanal,
+ * nie die Ereignisse anderer Programme.
  */
 
 struct kobj *kobj_interrupt(void);
@@ -25,14 +28,11 @@ struct kobj *kobj_interrupt(void);
 /* notify: Quelle h (Leserecht) an Sendeende tx (Schreibrecht) binden. NULL oder Fehlertext. */
 const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t tag);
 
-/* Nachricht für tx vormerken; übernimmt den Verweis auf tx. */
+/* Nachricht an tx schicken; übernimmt den Verweis auf tx. */
 void event_post(struct kobj *tx, uint64_t tag);
 
 /* Strg+C: an die Bindung schicken. false = niemand hört zu (dann ist es ein normales Zeichen). */
 bool event_interrupt(void);
-
-/* Vorgemerkte Nachrichten zustellen (Scheduler, in jeder Runde). */
-void event_deliver(void);
 
 /* Kann der Kanal hinter diesem Empfangsende von außen geweckt werden (Strg+C)? */
 bool event_external(const struct kobj *rx);

@@ -419,6 +419,7 @@ fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: i
         print(con, "  & und +lesen gehen nicht zusammen: im Hintergrund darf niemand die Tastatur lesen\n");
         return;
     }
+    nachholen(con, uhr, ev_rx);         // fertige Jobs freigeben, ein altes Strg+C verwerfen
     let k: int = freier_job();
     if k == 0 {
         print(con, "  schon 8 Jobs (jobs zeigt sie, kill N beendet einen)\n");
@@ -437,7 +438,6 @@ fn run(con: handle, uhr: handle, kat: handle, ev_rx: handle, ev_tx: handle, n: i
         maske = maske | R_READ;
     }
     let konsole: handle = restrict(con, maske);
-    nachholen(con, uhr, ev_rx);         // ein altes Strg+C soll den neuen Job nicht gleich beenden
     let task: handle = none();
     if katalog {
         task = spawn(programm, konsole, uhr, kat);
@@ -513,6 +513,14 @@ fn main() -> int {
             continue;
         }
         if str_eq(befehl, "ende") {
+            // Hintergrund-Jobs nicht als Waisen zurücklassen (kill nimmt auch ihre Kinder mit)
+            let k: int = 1;
+            while k <= JOBS {
+                if job_get(k) != 0 {
+                    kill(cap_at(job_get(k)));
+                }
+                k = k + 1;
+            }
             print(con, "Shell beendet.\n");
             return 0;
         }

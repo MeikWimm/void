@@ -1,0 +1,28 @@
+// flut — bestellt viele Ereignisse und holt nie eins ab. Früher füllte das eine
+// gemeinsame Liste im Kernel, und Strg+C ging für ALLE verloren. Heute hält jeder Kanal
+// seine Kernel-Nachrichten selbst (bis 32): die Flut trifft nur flut.
+// Handles: 0 Konsole, 1 Uhr, 2 Katalog.   Start: run flut +katalog &
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap(2);
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let t: handle = spawn(open(kat, "hello"), con);
+    _ = wait(t);
+    let i: int = 0;
+    while i < 100 {
+        notify(t, tx, i);        // t ist schon zu Ende: jedes notify schickt sofort eine Nachricht
+        i = i + 1;
+    }
+    print(con, "flut: 100 Ereignisse bestellt, ");
+    print_int(con, pending(rx));
+    print(con, " liegen bereit — ich hole keins ab\n");
+    while true {
+        sleep(uhr, 1000);
+    }
+    return 0;
+}

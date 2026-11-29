@@ -155,8 +155,11 @@ Marke little-endian, keine Handles. So wartet ein Programm mit einem `recv` auf 
 Quellen: ein **Task** meldet einmal sein Ende (ist er schon zu Ende: sofort); die **Unterbrechung**
 (Typ 7, nur die erste Shell hat ein Handle darauf, ohne Weitergaberecht) meldet jedes Strg+C —
 solange sie gebunden ist, kommt Strg+C (Zeichen 3) nicht mehr bei `getc` an. Pro Quelle eine
-Bindung, ein neues `ev.bind` ersetzt die alte. Ist die Schlange voll, hält der Kernel die Nachricht
-zurück, bis Platz ist. Der Kernel hält einen Verweis auf das Sendeende, solange die Bindung besteht.
+Bindung, ein neues `ev.bind` ersetzt die alte — auf einen Task deshalb nur mit Schreibrecht (wie
+`kill`). Ist die Schlange voll, hält der Kanal bis zu 32 Kernel-Nachrichten zusätzlich zurück
+(`pending` zählt sie mit); darüber hinaus werden sie verworfen — das trifft nur diesen Kanal.
+Mehrmals Strg+C ergibt mehrere Nachrichten. Der Kernel hält einen Verweis auf das Sendeende,
+solange die Bindung besteht.
 
 **Taskliste** (Etappe 12.5, Typ 8): Es gibt keine globale Prozessliste — nur wer ein Handle auf
 die Taskliste hat (die erste Shell, nur lesen, nicht weitergebbar), sieht alle Tasks. Ein Eintrag:
@@ -168,6 +171,12 @@ Nur ansehen: beenden kann man einen Task weiterhin nur mit seinem eigenen Handle
 **Handles über die Platznummer**: `cap.at` und `cap.slot` erlauben, eigene Handles über ihren Platz in
 der Handle-Tabelle anzusprechen (wie eine CPtr in seL4) — etwa, um sich in einem Puffer zu merken,
 welcher Task welcher Job ist. Fälschen lässt sich damit nichts: erreichbar ist nur die eigene Tabelle.
+`cap.at` liefert keine Handles einer empfangenen Nachricht, die noch nicht mit `take` abgeholt
+sind; `cap.slot` auf das leere Handle bricht ab ("Handle ist leer").
+
+**Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
+hat — sonst blieben Waisen, die niemand mehr beenden kann. Endet ein Task normal, laufen seine
+Kinder weiter. Endet der Start-Task (die Shell), beendet der Kernel alle übrigen Tasks.
 
 Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
 der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung

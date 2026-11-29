@@ -566,6 +566,41 @@ def t_ps(vm):
     vm.expect_not(NO_CRASH)
 
 
+@test("ereignisse", "")
+def t_ereignisse(vm):
+    """Etappe 12 (Review): Flut von Ereignissen trifft nur den Verursacher; Verklemmung eines Jobs wird
+    erkannt; kill und Strg+C nehmen Kinder mit; ende mit laufendem Hintergrund-Job hängt nicht."""
+    boot_to_shell(vm)
+    vm.line("run flut +katalog &")
+    vm.expect(r"flut: 100 Ereignisse bestellt, (\d+) liegen bereit", 30)
+    vm.send("run endlos\r")
+    vm.expect(r"endlos: rechne ohne Pause", 30)
+    time.sleep(0.3)
+    vm.send("\x03")
+    vm.expect(r"\[endlos abgebrochen \(Strg\+C\)", 30)
+    vm.expect(r"\nvoid> ", 30)
+    # Verklemmung des Vordergrund-Jobs: die Shell wartet dabei auf Strg+C — trotzdem erkannt
+    vm.line("run stau", timeout=60)
+    if not re.search(r"stau\.vbc abgebrochen: Verklemmung", vm.text()) or "[stau abgebrochen" not in vm.text():
+        raise Failed("Verklemmung des Vordergrund-Jobs nicht erkannt")
+    # Strg+C nimmt die Kinder mit: innere Shell mit Hintergrund-Job
+    vm.send("run shell +lesen +katalog\r")
+    vm.expect(r"void-Shell[^\n]*\nvoid> ", 30)
+    vm.line("run endlos &")
+    vm.send("\x03")
+    vm.expect(r"\[shell abgebrochen \(Strg\+C\)", 30)
+    vm.expect(r"\nvoid> ", 30)
+    t = vm.line("ps")
+    if re.search(r"  endlos\n", t[t.rindex("void> ps"):]):
+        raise Failed("endlos lebt als Waise weiter")
+    # ende mit laufenden Hintergrund-Jobs (flut, endlos)
+    vm.line("run endlos &")
+    vm.send("ende\r")
+    vm.expect(r"Shell beendet\.", 30)
+    vm.expect(r"Shell beendet — zurück zur einfachen Eingabe", 30)
+    vm.expect_not(NO_CRASH)
+
+
 @test("step-q", "step=1")
 def t_step_q(vm):
     """Schritt-Modus mit q: bootet ohne weiteres Anhalten zu Ende."""

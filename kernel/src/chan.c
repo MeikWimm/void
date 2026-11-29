@@ -36,13 +36,20 @@ struct msg {
     uint32_t     rights[MSG_HANDLES];
 };
 
+#define KQUEUE 32       // Kernel-Nachrichten (notify), die gerade nicht in die Schlange passen
+
 struct chan {
     struct kobj rx, tx;         // die beiden Enden
     struct msg  q[QUEUE];
     uint32_t    head, count;
+    // Überlauf für Kernel-Nachrichten: gehört zum Kanal — läuft er voll, trifft es nur diesen Kanal
+    uint64_t    ktag[KQUEUE];
+    uint32_t    khead, kcount;
     bool        rx_alive, tx_alive;
     uint64_t    sent, received;
 };
+
+static void kernel_refill(struct chan *c);
 
 static void chan_maybe_free(struct chan *c) {
     if (!c->rx_alive && !c->tx_alive) {
@@ -208,11 +215,12 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         c->head = (c->head + 1) % QUEUE;
         c->count--;
         c->received++;
+        kernel_refill(c);
         *out = len;
         return NULL;
     }
     if (op == 3 && n == 0) {                        // pending() -> wartende Nachrichten
-        *out = c->count;
+        *out = c->count + c->kcount;
         return NULL;
     }
     if (op == 4 && n == 0) {                        // handles() -> Handles in der zuletzt empfangenen
@@ -260,8 +268,46 @@ bool chan_same(const struct kobj *a, const struct kobj *b) {
     return a->type == KOBJ_CHANNEL && b->type == KOBJ_CHANNEL && a->data == b->data;
 }
 
+struct kobj *chan_tx_of(const struct kobj *end) {
+    return &((struct chan *)end->data)->tx;
+}
+
+struct kobj *chan_rx_of(const struct kobj *end) {
+    return &((struct chan *)end->data)->rx;
+}
+
+bool chan_carries(const struct kobj *rx, const struct kobj *o) {
+    const struct chan *c = rx->data;
+    for (uint32_t k = 0; k < c->count; k++) {
+        const struct msg *m = &c->q[(c->head + k) % QUEUE];
+        for (uint8_t i = 0; i < m->nh; i++) {
+            if (m->obj[i] == o) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 bool chan_kernel_alive(const struct kobj *tx) {
     return ((const struct chan *)tx->data)->rx_alive;
+}
+
+/* Zurückgehaltene Kernel-Nachrichten in die Schlange nachrücken lassen, soweit Platz ist */
+static void kernel_refill(struct chan *c) {
+    while (c->count < QUEUE && c->kcount > 0) {
+        uint64_t tag = c->ktag[c->khead];
+        c->khead = (c->khead + 1) % KQUEUE;
+        c->kcount--;
+        struct msg *m = &c->q[(c->head + c->count) % QUEUE];
+        m->len = 8;
+        for (int i = 0; i < 8; i++) {
+            m->data[i] = (uint8_t)(tag >> (8 * i));
+        }
+        m->nh = 0;
+        c->count++;
+        c->sent++;
+    }
 }
 
 int chan_kernel_send(struct kobj *tx, uint64_t tag) {
@@ -269,17 +315,12 @@ int chan_kernel_send(struct kobj *tx, uint64_t tag) {
     if (!c->rx_alive) {
         return -1;
     }
-    if (c->count == QUEUE) {
-        return 1;
+    if (c->kcount == KQUEUE) {
+        return 1;           // dieser Kanal holt seit Langem nichts ab: verwerfen (trifft nur ihn)
     }
-    struct msg *m = &c->q[(c->head + c->count) % QUEUE];
-    m->len = 8;
-    for (int i = 0; i < 8; i++) {
-        m->data[i] = (uint8_t)(tag >> (8 * i));
-    }
-    m->nh = 0;
-    c->count++;
-    c->sent++;
+    c->ktag[(c->khead + c->kcount) % KQUEUE] = tag;
+    c->kcount++;
+    kernel_refill(c);       // hinten anstellen, damit die Reihenfolge erhalten bleibt
     return 0;
 }
 

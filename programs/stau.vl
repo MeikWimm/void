@@ -1,0 +1,18 @@
+// stau — wartet auf eine Nachricht, die nie kommt: es hält selbst das einzige Sendeende.
+// Eine Verklemmung; der Kernel erkennt sie und bricht stau ab — auch während die Shell
+// (auf Strg+C hörend) auf stau wartet.
+// Handles: 0 Konsole.
+
+import "std.vl";
+
+buf post[8];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    print(con, "stau: warte auf mich selbst ...\n");
+    _ = recv(rx, post, size(post));
+    drop(tx);
+    return 0;
+}

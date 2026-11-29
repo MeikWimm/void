@@ -113,7 +113,7 @@ Kommentare `// ...`.
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
 | `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende) oder Unterbrechung (Strg+C) |
 | `task_list(liste, puffer, max) -> int` | Schnappschuss aller Tasks (64 Bytes pro Task, Aufbau in docs/vbc.md); nur mit der Taskliste |
-| `cap_at(i) -> handle`, `slot_of(h) -> int` | eigenes Handle über seinen Platz in der Handle-Tabelle (leer, wenn dort keins liegt) |
+| `cap_at(i) -> handle`, `slot_of(h) -> int` | eigenes Handle über seinen Platz in der Handle-Tabelle (leer, wenn dort keins liegt; `slot_of` auf ein leeres Handle bricht ab) |
 
 ### Auf mehrere Dinge warten
 
@@ -125,8 +125,11 @@ Marke (8 Bytes); ein `recv` wartet auf alles:
 buf ev[8];
 let rx: handle = channel();
 let tx: handle = sender(rx);
-notify(task, tx, 1);                   // Marke 1: task ist zu Ende
-notify(cap_at(3), tx, 0);              // Marke 0: Strg+C (nur die Shell hat Platz 3)
+notify(task, tx, 1);                   // Marke 1: task ist zu Ende (braucht Schreibrecht auf task)
+let unt: handle = cap_at(3);           // Strg+C: nur die erste Shell hat dort die Unterbrechung
+if kind(unt) == T_INTERRUPT {
+    notify(unt, tx, 0);                // Marke 0: Strg+C
+}
 _ = recv(rx, ev, size(ev));
 let marke: int = load64(ev);
 ```

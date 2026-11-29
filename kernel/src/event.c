@@ -19,47 +19,14 @@ struct kobj *kobj_interrupt(void) {
 static struct kobj *intr_tx;
 static uint64_t     intr_tag;
 
-/* Vorgemerkte Nachrichten, die noch nicht in ihren Kanal passten */
-#define PENDING 64
-static struct { struct kobj *tx; uint64_t tag; } pending[PENDING];
-static int npending;
 static struct event_stats st;
 
 void event_post(struct kobj *tx, uint64_t tag) {
     st.posted++;
-    // Zuerst direkt versuchen: meist ist Platz
-    if (npending == 0) {
-        int r = chan_kernel_send(tx, tag);
-        if (r != 1) {
-            st.delivered += r == 0;
-            st.dropped += r != 0;
-            kobj_put(tx);
-            return;
-        }
-    }
-    if (npending == PENDING) {
-        st.dropped++;               // kann nur ein Programm erreichen, das nie abholt
-        kobj_put(tx);
-        return;
-    }
-    pending[npending].tx = tx;
-    pending[npending].tag = tag;
-    npending++;
-}
-
-void event_deliver(void) {
-    int keep = 0;
-    for (int i = 0; i < npending; i++) {
-        int r = chan_kernel_send(pending[i].tx, pending[i].tag);
-        if (r == 1) {
-            pending[keep++] = pending[i];       // immer noch voll: Reihenfolge bleibt erhalten
-            continue;
-        }
-        st.delivered += r == 0;
-        st.dropped += r != 0;                   // Empfangsende gibt es nicht mehr
-        kobj_put(pending[i].tx);
-    }
-    npending = keep;
+    int r = chan_kernel_send(tx, tag);      // passt sie nicht, hält der KANAL sie zurück (bis 32)
+    st.delivered += r == 0;
+    st.dropped += r != 0;
+    kobj_put(tx);
 }
 
 bool event_interrupt(void) {
@@ -74,12 +41,8 @@ bool event_interrupt(void) {
         return false;
     }
     st.interrupts++;
-    TRACE(TC_VM, "Strg+C: als Nachricht (Marke %lu) an den Kanal der Bindung", intr_tag);
-    // Mehrmals Strg+C, bevor jemand abholt: eine Nachricht reicht
-    for (int i = 0; i < npending; i++) {
-        if (pending[i].tx == intr_tx && pending[i].tag == intr_tag) {
-            return true;
-        }
+    if (st.interrupts <= 8) {           // nicht jedes Mal: Strg+C gedrückt halten soll den Trace nicht füllen
+        TRACE(TC_VM, "Strg+C: als Nachricht (Marke %lu) an den Kanal der Bindung", intr_tag);
     }
     kobj_get(intr_tx);
     event_post(intr_tx, intr_tag);
@@ -105,6 +68,11 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
     }
     switch (src->obj->type) {
     case KOBJ_TASK:
+        // Wie kill: wer das Ende eines Tasks bestellt, ersetzt eine frühere Bestellung — das darf
+        // nur, wer den Task auch steuern darf (Schreibrecht), nicht jeder, der ihn nur ansehen darf
+        if ((src->rights & CAP_R_WRITE) == 0) {
+            return "notify: auf einen Task nur mit Schreibrecht (wie kill)";
+        }
         kobj_get(dst->obj);
         task_watch(src->obj, dst->obj, tag);        // übernimmt den Verweis
         return NULL;

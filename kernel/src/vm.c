@@ -1079,7 +1079,13 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         }
         case OP_CAPAT: {            // eigenes Handle über die Platznummer (wie eine CPtr in seL4)
             uint64_t slot = S[t->sp - 1];
-            S[t->sp - 1] = slot < CAP_SLOTS ? cap_from_slot(&t->caps, (uint32_t)slot) : CAP_HANDLE_NONE;
+            cap_handle h = slot < CAP_SLOTS ? cap_from_slot(&t->caps, (uint32_t)slot) : CAP_HANDLE_NONE;
+            for (uint8_t i = 0; i < t->inbox_n; i++) {
+                if (t->inbox[i] == h) {
+                    h = CAP_HANDLE_NONE;    // noch nicht mit take abgeholt: das bleibt take vorbehalten
+                }
+            }
+            S[t->sp - 1] = h;
             break;
         }
         case OP_CAPSLOT: {

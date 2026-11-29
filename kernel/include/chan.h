@@ -15,6 +15,11 @@ int         chan_kernel_send(struct kobj *tx, uint64_t tag);   // 0 zugestellt, 
 bool        chan_kernel_alive(const struct kobj *tx);           // gibt es das Empfangsende noch?
 bool        chan_is_tx(const struct kobj *o);
 bool        chan_same(const struct kobj *a, const struct kobj *b);  // zwei Enden desselben Kanals?
+
+/* Für die Verklemmungs-Analyse (task.c) */
+struct kobj *chan_tx_of(const struct kobj *end);                 // Sendeende-Objekt des Kanals
+struct kobj *chan_rx_of(const struct kobj *end);                 // Empfangsende-Objekt des Kanals
+bool         chan_carries(const struct kobj *rx, const struct kobj *o);  // trägt eine wartende Nachricht o?
 cap_handle  chan_new(struct vm_task *t, const char **err);         // Empfangsende eines neuen Kanals
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
                       uint8_t n, uint64_t *result);    // result: 0 gesendet, -1 niemand empfängt

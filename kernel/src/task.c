@@ -14,6 +14,8 @@
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
 static struct task tasks[MAX_TASKS];
+static int  stop_id;        // sched_run(id): der Start-Task — endet er, endet alles
+static bool stop_done;
 static int next_id = 1;
 static struct task_record history[TASK_HISTORY];
 static size_t nhistory;
@@ -192,6 +194,9 @@ static void task_finish(struct task *t, enum task_state how) {
         t->prog = NULL;
     }
     record(t);
+    if (t->id == stop_id) {
+        stop_done = true;
+    }
     TRACE(TC_VM, "Task %lu beendet (Zustand %lu, Exit-Code %ld)", (uint64_t)t->id, (uint64_t)how,
           (uint64_t)t->exit_code);
     if (t->watch_tx != NULL) {          // notify: Bescheid geben (der Verweis geht an die Nachricht)
@@ -328,6 +333,25 @@ static uint64_t tasklist_fill(struct vm_task *caller, uint8_t *out, uint64_t max
     return n;
 }
 
+/*
+ * kill beendet einen Task UND alles, was er (direkt oder indirekt) gestartet hat. Sonst
+ * blieben Waisen zurück, die niemand mehr beenden kann: nur der Erzeuger hatte ihr Handle.
+ */
+static void kill_tree(struct task *k, const struct vm_task *self, int by) {
+    if (k->vm == self) {
+        return;                 // wer einen Vorfahren beendet, überlebt selbst samt seinen Kindern (er läuft ja gerade)
+    }
+    int id = k->id;
+    ksnprintf(k->trap, sizeof k->trap, "beendet von Task %d", by);
+    task_finish(k, TASK_KILLED);
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *c = &tasks[i];
+        if (c->parent == id && (c->state == TASK_READY || c->state == TASK_BLOCKED)) {
+            kill_tree(c, self, by);     // Tiefe höchstens MAX_TASKS
+        }
+    }
+}
+
 /* ===== Operationen auf Katalog, Programm, Task ============================== */
 
 const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
@@ -377,9 +401,7 @@ const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
                 return "kill: ein Task kann sich nicht selbst beenden (dafür gibt es return)";
             }
             if (!done) {
-                ksnprintf(k->trap, sizeof k->trap, "beendet von Task %d",
-                          t->owner ? ((struct task *)t->owner)->id : 0);
-                task_finish(k, TASK_KILLED);
+                kill_tree(k, t, t->owner ? ((struct task *)t->owner)->id : 0);
             }
             *out = 0;
             return NULL;
@@ -444,25 +466,117 @@ static bool wakeable(struct task *t) {
 }
 
 /* Warten alle blockierten Tasks nur auf andere Tasks oder Kanäle? Dann kann nichts sie wecken. */
-static bool deadlocked(void) {
-    bool blocked = false;
+/*
+ * Verklemmung: Wer kann einen wartenden Task noch wecken? Eine kleine Lebendigkeits-Analyse:
+ *
+ *   lebendig  = bereit, wartet auf Taste oder Zeit, oder wartet auf einen Kanal mit Strg+C-Bindung
+ *   dazu (bis sich nichts mehr ändert) jeder Wartende, dessen Gegenstück ein LEBENDIGER Task hat:
+ *     recv  auf Kanal C   jemand hält ein Sendeende von C (auch in einer wartenden Nachricht,
+ *                         deren Empfangsende er hält) — oder sein Ende ist per notify an C gebunden
+ *     send  auf Kanal C   jemand hält das Empfangsende von C
+ *     wait  auf Task K    K ist lebendig
+ *
+ * Wer übrig bleibt, wartet für immer — egal, was die anderen tun. Ein Task, der nur schläft, hilft
+ * dem nicht (er hält ja kein Sendeende). Handles sind das Einzige, womit man jemanden wecken kann:
+ * deshalb lässt sich das so genau sagen.
+ */
+static bool external(struct task *t) {
+    return t->vm->block == BLOCK_RECV && event_external(t->vm->block_obj);
+}
+
+static bool caps_hold(const struct task *w, const struct kobj *o) {
+    for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+        const struct kobj *x = w->vm->caps.e[s].obj;
+        if (x == o) {
+            return true;
+        }
+        // ein Handle in einer wartenden Nachricht, die w abholen kann
+        if (x != NULL && x->type == KOBJ_CHANNEL && x == chan_rx_of(x) && chan_carries(x, o)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_live_state(const struct task *t) {
+    return t->state == TASK_READY || t->state == TASK_BLOCKED;
+}
+
+/* Kann ein Task aus "helpers" (Bitmaske) den blockierten Task b wecken? self_ok: b selbst zählt mit */
+static bool can_wake(struct task *b, const bool *helpers, bool self_ok) {
+    struct kobj *o = b->vm->block_obj;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *w = &tasks[i];
+        if (!helpers[i] || (w == b && !self_ok) || !is_live_state(w)) {
+            continue;
+        }
+        switch (b->vm->block) {
+        case BLOCK_WAIT:
+            if (o == &w->obj) return true;
+            break;
+        case BLOCK_RECV:
+            if (caps_hold(w, chan_tx_of(o))) return true;
+            if (w->watch_tx != NULL && chan_same(w->watch_tx, o)) return true;
+            break;
+        case BLOCK_SEND:
+            if (caps_hold(w, chan_rx_of(o))) return true;
+            break;
+        default:
+            return true;    // Taste, Zeit: von außen
+        }
+    }
+    return false;
+}
+
+/* Rückgabe: true, wenn Tasks abgebrochen wurden */
+static bool resolve_deadlock(void) {
+    bool live[MAX_TASKS], dead[MAX_TASKS];
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *t = &tasks[i];
-        if (t->state == TASK_READY) {
-            return false;
-        }
-        if (t->state == TASK_BLOCKED) {
-            blocked = true;
-            if (t->vm->block == BLOCK_KEY || t->vm->block == BLOCK_TIME) {
-                return false;
-            }
-            // Kanal, an den Strg+C gebunden ist: den kann der Mensch an der Tastatur wecken
-            if (t->vm->block == BLOCK_RECV && event_external(t->vm->block_obj)) {
-                return false;
+        live[i] = t->state == TASK_READY ||
+                  (t->state == TASK_BLOCKED && (t->vm->block == BLOCK_KEY || t->vm->block == BLOCK_TIME ||
+                                                external(t)));
+    }
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (int i = 0; i < MAX_TASKS; i++) {
+            if (tasks[i].state == TASK_BLOCKED && !live[i] && can_wake(&tasks[i], live, false)) {
+                live[i] = changed = true;
             }
         }
     }
-    return blocked;
+    bool any = false;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        dead[i] = tasks[i].state == TASK_BLOCKED && !live[i];
+        any |= dead[i];
+    }
+    if (!any) {
+        return false;
+    }
+    // Abbrechen, wer auch nicht aufwacht, wenn die anderen Verklemmten enden (deren Handles schließen
+    // sich dann — recv liefert -1, wait kehrt zurück). Gibt es so keinen, den jüngsten: dann neu prüfen.
+    bool victim[MAX_TASKS];
+    int nv = 0, youngest = -1;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        victim[i] = dead[i] && !can_wake(&tasks[i], dead, false);
+        nv += victim[i];
+        if (dead[i] && (youngest < 0 || tasks[i].id > tasks[youngest].id)) {
+            youngest = i;
+        }
+    }
+    if (nv == 0) {
+        victim[youngest] = true;
+    }
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (victim[i]) {
+            struct task *b = &tasks[i];
+            kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: Verklemmung — niemand kann ihn mehr wecken]"
+                    ANSI_RESET "\n", b->id, b->name);
+            b->vm->trap = "Verklemmung: niemand kann ihn mehr wecken";
+            task_finish(b, TASK_TRAPPED);
+        }
+    }
+    return true;
 }
 
 /*
@@ -497,11 +611,29 @@ static bool break_wait_cycles(void) {
     return any;
 }
 
-void sched_run(void) {
+void sched_run(int first) {
+    stop_id = first;
+    stop_done = false;
     int cur = -1;
     for (;;) {
         input_poll();       // auch wenn keiner liest: nur so sieht der Kernel Strg+C
-        event_deliver();    // Kernel-Nachrichten, die beim letzten Mal nicht in ihren Kanal passten
+        if (stop_id != 0 && stop_done) {
+            // Der Start-Task (die Shell) ist zu Ende: alles, was noch läuft, gehört niemandem mehr
+            int n = 0;
+            for (int i = 0; i < MAX_TASKS; i++) {
+                struct task *b = &tasks[i];
+                if (b->state == TASK_READY || b->state == TASK_BLOCKED) {
+                    ksnprintf(b->trap, sizeof b->trap, "Start-Task %d ist zu Ende", stop_id);
+                    task_finish(b, TASK_KILLED);
+                    n++;
+                }
+            }
+            if (n > 0) {
+                kprintf(ANSI_YELLOW "[%d Task(s) beendet: ihr Start-Task %d ist zu Ende]" ANSI_RESET "\n",
+                        n, stop_id);
+            }
+            stop_id = 0;
+        }
         bool any = false;
         // Blockierte prüfen: ist ihre Bedingung erfüllt?
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -532,25 +664,13 @@ void sched_run(void) {
         if (t == NULL && break_wait_cycles()) {
             continue;
         }
-        if (t == NULL && deadlocked()) {
-            // Niemand wartet auf Taste, Zeit oder Strg+C, alle warten auf Kanäle (Wartekreise sind
-            // schon aufgelöst): das löst sich nie. Die abbrechen, die an Kanälen hängen — wer auf
-            // deren Ende wartet, wacht dann auf.
-            for (int i = 0; i < MAX_TASKS; i++) {
-                struct task *b = &tasks[i];
-                if (b->state == TASK_BLOCKED && b->vm->block != BLOCK_WAIT) {
-                    kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: Verklemmung — alle Tasks warten aufeinander]"
-                            ANSI_RESET "\n", b->id, b->name);
-                    b->vm->trap = "Verklemmung: alle Tasks warten aufeinander";
-                    task_finish(b, TASK_TRAPPED);
-                }
-            }
+        if (t == NULL && resolve_deadlock()) {
             continue;
         }
         if (t == NULL) {
-            // Alle warten: schlafen bis zum nächsten Interrupt (Timer, Taste) — ohne verlorenes Aufwachen
-            // Nur nach Eingaben sehen, wenn jemand darauf wartet — sonst bliebe ein Zeichen in
-            // input.c hängen, statt im Puffer der Hardware auf seinen Leser zu warten.
+            // Alle warten: schlafen bis zum nächsten Interrupt (Timer, Taste) — ohne verlorenes Aufwachen.
+            // Liegen Zeichen im Ring und wartet jemand auf eine Taste, gleich weiter statt zu schlafen
+            // (liest niemand, bleiben die Zeichen im Ring, bis jemand liest — kein Grund wachzubleiben).
             bool key_wanted = false;
             for (int i = 0; i < MAX_TASKS; i++) {
                 key_wanted |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY;

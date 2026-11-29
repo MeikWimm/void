@@ -147,7 +147,7 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         // Etappe 12.5: alle Tasks ansehen (ps) — ebenfalls nur lesen, nicht weitergeben
         cap_grant(&t->vm->caps, 4, kobj_tasklist(), CAP_R_READ);
     }
-    sched_run();
+    sched_run(id);
     // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)
     for (size_t i = task_history_count(); i-- > 0;) {
         if (task_history(i)->id == id) {

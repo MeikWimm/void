@@ -58,7 +58,7 @@ struct task *task_create(struct kobj *prog, int parent);
 
 /* Scheduler: läuft, bis kein Task mehr bereit oder blockiert ist. Der Timer-Interrupt setzt
    dafür nur vm_preempt (timer.c) — gewechselt wird hier, zwischen zwei Anweisungen. */
-void        sched_run(void);
+void        sched_run(int first);   // first: Start-Task — endet er, beendet der Kernel alle übrigen
 
 /* Für Schritt-Modus und Viewer: Verlauf aller Tasks seit dem Start */
 #define TASK_HISTORY 32

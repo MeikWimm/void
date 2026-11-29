@@ -150,6 +150,7 @@ nachvollziehen oder ändern kann.
 | 8 | Empfangsenden reisen nicht in Nachrichten; stirbt ein Empfangsende, werden seine Nachrichten verworfen | verhindert Referenzkreise, die nie freigegeben würden (Review-Fund) |
 | 8 | Fehler beim Senden/Empfangen sind Rückgabewerte, kein Abbruch | ein Auftraggeber darf einen Dienst nicht zum Absturz bringen können (Review-Fund) |
 | 8 | Verklemmung (alle warten aufeinander) bricht die beteiligten Tasks ab | sonst stünde der Rechner still |
+| 12 | Verklemmung per Lebendigkeits-Analyse: wach bleibt nur, wessen Gegenstück (Sendeende, Empfangsende, Task, notify) ein lebendiger Task hält | Handles sind das Einzige, womit man jemanden wecken kann — deshalb lässt sich genau sagen, wer für immer wartet; ein schlafender Task verhindert die Erkennung nicht mehr |
 | 11 | Bei einer Verklemmung nur aus Wartekreisen (`wait`) nur die Tasks *im* Kreis abbrechen; `wait` auf sich selbst ist ein Fehler | vorher traf es alle Wartenden — auch die Shell, die nur auf ihr Kind wartete (Test-Fund) |
 | 5 | Ausgabe kostet Budget: 1 Anweisung pro Byte | eine Schleife mit großen Ausgaben flutet sonst die Konsole (Review-Fund) |
 | 8 | Kanal = zwei Objekte (Empfangs- und Sendeende) | "keine Sender mehr" ist dann einfach "Sendeende hat keine Verweise mehr" |
@@ -169,6 +170,9 @@ nachvollziehen oder ändern kann.
 | 12 | Der Scheduler holt in jeder Runde die Eingaben ab (Ring in `input.c`) | sonst sähe der Kernel Strg+C nicht, solange ein Programm in einer Endlosschleife hängt |
 | 12 | `cap_at(i)`/`slot_of(h)`: eigene Handles über die Platznummer | VL kann Handles nicht in Puffern speichern (sie würden fälschbar); eine Platznummer gilt nur in der eigenen Tabelle — wie CPtrs in seL4 |
 | 12 | Strg+C an der Eingabezeile der Shell wird verworfen | die Shell wartet dort in `getc` und sieht die Nachricht erst danach; ein altes Strg+C darf den nächsten Job nicht beenden |
-| 12 | Wartekreise (`wait`) werden aufgelöst, sobald niemand mehr bereit ist — unabhängig von anderen Wartenden | die Shell wartet jetzt auf einen Kanal, an den Strg+C gebunden ist; ohne das bliebe ein Kreis für immer hängen |
+| 12 | Verklemmungen werden aufgelöst, auch während die Shell (auf Strg+C) wartet; verschont wird, wen ein `notify` noch wecken wird | die Shell wartet jetzt auf einen Kanal, an den Strg+C gebunden ist; ohne das blieben Wartekreise und Kanal-Verklemmungen ihrer Jobs für immer hängen |
 | 12.5 | Taskliste als Kernel-Objekt, nur die erste Shell, nur lesen; ein Aufruf liefert einen Schnappschuss | keine globale Prozessliste (keine globalen Namen); ansehen ist ein Recht, beenden bleibt beim Task-Handle |
+| 12 | Zurückgehaltene Kernel-Nachrichten liegen im Kanal selbst (bis 32), nicht in einer Liste des Kernels | ein Programm, das nie abholt, konnte sonst eine gemeinsame Liste füllen und Strg+C für alle abschalten (Review-Fund) |
+| 12 | `kill` beendet den Task samt allem, was er gestartet hat; endet der Start-Task, beendet der Kernel den Rest | ohne Erzeuger kann niemand Waisen mehr beenden — `ende` mit laufendem Hintergrund-Job hing sonst (Review-Fund) |
+| 12 | `notify` auf einen Task braucht das Schreibrecht | eine neue Bindung ersetzt die alte; wer nur zusehen darf, soll fremde Bestellungen nicht löschen können |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |
