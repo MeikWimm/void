@@ -71,9 +71,14 @@ def parse_string(s):
         c = body[i]
         if c == "\\":
             i += 1
+            if i >= len(body):
+                raise AsmError("Escape \\ am Ende der Zeichenkette")
             e = body[i]
             if e == "x":
-                out.append(int(body[i + 1:i + 3], 16))
+                hx = body[i + 1:i + 3]
+                if not re.fullmatch(r"[0-9a-fA-F]{2}", hx):
+                    raise AsmError("\\x braucht genau zwei Hex-Ziffern: \\x%s" % hx)
+                out.append(int(hx, 16))
                 i += 2
             else:
                 esc = {"n": b"\n", "t": b"\t", "r": b"\r", "b": b"\b", "\\": b"\\", '"': b'"', "'": b"'", "0": b"\0"}

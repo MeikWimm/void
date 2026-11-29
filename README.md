@@ -129,6 +129,7 @@ nachvollziehen oder ändern kann.
 | 7 | Blockierende Operationen wiederholen die Anweisung nach dem Aufwachen | der Stapel bleibt unverändert, kein "halb ausgeführter" Befehl |
 | 7 | Tasks bekommen Programme nur über ein Katalog-Handle | wer keinen Katalog bekommt, kann nichts starten |
 | 9 | Shell ohne Sonderrechte; Rechte für gestartete Programme stehen im Befehl | macht sichtbar, was ein Programm darf — Standard ist "nur schreiben + Uhr" |
+| 9 | Kernel startet die Shell neu, wenn sie abbricht | `open`/`spawn` brechen bei Fehlern den Aufrufer ab — die Shell soll das überleben |
 | 9 | Ausgaben mehrerer Tasks dürfen sich mischen | keine Konsolen-Sperre; zeigt die Präemption ehrlich |
 | 8 | Empfangsenden reisen nicht in Nachrichten; stirbt ein Empfangsende, werden seine Nachrichten verworfen | verhindert Referenzkreise, die nie freigegeben würden (Review-Fund) |
 | 8 | Fehler beim Senden/Empfangen sind Rückgabewerte, kein Abbruch | ein Auftraggeber darf einen Dienst nicht zum Absturz bringen können (Review-Fund) |

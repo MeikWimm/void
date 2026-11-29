@@ -140,6 +140,9 @@ static void put_codepoint(uint32_t cp) {
     case '\b':
         if (con.col > 0) {
             con.col--;
+        } else if (con.row > 0) {
+            con.row--;                  // über einen Zeilenumbruch zurück ans Ende der vorigen Zeile
+            con.col = con.cols - 1;
         }
         return;
     }

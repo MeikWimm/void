@@ -3,7 +3,7 @@
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
 // beim Befehl steht:   run NAME [+lesen] [+katalog]
-//   immer:      Konsole (nur schreiben) und Uhr
+//   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
 //   +lesen      die Konsole zusätzlich mit Leserecht (Tastatur)
 //   +katalog    den Katalog — damit darf das Programm selbst Programme starten
 
@@ -43,8 +43,26 @@ fn put_utf8(n: int, c: int) -> int {
 // Eine Zeile lesen (mit Rücktaste), Rückgabe: Länge in Bytes
 fn read_line(con: handle) -> int {
     let n: int = 0;
+    let esc: int = 0;       // 1 nach ESC, 2 in einer Steuerfolge ESC [ ... (Pfeiltasten usw.)
     while true {
         let c: int = getc(con);
+        if c == 27 {
+            esc = 1;
+            continue;
+        }
+        if esc == 1 {
+            esc = 0;
+            if c == '[' {
+                esc = 2;
+                continue;
+            }
+        }
+        if esc == 2 {
+            if c >= 0x40 && c <= 0x7E {
+                esc = 0;        // letztes Zeichen der Steuerfolge
+            }
+            continue;
+        }
         if c == '\n' {
             print(con, "\n");
             return n;
@@ -58,7 +76,7 @@ fn read_line(con: handle) -> int {
                 }
                 print(con, "\b \b");
             }
-        } else if c >= 32 && c < 0x10000 {
+        } else if c >= 32 && c != 127 && !(c >= 0x80 && c < 0xA0) && !(c >= 0xD800 && c < 0xE000) && c < 0x10000 {
             let neu: int = put_utf8(n, c);
             write_bytes(con, zeile + n, neu - n);
             n = neu;
@@ -92,6 +110,7 @@ fn hilfe(con: handle) {
     print(con, "  ls                         Programme im Katalog\n");
     print(con, "  run NAME [+lesen] [+katalog]  Programm starten und warten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten\n");
+    print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
@@ -149,7 +168,7 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
         return;
     }
     let prog: str = text(zeile + a, b - a);
-    if !gibt_es(kat, prog) {
+    if b - a > 40 || !gibt_es(kat, prog) {
         print(con, "  gibt es nicht: ");
         print(con, prog);
         print(con, " (ls zeigt alle)\n");

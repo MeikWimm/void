@@ -268,7 +268,10 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
         static char err[96];
         struct kobj *p = program_open(name, err, sizeof err);
         if (p == NULL) {
-            return err;
+            // klarstellen, dass das GEÖFFNETE Programm kaputt ist, nicht der Aufrufer
+            static char msg[160];
+            ksnprintf(msg, sizeof msg, "open %s: %s", name, err);
+            return msg;
         }
         *out = cap_install(&t->caps, p, CAP_R_READ | CAP_R_TRANSFER);
         if (*out == CAP_HANDLE_NONE) {

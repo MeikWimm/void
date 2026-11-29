@@ -187,10 +187,11 @@ static const char *const intros[PH_COUNT] = {
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
         "Sie bekommt vom Kernel drei Handles: Konsole (lesen, schreiben, weitergeben), Uhr und Katalog.\n"
         "Startet sie ein Programm, gibt sie ihm nur, was im Befehl steht:\n"
-        "    run hello                Konsole nur zum Schreiben + Uhr\n"
+        "    run hello                Konsole zum Schreiben + Uhr (beide mit Weitergaberecht)\n"
         "    run echo +lesen          ... und die Tastatur\n"
         "    run tasks +katalog       ... und den Katalog: das Programm darf selbst Programme starten\n"
-        "Fehlt ein Recht, scheitert das Programm — nicht der Kernel und nicht die Shell. \"hilfe\" zeigt alles.\n",
+        "Fehlt ein Recht, scheitert das Programm — nicht der Kernel. Bricht die Shell selbst ab, startet\n"
+        "der Kernel sie neu. \"hilfe\" zeigt alles.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis zur Shell: CPU, Speicher, Interrupts, Zeit, Eingabe, die VM\n"
         "mit Verifier, Capabilities, Tasks ohne fork und Nachrichten. Ab hier gehört der Rechner der Shell.\n",

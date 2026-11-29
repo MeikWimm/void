@@ -2,3 +2,5 @@ build/
 limine/
 *.o
 *.d
+__pycache__/
+*.pyc
