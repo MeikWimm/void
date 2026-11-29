@@ -52,6 +52,10 @@ fn main() -> int {
     print_int(con, n - 16);
     print(con, " der Platte\n");
 
+    if (rights(platte) & R_WRITE) == 0 {
+        print(con, "  platte: die Platte ist schreibgeschützt — Zähler und Gruß fallen aus\n");
+        return 0;
+    }
     // Startzähler in Sektor 1: lesen, eins weiter, zurückschreiben
     if disk_read(wiese, 1, zaehler, 1) != 1 {
         print(con, "  platte: Sektor 1 nicht lesbar\n");

@@ -143,6 +143,7 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Platte | 0 | `size` | – | Sektoren (à 512 Bytes) in diesem Ausschnitt; braucht kein Recht |
 | Platte | 1 | `read` | Sektor, Adresse, n | gelesene Sektoren: höchstens 8 (4 KiB) pro Aufruf und nur bis zum Ende des Ausschnitts; -1 = Sektor liegt außerhalb, -2 = Gerätefehler (wartet; braucht Leserecht) |
 | Platte | 2 | `write` | Sektor, Adresse, n | geschriebene Sektoren, sonst wie `read` (braucht Schreibrecht; schreibgeschützte Platte: -2) |
+| Platte | 3 | `flush` | – | 0, wenn der Schreibcache des Geräts geleert ist (erst dann übersteht das Geschriebene auch einen Stromausfall); -2 Fehler (braucht Schreibrecht) |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.

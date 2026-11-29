@@ -18,6 +18,7 @@
  *   op 1  read(sektor, adr, n)    -> gelesene Sektoren (höchstens 8 = 4 KiB pro Aufruf),
  *                                    -1 = Sektor liegt außerhalb, -2 = Gerätefehler    (lesen)
  *   op 2  write(sektor, adr, n)   -> geschriebene Sektoren, -1, -2 wie oben           (schreiben)
+ *   op 3  flush()                 -> 0; der Schreibcache des Geräts ist geleert (-2 = Fehler) (schreiben)
  *   callh 0  slice(erster, anzahl) -> Handle auf den Ausschnitt
  *
  * Der Task schläft, solange das Gerät arbeitet; andere laufen weiter.

@@ -1035,7 +1035,8 @@ static void page_pci(void) {
     }
     struct blk_dev *b = blk_get(0);
     section("virtio-blk, Platte 0");
-    kprintf("  %lu Sektoren à 512 Byte%s; Warteschlange %u Einträge, %d Aufträge gleichzeitig\n",
+    kprintf("  %lu Sektoren à 512 Byte%s; Warteschlange %u Einträge, %d Aufträge gleichzeitig (einer davon\n"
+            "  nur für den Kernel); wer keinen Platz bekommt, stellt sich an\n",
             blk_sectors(b), blk_readonly(b) ? ", schreibgeschützt" : "", blk_queue_size(b), BLK_SLOTS);
     kprintf("  Interrupt: %s; Schreibcache leeren (flush): %s\n",
             blk_uses_msix(b) ? "MSI-X -> Vektor 0x58" : "keiner, der Scheduler fragt ab",

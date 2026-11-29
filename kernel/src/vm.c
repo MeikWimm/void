@@ -672,7 +672,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 ? CAP_R_READ : RIGHTS_UNKNOWN;     // recv, pending, handles
     case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
     case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
-    case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write
+    case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 || op == 3 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write, flush
     default:           return RIGHTS_UNKNOWN;
     }
 }

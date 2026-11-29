@@ -115,7 +115,7 @@ struct blk_slot {
 struct blk_dev {
     struct pci_device *pci;
     volatile uint8_t  *common, *notify, *isr, *cfg;
-    uint32_t           notify_mult;
+    uint32_t           notify_mult, notify_len;
     uint16_t           qsize, notify_off;
     uint8_t           *ring;            // die eine Seite von oben
     uint64_t           ring_phys;
@@ -131,11 +131,22 @@ struct blk_dev {
     uint8_t            vector;
     struct blk_slot    slots[BLK_SLOTS];
     struct blk_stats   stats;
+    // Wer auf einen freien Platz wartet, in der Reihenfolge des Ankommens — sonst könnte einer
+    // immer wieder leer ausgehen, weil ein anderer im selben Durchlauf schneller war
+    void              *waiters[BLK_WAITERS];
+    uint32_t           nwaiters;
 };
 
 static struct blk_dev devs[BLK_MAX];
 static uint32_t ndevs;
 static const char *init_error;
+
+/* Der letzte Platz gehört dem Kernel (blk_rw_sync): sonst könnten sieben Tasks mit fertigen, noch nicht
+   abgeholten Aufträgen alle Plätze halten, während der Kernel aktiv wartet — und sie kämen nie dran. */
+#define KERNEL_SLOT (BLK_SLOTS - 1)
+#define KERNEL_OWNER ((void *)&devs)
+
+
 
 #define VEC_DISK_BASE 0x58      // ein Vektor pro Platte (0x50 benutzt der Selbsttest intpanic)
 
@@ -185,7 +196,9 @@ static void blk_irq(struct interrupt_frame *f) {
 static const char *setup(struct blk_dev *d, struct pci_device *p) {
     d->pci = p;
     // Die Register-Fenster suchen
-    for (uint8_t cap = pci_find_cap(p, PCI_CAP_VENDOR, 0); cap; cap = pci_find_cap(p, PCI_CAP_VENDOR, cap)) {
+    int guard = 0;          // eine kaputte Liste könnte im Kreis laufen
+    for (uint8_t cap = pci_find_cap(p, PCI_CAP_VENDOR, 0); cap && guard < 48;
+         cap = pci_find_cap(p, PCI_CAP_VENDOR, cap), guard++) {
         uint8_t type = pci_read8(p, cap + 3);
         uint32_t len = 0;
         if (type == CFG_COMMON && d->common == NULL) {
@@ -194,6 +207,7 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
         } else if (type == CFG_NOTIFY && d->notify == NULL) {
             d->notify = map_cap(p, cap, &len);
             d->notify_mult = pci_read32(p, cap + 16);
+            d->notify_len = len;
         } else if (type == CFG_ISR && d->isr == NULL) {
             d->isr = map_cap(p, cap, NULL);
         } else if (type == CFG_DEVICE && d->cfg == NULL) {
@@ -242,8 +256,8 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
         return "Gerät hat keine Warteschlange 0";
     }
     d->qsize = max < QSIZE ? max : QSIZE;
-    if (d->qsize < 3 || (d->qsize & (d->qsize - 1)) != 0) {
-        return "Warteschlange zu klein";
+    if (d->qsize < 3 * BLK_SLOTS || (d->qsize & (d->qsize - 1)) != 0) {     // 3 Deskriptoren je Platz
+        return "Warteschlange zu klein (weniger als 24 Einträge)";
     }
     w16(d->common, C_QSIZE, d->qsize);
     d->ring_phys = pmm_alloc_zero();
@@ -257,14 +271,8 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
     d->hdr = (struct blk_req *)(d->ring + OFF_HDR);
     d->status = d->ring + OFF_STATUS;
     d->avail->flags = 0;            // ja, bitte Interrupts
-    uint32_t nslots = d->qsize / 3 < BLK_SLOTS ? d->qsize / 3 : BLK_SLOTS;
     for (uint32_t s = 0; s < BLK_SLOTS; s++) {
         struct blk_slot *sl = &d->slots[s];
-        if (s >= nslots) {
-            sl->state = SLOT_BUSY;  // gibt es nicht (Warteschlange zu kurz): nie frei
-            sl->orphan = false;
-            continue;
-        }
         sl->buf_phys = pmm_alloc_zero();
         if (sl->buf_phys == 0) {
             return "kein Speicher für die Puffer";
@@ -281,6 +289,9 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
     w64(d->common, C_QDRIVER, d->ring_phys + OFF_AVAIL);
     w64(d->common, C_QDEVICE, d->ring_phys + OFF_USED);
     d->notify_off = r16(d->common, C_QNOTIFYOFF);
+    if ((uint64_t)d->notify_off * d->notify_mult + 2 > d->notify_len) {
+        return "Notify-Register liegt außerhalb seines Fensters";
+    }
 
     // 5. Interrupt: MSI-X Eintrag 0 -> unser Vektor; das Gerät muss den Eintrag annehmen
     d->vector = (uint8_t)(VEC_DISK_BASE + (d - devs));
@@ -306,7 +317,7 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
     // 7. Los
     w8(d->common, C_STATUS, S_ACKNOWLEDGE | S_DRIVER | S_FEATURES_OK | S_DRIVER_OK);
     TRACE(TC_DEV, "virtio-blk: %lu Sektoren, Warteschlange %lu, %lu Plätze, Notify-Offset %lu",
-          d->sectors, (uint64_t)d->qsize, (uint64_t)nslots, (uint64_t)d->notify_off * d->notify_mult);
+          d->sectors, (uint64_t)d->qsize, (uint64_t)BLK_SLOTS, (uint64_t)d->notify_off * d->notify_mult);
     return NULL;
 }
 
@@ -323,6 +334,7 @@ void blk_init(void) {
             if (d->common != NULL) {
                 w8(d->common, C_STATUS, S_FAILED);
             }
+            pci_write16(p, 0x04, pci_read16(p, 0x04) & ~(1 << 2));  // kein DMA mehr (Seiten bleiben liegen)
             init_error = err;
             TRACE(TC_DEV, "virtio-blk %02lx:%02lx.%lx nicht in Betrieb", (uint64_t)p->bus, (uint64_t)p->dev,
                   (uint64_t)p->fn);
@@ -378,9 +390,29 @@ void blk_poll(struct blk_dev *d) {
     irq_restore(f);
 }
 
-bool blk_slot_available(struct blk_dev *d) {
+static int waiter_pos(const struct blk_dev *d, const void *owner) {
+    for (uint32_t i = 0; i < d->nwaiters; i++) {
+        if (d->waiters[i] == owner) {
+            return (int)i;
+        }
+    }
+    return -1;
+}
+
+static void waiter_remove(struct blk_dev *d, uint32_t i) {
+    for (; i + 1 < d->nwaiters; i++) {
+        d->waiters[i] = d->waiters[i + 1];
+    }
+    d->nwaiters--;
+}
+
+/* Darf owner jetzt einen Auftrag abschicken? Ein Platz frei und niemand wartet schon länger. */
+bool blk_slot_available(struct blk_dev *d, const void *owner) {
     blk_poll(d);
-    for (uint32_t s = 0; s < BLK_SLOTS; s++) {
+    if (d->nwaiters > 0 && d->waiters[0] != owner) {
+        return false;
+    }
+    for (uint32_t s = 0; s < KERNEL_SLOT; s++) {
         if (d->slots[s].state == SLOT_FREE) {
             return true;
         }
@@ -393,14 +425,14 @@ static int submit(struct blk_dev *d, uint32_t type, uint64_t sector, uint32_t n,
     int s = -1;
     uint32_t busy = 0;
     for (uint32_t i = 0; i < BLK_SLOTS; i++) {
-        if (d->slots[i].state == SLOT_FREE && s < 0) {
+        bool mine = (owner == KERNEL_OWNER) == (i == KERNEL_SLOT);
+        if (d->slots[i].state == SLOT_FREE && s < 0 && mine) {
             s = (int)i;
         } else if (d->slots[i].state != SLOT_FREE && d->slots[i].buf != NULL) {
             busy++;
         }
     }
     if (s < 0) {
-        d->stats.slot_waits++;
         irq_restore(f);
         return -1;
     }
@@ -449,7 +481,20 @@ int blk_submit(struct blk_dev *d, bool write, uint64_t sector, uint32_t n, const
     if (n == 0 || n > BLK_SLOT_SECTORS || sector >= d->sectors || n > d->sectors - sector) {
         return -1;
     }
-    return submit(d, write ? T_OUT : T_IN, sector, n, data, owner);
+    uint64_t f = irq_save();
+    int pos = waiter_pos(d, owner);
+    int s = -1;
+    if (d->nwaiters == 0 || pos == 0) {         // erst, wer schon länger wartet
+        s = submit(d, write ? T_OUT : T_IN, sector, n, data, owner);
+    }
+    if (s >= 0 && pos == 0) {
+        waiter_remove(d, 0);
+    } else if (s < 0 && pos < 0 && d->nwaiters < BLK_WAITERS) {
+        d->waiters[d->nwaiters++] = owner;      // hinten anstellen
+        d->stats.slot_waits++;
+    }
+    irq_restore(f);
+    return s;
 }
 
 bool blk_done(struct blk_dev *d, int slot) {
@@ -481,6 +526,10 @@ void blk_forget(void *owner) {
     }
     uint64_t f = irq_save();
     for (uint32_t i = 0; i < ndevs; i++) {
+        int pos = waiter_pos(&devs[i], owner);
+        if (pos >= 0) {
+            waiter_remove(&devs[i], (uint32_t)pos);     // wartet nicht mehr: der Nächste ist dran
+        }
         for (uint32_t s = 0; s < BLK_SLOTS; s++) {
             struct blk_slot *sl = &devs[i].slots[s];
             if (sl->owner != owner || sl->buf == NULL) {
@@ -509,7 +558,7 @@ static bool wait_sync(struct blk_dev *d, int s) {
 
 static int submit_sync(struct blk_dev *d, uint32_t type, uint64_t sector, uint32_t n, const void *data) {
     int s;
-    while ((s = submit(d, type, sector, n, data, (void *)d)) < 0) {
+    while ((s = submit(d, type, sector, n, data, KERNEL_OWNER)) < 0) {
         blk_poll(d);        // alle Plätze belegt (Programme): warten, bis einer frei wird
         __asm__ volatile ("pause");
     }

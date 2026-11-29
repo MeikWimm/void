@@ -26,6 +26,7 @@
 #define BLK_SLOTS        8      // Aufträge gleichzeitig (pro Platte)
 #define BLK_SLOT_SECTORS 8      // Sektoren pro Auftrag (8 × 512 = 4 KiB)
 #define BLK_SECTOR       512
+#define BLK_WAITERS      32     // so viele dürfen auf einen freien Platz warten (es gibt höchstens 16 Tasks)
 
 struct blk_dev;
 
@@ -51,7 +52,7 @@ uint32_t        blk_queue_size(const struct blk_dev *d);
 /* Auftrag abschicken; -1 = alle Plätze belegt. write: data wird in den Platz kopiert. */
 int      blk_submit(struct blk_dev *d, bool write, uint64_t sector, uint32_t n, const void *data, void *owner);
 bool     blk_done(struct blk_dev *d, int slot);         // fertig? (sieht dabei selbst im used-Ring nach)
-bool     blk_slot_available(struct blk_dev *d);
+bool     blk_slot_available(struct blk_dev *d, const void *owner);  // Platz frei und owner ist dran?
 /* Ergebnis abholen und Platz freigeben: true = ok. read: n Sektoren nach out kopiert. */
 bool     blk_finish(struct blk_dev *d, int slot, void *out, uint32_t n);
 /* Der Besitzer ist weg (Task beendet): fertige Plätze sofort frei, laufende beim Eintreffen. */

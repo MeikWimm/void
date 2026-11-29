@@ -92,8 +92,13 @@ class Vm:
                 f.truncate(8 << 20)
         elif disk is not None:
             self.disk = disk
+        readonly = disk == "readonly"
+        if readonly:
+            self.disk = os.path.join(self.tmp, "disk.img")
+            with open(self.disk, "wb") as f:
+                f.truncate(8 << 20)
         if self.disk is not None:
-            cmd += ["-drive", "file=%s,if=none,format=raw,id=platte" % self.disk,
+            cmd += ["-drive", "file=%s,if=none,format=raw,id=platte%s" % (self.disk, ",readonly=on" if readonly else ""),
                     "-device", "virtio-blk-pci,drive=platte,disable-legacy=on"]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
@@ -834,18 +839,39 @@ def t_platte_last(vm):
     if "plattenlast: 10 Kinder fertig, 0 mit Fehlern" not in t:
         raise Failed("plattenlast meldet Fehler oder endete nicht")
     # Im Hintergrund starten und mitten in der Arbeit beenden: laufende Aufträge verwaisen
-    vm.line("run plattenlast +katalog +platte &")
-    time.sleep(0.3)
-    t = vm.line("ps")
-    if not re.search(r"plattenlast_k", t):
-        raise Failed("ps zeigt die Kinder nicht")
-    vm.line("kill 1")
-    for _ in range(100):        # die Meldung kommt als Ereignis, vor oder nach dem Prompt
-        if "[1] [plattenlast abgebrochen (kill)" in vm.text():
+    # (plattendauer: die Kinder hören nie von selbst auf — unabhängig davon, wie schnell der Rechner ist)
+    vm.line("run plattendauer +katalog +platte &")
+    for _ in range(50):
+        t = vm.line("ps")
+        t = t[t.rindex("void> ps"):]
+        if "wartet auf Platte" in t and t.count("plattenschleife") == 10:
             break
         time.sleep(0.1)
     else:
-        raise Failed("kill 1 hat plattenlast nicht beendet")
+        raise Failed("ps zeigt nie alle 10 Kinder und einen Task, der auf die Platte wartet")
+    # Fair: zwischen zwei Blicken ist JEDES Kind vorangekommen (keins verhungert beim Warten auf einen Platz)
+    def counts(t):
+        return {m.group(1): int(m.group(2)) for m in
+                re.finditer(r"\n +(\d+) +\d+  [^\n]*? (\d+)  plattenschleife", t)}
+    before = counts(t)
+    time.sleep(1.0)
+    t = vm.line("ps")
+    after = counts(t[t.rindex("void> ps"):])
+    gain = {k: after.get(k, 0) - before[k] for k in before}
+    avg = sum(gain.values()) / max(1, len(gain))
+    stuck = [k for k in gain if gain[k] < avg / 5]      # weniger als ein Fünftel des Schnitts
+    if len(before) != 10 or stuck:
+        raise Failed("Kinder ohne Fortschritt (verhungert?): %s" % stuck)
+    vm.line("kill 1")
+    for _ in range(100):        # die Meldung kommt als Ereignis, vor oder nach dem Prompt
+        if "[1] [plattendauer abgebrochen (kill)" in vm.text():
+            break
+        time.sleep(0.1)
+    else:
+        raise Failed("kill 1 hat plattendauer nicht beendet")
+    t = vm.line("ps")
+    if "plattenschleife" in t[t.rindex("void> ps"):]:
+        raise Failed("kill hat nicht alle Kinder mitgenommen")
     # Danach muss alles wieder gehen (verwaiste Plätze wurden frei)
     t = vm.line("run plattenlast +katalog +platte", timeout=120)
     if "plattenlast: 10 Kinder fertig, 0 mit Fehlern" not in t:
@@ -862,10 +888,24 @@ def t_platte_grenzen(vm):
     t = vm.line("run plattenprobe +platte")
     if "FEHLER" in t:
         raise Failed("plattenprobe: " + "; ".join(l.strip() for l in t.splitlines() if "FEHLER" in l))
-    if t.count("  ok: ") < 17:
+    if t.count("  ok: ") < 19:
         raise Failed("plattenprobe: nur %d Prüfungen ok" % t.count("  ok: "))
     if not re.search(r"\[Task \d+ plattenprobe(?:\.vbc)? abgebrochen: Handle hat kein Schreibrecht\]", t):
         raise Failed("write ohne Schreibrecht hat nicht abgebrochen")
+    vm.expect_not(NO_CRASH)
+
+
+@test("platte-nurlesen", "", disk="readonly")
+def t_platte_nurlesen(vm):
+    """Etappe 14: schreibgeschützte Platte — die Shell bekommt sie nur zum Lesen, nichts bricht ab."""
+    boot_to_shell(vm)
+    t = vm.text()
+    if not re.search(r"Platte 0 +virtio-blk, 8 MiB .*schreibgeschützt", t):
+        raise Failed("schreibgeschützt wird nicht gemeldet")
+    if "platte: die Platte ist schreibgeschützt" not in t:
+        raise Failed("Vorführung beim Start merkt den Schreibschutz nicht")
+    if "Platte: lesen weitergeben\n" not in vm.line("rechte"):
+        raise Failed("die Shell hat auf der schreibgeschützten Platte ein Schreibrecht")
     vm.expect_not(NO_CRASH)
 
 

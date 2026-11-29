@@ -382,6 +382,7 @@ BUILTINS = {
     "disk_read":  (["handle", "int", "ptr", "int"], "int"),   # (platte, sektor, puffer, n) -> gelesen, -1 außerhalb, -2 Fehler
     "disk_write": (["handle", "int", "ptr", "int"], "int"),   # wie disk_read, braucht Schreibrecht
     "slice":      (["handle", "int", "int"], "handle"),       # (platte, erster, anzahl) -> Ausschnitt
+    "disk_flush": (["handle"], "int"),          # Schreibcache des Geräts leeren -> 0 (-2 Fehler), braucht Schreibrecht
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
@@ -800,7 +801,7 @@ class Compiler:
                 "revoker": ["cap.revoker"], "wrap": ["cap.wrap"], "revoke": ["cap.call 0 0"],
                 "revoked": ["cap.call 1 0"],
                 "disk_size": ["cap.call 0 0"], "disk_read": ["cap.call 1 3"], "disk_write": ["cap.call 2 3"],
-                "slice": ["cap.callh 0 2"],
+                "slice": ["cap.callh 0 2"], "disk_flush": ["cap.call 3 0"],
             }[name]
             self.emit(*code)
             return ret

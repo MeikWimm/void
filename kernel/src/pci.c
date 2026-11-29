@@ -49,6 +49,9 @@ void pci_write32(const struct pci_device *d, uint8_t off, uint32_t v) {
 }
 void pci_write16(const struct pci_device *d, uint8_t off, uint16_t v) {
     uint32_t old = pci_read32(d, off);
+    if ((off & ~3) == 0x04) {
+        old &= 0xFFFF;      // Statusregister (0x06): Bits löscht man mit einer 1 — also 0 zurückschreiben
+    }
     uint32_t shift = (off & 2) * 8;
     pci_write32(d, off, (old & ~(0xFFFFu << shift)) | (uint32_t)v << shift);
 }
@@ -75,6 +78,10 @@ static void read_bars(struct pci_device *d) {
             continue;
         }
         bool is64 = ((lo >> 1) & 3) == 2;
+        if (is64 && i == 5) {
+            b->size = 0;    // 64-Bit-BAR im letzten Platz: es fehlt die obere Hälfte — kaputt, nicht benutzen
+            continue;
+        }
         uint32_t hi = is64 && i < 5 ? pci_read32(d, off + 4) : 0;
         pci_write32(d, off, 0xFFFFFFFF);
         uint64_t m = pci_read32(d, off) & ~0xFu;
@@ -220,6 +227,9 @@ bool pci_msix_setup(const struct pci_device *d, uint16_t entry, uint8_t vector) 
         return false;
     }
     uint64_t phys = d->bar[bir].base + (tab & ~7u);
+    if ((uint64_t)(tab & ~7u) + tsize * 16 > d->bar[bir].size) {
+        return false;       // Tabelle ragt aus dem BAR hinaus
+    }
     bool cached;
     volatile uint32_t *t = vmm_map_mmio(phys, tsize * 16, &cached);
     if (t == NULL) {

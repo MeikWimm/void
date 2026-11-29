@@ -121,6 +121,7 @@ Kommentare `// ...`.
 | `disk_size(p) -> int` | Sektoren (à 512 Bytes, `SECTOR`) in diesem Ausschnitt der Platte (Etappe 14) |
 | `disk_read(p, sektor, puffer, n) -> int` | bis zu n Sektoren lesen (höchstens 8 pro Aufruf, nur bis zum Ende); -1 = außerhalb, -2 = Gerätefehler. Der Task schläft, bis die Platte fertig ist |
 | `disk_write(p, sektor, puffer, n) -> int` | wie `disk_read`, schreibt (braucht Schreibrecht) |
+| `disk_flush(p) -> int` | Schreibcache des Geräts leeren: 0 (-2 Fehler); erst danach übersteht das Geschriebene auch einen Absturz des Wirts (Schreibrecht) |
 | `slice(p, erster, anzahl) -> handle` | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster` von p; gleiche Rechte und Widerrufer |
 
 ### Verleihen und zurücknehmen

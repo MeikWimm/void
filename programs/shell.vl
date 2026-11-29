@@ -578,8 +578,14 @@ fn main() -> int {
                 print(con, "  Platte: ");
                 print_int(con, disk_size(platte));
                 print(con, " Sektoren à 512 Bytes (");
-                print_int(con, disk_size(platte) / 2048);
-                print(con, " MiB) — run NAME +platte gibt sie weiter\n");
+                if disk_size(platte) < 2048 {
+                    print_int(con, disk_size(platte) / 2);
+                    print(con, " KiB");
+                } else {
+                    print_int(con, disk_size(platte) / 2048);
+                    print(con, " MiB");
+                }
+                print(con, ") — run NAME +platte gibt sie weiter\n");
             } else {
                 print(con, "  keine Platte\n");
             }

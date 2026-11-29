@@ -1,0 +1,27 @@
+// plattendauer — wie plattenlast, aber die Kinder hören nie auf (Etappe 14, für make test):
+// zum Beenden mitten in laufenden Platten-Aufträgen.   run plattendauer +katalog +platte &
+// Handles: 0 Konsole, 1 Uhr, 2 Katalog, 3 Platte.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    let platte: handle = cap_at(3);
+    if kind(platte) != T_DISK || kind(kat) != T_CATALOG {
+        print(con, "plattendauer braucht Katalog und Platte: run plattendauer +katalog +platte &\n");
+        return 1;
+    }
+    let prog: handle = open(kat, "plattenschleife");
+    let i: int = 0;
+    let letztes: handle = none();
+    while i < 10 {
+        let s: handle = slice(platte, 64 + i * 64, 64);
+        drop(letztes);
+        letztes = spawn(prog, con, uhr, none(), s);
+        drop(s);
+        i = i + 1;
+    }
+    return wait(letztes);       // für immer: die Kinder enden nie
+}

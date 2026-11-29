@@ -68,6 +68,19 @@ fn main() -> int {
     _ = revoke(w);
     pruefe(con, is_none(teil) && is_none(geliehen) && !is_none(p), "revoke nimmt auch den Ausschnitt weg");
 
+    // Eine lange Kette von Ausschnitten: freigeben darf nicht rekursiv werden (Fund aus dem Review)
+    let kette: handle = slice(p, 0, 100);
+    i = 0;
+    while i < 5000 {
+        let naechster: handle = slice(kette, 0, 100);
+        drop(kette);
+        kette = naechster;
+        i = i + 1;
+    }
+    drop(kette);
+    pruefe(con, true, "5000 Ausschnitte hintereinander angelegt und freigegeben");
+    pruefe(con, disk_flush(p) == 0, "flush");
+
     let nur_lesen: handle = restrict(s, R_READ);
     pruefe(con, rights(nur_lesen) == R_READ, "restrict: nur lesen");
     pruefe(con, disk_read(nur_lesen, 0, s2, 1) == 1, "lesen geht");

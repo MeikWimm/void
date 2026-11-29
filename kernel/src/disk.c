@@ -12,7 +12,7 @@ struct disk_view {
     struct blk_dev   *dev;
     uint32_t          devno;
     uint64_t          first, count;
-    struct disk_view *parent;       // hält einen Verweis darauf (NULL: ganze Platte, lebt immer)
+    bool              root;         // die ganze Platte (statisch, lebt immer)
 };
 
 static struct disk_view roots[BLK_MAX];
@@ -27,7 +27,7 @@ void disk_init(void) {
         v->devno = i;
         v->first = 0;
         v->count = blk_sectors(v->dev);
-        v->parent = NULL;
+        v->root = true;
         v->obj = (struct kobj){ .type = KOBJ_DISK, .refs = 1, .name = "Platte", .data = v };
         nroots++;
     }
@@ -48,12 +48,12 @@ void disk_view_info(const struct kobj *o, uint64_t *first, uint64_t *count, uint
     *dev = v->devno;
 }
 
+/* Ein Ausschnitt verweist auf nichts außer dem Gerät (das immer lebt) — auch ein Ausschnitt vom
+   Ausschnitt nicht auf seinen Vorgänger: sonst würde eine Kette aus tausend slice-Aufrufen beim
+   Freigeben tausendfach rekursiv freigeben und den Kernel-Stack sprengen (Fund aus dem Review). */
 static void view_release(struct kobj *o) {
-    struct disk_view *v = o->data;
-    struct disk_view *p = v->parent;
     live_views--;
-    kfree(v);
-    kobj_put(&p->obj);
+    kfree(o->data);
 }
 
 bool disk_wakeable(const struct vm_task *t) {
@@ -61,7 +61,7 @@ bool disk_wakeable(const struct vm_task *t) {
     if (d == NULL) {
         return true;
     }
-    return t->disk_slot >= 0 ? blk_done(d, t->disk_slot) : blk_slot_available(d);
+    return t->disk_slot >= 0 ? blk_done(d, t->disk_slot) : blk_slot_available(d, t);
 }
 
 /* read/write: der Task gibt den Auftrag ab und schläft; die Anweisung läuft nach dem Aufwachen noch
@@ -132,6 +132,11 @@ const char *disk_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
     if ((op == 1 || op == 2) && n == 3) {
         return rw(t, v, op == 2, a, out);
     }
+    if (op == 3 && n == 0) {                // flush(): Schreibcache des Geräts leeren (Schreibrecht)
+        // Selten und kurz: aktiv warten statt schlafen (der Kernel hat dafür einen eigenen Platz)
+        *out = blk_flush_sync(v->dev) ? 0 : (uint64_t)-2;
+        return NULL;
+    }
     return "Platte kennt diese Operation nicht";
 }
 
@@ -146,11 +151,9 @@ const char *disk_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
         if (s == NULL) {
             return "slice: kein Speicher";
         }
-        *s = (struct disk_view){ .dev = v->dev, .devno = v->devno, .first = v->first + a[0], .count = a[1],
-                                 .parent = v };
+        *s = (struct disk_view){ .dev = v->dev, .devno = v->devno, .first = v->first + a[0], .count = a[1] };
         s->obj = (struct kobj){ .type = KOBJ_DISK, .refs = 0, .name = "Platte (Ausschnitt)",
                                 .release = view_release, .data = s };
-        kobj_get(&v->obj);
         live_views++;
         // Gleiche Rechte, gleiche Widerrufer: ein Ausschnitt ist nicht mehr wert als das Ganze
         *out = cap_install_like(&t->caps, &s->obj, e->rights, e);

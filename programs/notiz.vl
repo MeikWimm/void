@@ -72,7 +72,9 @@ fn main() -> int {
         return 1;
     }
     let gelesen: int = 0;
-    if str_eq(text(sektor, 8), "VOIDNOTZ") && load64(sektor + 16) <= PLATZ {
+    let laenge: int = 0;
+    if str_eq(text(sektor, 8), "VOIDNOTZ") && load64(sektor + 16) >= 0 && load64(sektor + 16) <= PLATZ {
+        laenge = load64(sektor + 16);
         gelesen = load64(sektor + 8) + 1;
         print(con, "Notiz (zum ");
         print_int(con, gelesen);
@@ -82,7 +84,6 @@ fn main() -> int {
     } else {
         print(con, "Noch keine Notiz auf dieser Platte.\n");
     }
-    let laenge: int = load64(sektor + 16);
     if (rights(con) & R_READ) != 0 {
         print(con, "Neue Notiz (Enter allein = alte behalten): ");
         let n: int = eingabe(con);
@@ -91,8 +92,8 @@ fn main() -> int {
             gelesen = 0;
         }
     }
-    if gelesen == 0 && laenge == 0 {
-        return 0;                       // nichts zu speichern
+    if laenge == 0 {
+        return 0;                       // nichts zu speichern (fremden Inhalt in Sektor 0 lassen wir, wie er ist)
     }
     let i: int = 0;
     while i < 8 {
@@ -108,6 +109,8 @@ fn main() -> int {
         print(con, ") — fehlt das Schreibrecht?\n");
         return 1;
     }
+    // Erst wenn der Schreibcache des Geräts geleert ist, steht die Notiz wirklich auf der Platte
+    _ = disk_flush(p);
     if gelesen == 0 {
         print(con, "gespeichert — überlebt den Neustart\n");
     }
