@@ -6,6 +6,7 @@
 #include "trace.h"
 #include "panic.h"
 #include "vm.h"
+#include "kprintf.h"
 
 #define PIT_HZ        1193182
 #define CALIBRATE_MS  10
@@ -108,6 +109,7 @@ void timer_sleep_ms(uint64_t ms) {
     }
     // +1 Tick: der aktuelle Tick ist schon teilweise vorbei — sonst kann sleep(10) sofort zurückkehren
     uint64_t until = ticks + (ms * TIMER_HZ + 999) / 1000 + 1;
+    kprintf_flush();        // was Interrupt-Handler eingereiht haben, vor dem Schlafen ausgeben
     for (;;) {
         __asm__ volatile ("cli");
         if (ticks >= until) {

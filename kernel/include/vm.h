@@ -105,6 +105,7 @@ struct vm_task {
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs
     char              last_err[96];     // Etappe 11: warum das letzte open/spawn ein leeres Handle gab
+    char              trap_buf[200];    // Abbruchgrund, der erst zusammengesetzt werden musste
     uint16_t          trap_func;
     uint32_t          trap_pc;
     uint64_t          executed;         // ausgeführte Anweisungen
@@ -129,6 +130,7 @@ const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
                       uint64_t *out);
 const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
                        cap_handle *out);
+extern const char SPAWN_ERR_EMPTY[];
 const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
                           cap_handle *out);
 bool        vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len);

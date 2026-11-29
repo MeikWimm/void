@@ -191,9 +191,12 @@ def screendump(vm):
     """Bildschirm über den QEMU-Monitor holen: (Breite, Höhe, Pixel als bytes RGB)."""
     path = os.path.join(vm.tmp, "screen.ppm")
     vm.monitor("screendump " + path)
-    for _ in range(50):
-        if os.path.exists(path) and os.path.getsize(path) > 15:
+    last = -1
+    for _ in range(100):            # fertig, wenn die Datei da ist und nicht mehr wächst
+        size = os.path.getsize(path) if os.path.exists(path) else -1
+        if size > 15 and size == last:
             break
+        last = size
         time.sleep(0.1)
     with open(path, "rb") as f:
         data = f.read()
@@ -275,6 +278,7 @@ BOOT_PROGRAMS = [
     ("usedropped", r"abgebrochen Handle ist geschlossen"),
     ("vl_grenze", r"abgebrochen Index außerhalb des Puffers"),
     ("leer", r"abgebrochen Handle ist leer"),
+    ("ausgabe", r"beendet +Exit-Code 0"),
 ]
 
 
@@ -290,6 +294,9 @@ def t_boot(vm):
         m = re.search(r"tests/%s\.vbc +([\s\S]*?)(?=\n  \S|\n\n)" % name, t)
         if not m or not re.search(want, m.group(1)):
             raise Failed("tests/%s.vbc: erwartet %r, war %r" % (name, want, m.group(0) if m else None))
+    # Programmtext wird gefiltert: überlang/C1/Surrogat -> '?', gültige Zeichen bleiben
+    if "utf8: A???B C??D E???F gut: ä€\n" not in t or "halb: ??|" not in t:
+        raise Failed("tests/ausgabe.vbc: Filter für Programmtext stimmt nicht")
     for name in ("hello", "fib", "caps", "primzahlen", "sprache"):
         if not re.search(r"%s\.vbc\s+geprüft.*läuft:" % name, t):
             raise Failed("%s.vbc lief beim Start nicht" % name)
@@ -308,9 +315,10 @@ def t_shell(vm):
     t = vm.line("hilfe")
     if "run NAME" not in t[-2000:]:
         raise Failed("hilfe zeigt run nicht")
+    before = len(vm.text())
     vm.line("ls")
     for prog in ("hello", "shell", "echo", "rechner"):
-        if not re.search(r"\n  %s\n" % prog, vm.text()):
+        if not re.search(r"\n  %s\n" % prog, vm.text()[before:]):
             raise Failed("ls zeigt %s nicht" % prog)
     vm.line("rechte")
     if not re.search(r"Konsole: lesen schreiben weitergeben", vm.text()):
@@ -332,7 +340,7 @@ def t_shell(vm):
     vm.send("run echo +lesen\r")
     vm.expect(r"Wie heißt du\?", 30)
     vm.send("Ada\r")
-    vm.expect(r"Ada", 30)
+    vm.expect(r"Hallo, Ada! Schön, dass du da bist", 30)
     vm.expect(r"\[echo beendet", 30)
     vm.expect(r"void> ", 30)
     # Ein Programm, das selbst Programme startet, braucht den Katalog
@@ -431,7 +439,7 @@ def t_run_echo(vm):
     vm.expect(r"echo\.vbc startet", 120)
     vm.expect(r"Wie heißt du\?", 30)
     vm.send("Grace\r")
-    vm.expect(r"Grace", 30)
+    vm.expect(r"Hallo, Grace! Schön, dass du da bist", 30)
     vm.expect(r"echo\.vbc beendet, Exit-Code 0", 30)
     boot_to_shell(vm)
 
@@ -480,6 +488,7 @@ def make_crash_test(name, pattern):
         c2 = vm.com2_text()
         if TRACE_END not in c2 or not re.search(r'"crashed":\s*true', c2):
             raise Failed("Trace aus der Panic fehlt auf COM2")
+        check_screen(vm, 3)         # die Panic-Meldung steht auch auf dem Bildschirm
     fn.__doc__ = "Selbsttest test=%s: muss mit %s enden, Trace aus der Panic" % (name, pattern)
     return fn
 
@@ -504,7 +513,7 @@ def t_exhaust(vm):
 
 @test("ticks", "test=ticks")
 def t_ticks(vm):
-    """Lange Ausgaben (60 x 400 Zeichen) dürfen keine Timer-Interrupts verschlucken."""
+    """Lange Ausgaben (15 kprintf mit je 6 KiB) dürfen keine Timer-Interrupts verschlucken."""
     m = vm.expect(r"Ausgabe-Test: (\d+) ms, (\d+) Timer-Interrupts, erwartet (\d+) -> verloren: (\d+)", 120)
     lost, expected = int(m.group(4)), int(m.group(3))
     if lost > 1 + expected // 50:       # Messungenauigkeit: höchstens 1 Tick + 2 %

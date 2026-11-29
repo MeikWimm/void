@@ -533,6 +533,12 @@ static int utf8_len(const uint8_t *s, uint64_t left) {
             return 0;
         }
     }
+    // RFC 3629: keine überlangen Formen (E0 80 8A wäre sonst ein verkapptes \n), keine
+    // Surrogate (ED A0..), nichts über U+10FFFF (F4 90..)
+    if ((c == 0xE0 && s[1] < 0xA0) || (c == 0xED && s[1] > 0x9F) || (c == 0xF0 && s[1] < 0x90) ||
+        (c == 0xF4 && s[1] > 0x8F)) {
+        return 0;
+    }
     if (c == 0xC2 && s[1] < 0xA0) {
         return 0;       // U+0080–U+009F: C1-Steuerzeichen (0x9B wirkt in manchen Terminals wie ESC [)
     }
@@ -666,6 +672,12 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
 /* ===== Interpreter ========================================================== */
 
 static enum vm_status trap(struct vm_task *t, const char *why, uint16_t func, uint32_t pc) {
+    // Leeres Handle benutzt, und vorher ist open/spawn gescheitert? Dann ist DAS der eigentliche
+    // Grund (typisch: spawn(open(kat, "x"), ...) ohne is_none) — mit in die Meldung.
+    if (t->last_err[0] && (strcmp(why, CAP_ERR_EMPTY) == 0 || strcmp(why, SPAWN_ERR_EMPTY) == 0)) {
+        ksnprintf(t->trap_buf, sizeof t->trap_buf, "%s — zuvor gescheitert: %s", why, t->last_err);
+        why = t->trap_buf;
+    }
     t->status = VM_TRAP;
     t->trap = why;
     t->trap_func = func;
@@ -902,7 +914,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         }
         case OP_CAPRIGHTS: case OP_CAPTYPE: {
             if (S[t->sp - 1] == CAP_HANDLE_NONE) {
-                S[t->sp - 1] = 0;       // leeres Handle: keine Rechte, Typ 0 (so prüft man auf "leer")
+                S[t->sp - 1] = 0;       // leeres Handle: keine Rechte, Typ 0 (Typ 0 = "leer"; Rechte 0 gibt es auch bei echten)
                 break;
             }
             struct cap_entry *e;

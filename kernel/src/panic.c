@@ -175,10 +175,11 @@ bool panic_enter(const char *what, uint64_t where) {
     case RUNNING:
         panic_state = PANICKING;
         // Ab hier am Ausgabe-Ring vorbei: jede Zeile soll sofort erscheinen. Was noch im
-        // Ring wartete, kommt vorher heraus (es ist älter als die Panic).
+        // Ring wartete, kommt vorher heraus (es ist älter als die Panic). Davor und danach
+        // den Parser zurücksetzen: der Fehler kann mitten in einer Escape-Sequenz passiert
+        // sein — sonst läse die Konsole den Ring-Rest bzw. die Meldung als Befehl.
+        console_reset_parser();
         kprintf_panic_mode();
-        // Falls der Fehler mitten in einer Escape-Sequenz passiert ist:
-        // Parser zurücksetzen, sonst verschluckt er den Anfang der Meldung.
         console_reset_parser();
         return true;
 

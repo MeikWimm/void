@@ -63,7 +63,7 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
     char why[128];
     struct vm_module *m = vm_load(f->name, f->data, f->size, why, sizeof why);
     if (m == NULL) {
-        ksnprintf(err, errlen, "%s vom Verifier abgelehnt: %s", name, why);
+        ksnprintf(err, errlen, "%s.vbc: %s", name, why);  // meist der Verifier, selten Speichermangel
         return NULL;
     }
     struct kobj *o = kzalloc(sizeof *o);
@@ -81,6 +81,8 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
 
 /* ===== Tasks ================================================================ */
 
+const char SPAWN_ERR_EMPTY[] = "task.spawn: das Programm-Handle ist leer (open gescheitert? is_none prüft das)";
+
 /*
  * Etappe 11: Scheitert open oder spawn an etwas, das der Aufrufer nicht in der Hand hat
  * (Programm fehlt, Verifier lehnt ab, Tabelle voll, kein Speicher), bekommt er ein LEERES
@@ -90,8 +92,12 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
 static const char *fail_soft(struct vm_task *t, cap_handle *out, const char *why) {
     ksnprintf(t->last_err, sizeof t->last_err, "%s", why);
     *out = CAP_HANDLE_NONE;
-    TRACE(TC_VM, "Task %lu: leeres Handle statt Abbruch (Grund für err.text bereit)",
-          (uint64_t)(t->owner ? ((struct task *)t->owner)->id : 0));
+    // Nur die ersten paar: ein Programm, das in einer Schleife scheitert, soll den Trace nicht füllen
+    static unsigned traced;
+    if (traced++ < 8) {
+        TRACE(TC_VM, "Task %lu: leeres Handle statt Abbruch (Grund für err.text bereit)",
+              (uint64_t)(t->owner ? ((struct task *)t->owner)->id : 0));
+    }
     return NULL;
 }
 
@@ -178,7 +184,7 @@ static void task_finish(struct task *t, enum task_state how) {
 const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
                           cap_handle *out) {
     if (prog == CAP_HANDLE_NONE) {
-        return "task.spawn: das Programm-Handle ist leer (open gescheitert? is_none prüft das)";
+        return SPAWN_ERR_EMPTY;
     }
     struct cap_entry *pe;
     const char *err = cap_lookup(&parent->caps, prog, CAP_R_READ, &pe);
@@ -191,18 +197,27 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     // Erst alles prüfen, dann anlegen — ein halb aufgebauter Task soll nie entstehen
     struct cap_entry *es[8];
     for (uint8_t i = 0; i < n; i++) {
-        err = cap_lookup(&parent->caps, hs[i], CAP_R_TRANSFER, &es[i]);
+        err = cap_lookup(&parent->caps, hs[i], 0, &es[i]);
         if (err != NULL) {
+            return err;         // leer oder geschlossen: dieselbe Meldung wie überall
+        }
+        if ((es[i]->rights & CAP_R_TRANSFER) == 0) {
             return i == 0 ? "task.spawn: Handle 1 darf nicht weitergegeben werden (Recht fehlt)"
                           : "task.spawn: ein Handle darf nicht weitergegeben werden (Recht fehlt)";
         }
+    }
+    // Erst prüfen, ob alles klappen kann — sonst entstünde ein Task, der gleich wieder stirbt
+    if (cap_count(&parent->caps) >= CAP_SLOTS) {
+        return fail_soft(parent, out, "Handle-Tabelle ist voll (kein Platz für das Task-Handle)");
     }
     int used = 0;
     for (int i = 0; i < MAX_TASKS; i++) {
         used += tasks[i].state != TASK_FREE;
     }
     if (used == MAX_TASKS) {
-        return fail_soft(parent, out, "alle Task-Plätze belegt (höchstens " MAX_TASKS_STR " Tasks)");
+        char msg[64];
+        ksnprintf(msg, sizeof msg, "alle Task-Plätze belegt (höchstens %d Tasks)", MAX_TASKS);
+        return fail_soft(parent, out, msg);
     }
     struct task *t = task_create(pe->obj, parent->owner ? ((struct task *)parent->owner)->id : 0);
     if (t == NULL) {

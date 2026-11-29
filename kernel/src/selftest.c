@@ -180,14 +180,17 @@ __attribute__((noinline)) static void test_badfree(void) {
  * Interrupts zu lange gesperrt (mehr als 10 ms am Stück: dann geht ein Tick verloren).
  */
 static void test_ticks(void) {
-    static char line[400];
-    for (size_t i = 0; i < sizeof line - 1; i++) {
-        line[i] = (char)('a' + i % 26);
+    // Ein Block aus 40 Zeilen à 150 Zeichen (6 KiB) pro kprintf: dauert sicher länger als ein Tick
+    static char block[40 * 151 + 1];
+    for (int l = 0; l < 40; l++) {
+        for (int i = 0; i < 150; i++) {
+            block[l * 151 + i] = (char)('a' + (l + i) % 26);
+        }
+        block[l * 151 + 150] = '\n';
     }
-    line[sizeof line - 1] = '\0';
     uint64_t t0 = rdtsc(), k0 = timer_ticks();
-    for (int i = 0; i < 60; i++) {
-        kprintf("%s\n", line);     // ein kprintf mit 400 Zeichen (über 4 Bildschirmzeilen)
+    for (int i = 0; i < 15; i++) {
+        kprintf("%s", block);
     }
     uint64_t t1 = rdtsc(), k1 = timer_ticks();
     uint64_t us = (t1 - t0) * 1000000 / timer_tsc_hz();

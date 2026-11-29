@@ -123,8 +123,11 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
     if (!vm_mem_range(t, adr, len)) return "chan.send: Text liegt außerhalb des Programmspeichers";
     struct cap_entry *es[MSG_HANDLES];
     for (uint8_t i = 0; i < n; i++) {
-        err = cap_lookup(&t->caps, hs[i], CAP_R_TRANSFER, &es[i]);
+        err = cap_lookup(&t->caps, hs[i], 0, &es[i]);
         if (err != NULL) {
+            return err;         // leer oder geschlossen: dieselbe Meldung wie überall
+        }
+        if ((es[i]->rights & CAP_R_TRANSFER) == 0) {
             return "chan.send: ein Handle darf nicht weitergegeben werden (Recht fehlt)";
         }
         if (is_rx_obj(es[i]->obj)) {

@@ -27,6 +27,7 @@ static struct {
     // UTF-8-Decoder
     uint32_t cp;                // bisher dekodierter Codepoint
     int      utf8_left;         // wie viele Folgebytes noch fehlen
+    uint32_t utf8_min;          // kleinster gültiger Wert für diese Länge (sonst "überlang")
 
     // ANSI-Escape-Parser
     enum { ST_NORMAL, ST_ESC, ST_CSI } state;
@@ -48,6 +49,7 @@ static struct {
     bool     all_dirty;         // nach Scrollen/Löschen: alles neu übertragen
     struct { uint16_t lo, hi; } dirty[CONSOLE_MAX_ROWS];   // geänderte Spalten [lo, hi) je Textzeile
     struct console_stats stats;
+    bool     cont[CONSOLE_MAX_ROWS];    // Zeile r ist die Fortsetzung von r - 1 (automatisch umgebrochen)
 } con;
 
 /* Die 16 Standard-ANSI-Farben (0–7 normal, 8–15 hell), als 0xRRGGBB. */
@@ -176,18 +178,26 @@ static void scroll(void) {
               pixel(DEFAULT_BG_RGB));
 }
 
-static void newline(void) {
+static void newline(bool wrapped) {
     con.col = 0;
     if (++con.row >= con.rows) {
         scroll();
         con.row = con.rows - 1;
+        // die Merker wandern mit den Zeilen nach oben
+        size_t n = con.rows < CONSOLE_MAX_ROWS ? con.rows : CONSOLE_MAX_ROWS;
+        for (size_t r = 0; r + 1 < n; r++) {
+            con.cont[r] = con.cont[r + 1];
+        }
+    }
+    if (con.row < CONSOLE_MAX_ROWS) {
+        con.cont[con.row] = wrapped;
     }
 }
 
 static void put_codepoint(uint32_t cp) {
     switch (cp) {
     case '\n':
-        newline();
+        newline(false);
         return;
     case '\r':
         con.col = 0;
@@ -200,14 +210,16 @@ static void put_codepoint(uint32_t cp) {
     case '\b':
         if (con.col > 0) {
             con.col--;
-        } else if (con.row > 0) {
-            con.row--;                  // über einen Zeilenumbruch zurück ans Ende der vorigen Zeile
+        } else if (con.row > 0 && con.row < CONSOLE_MAX_ROWS && con.cont[con.row]) {
+            // nur über einen AUTOMATISCHEN Umbruch zurück (lange Eingabezeile) — nie in eine Zeile,
+            // die mit \n endete: sonst könnte ein Programm ältere Kernel-Meldungen überschreiben
+            con.row--;
             con.col = con.cols - 1;
         }
         return;
     }
     if (con.col >= con.cols) {
-        newline();
+        newline(true);
     }
     draw_glyph(cp, con.col, con.row);
     con.col++;
@@ -236,6 +248,9 @@ void console_clear(void) {
         fill_rect(0, 0, con.width, con.height, pixel(DEFAULT_BG_RGB));
     }
     con.col = con.row = 0;
+    for (size_t r = 0; r < CONSOLE_MAX_ROWS; r++) {
+        con.cont[r] = false;
+    }
 }
 
 /* Geänderte Stellen des Schattenbilds in den Framebuffer übertragen (nur schreiben, nie lesen). */
@@ -386,17 +401,22 @@ void console_putc(char ch) {
         }
         con.cp = (con.cp << 6) | (c & 0x3F);
         if (--con.utf8_left == 0) {
-            put_codepoint(con.cp);
+            // Überlang kodiert (z. B. \n in 3 Bytes), Surrogat oder zu groß: nie als Steuerzeichen wirken lassen
+            bool bad = con.cp < con.utf8_min || (con.cp >= 0xD800 && con.cp < 0xE000) || con.cp > 0x10FFFF;
+            put_codepoint(bad ? '?' : con.cp);
         }
     } else if ((c & 0xE0) == 0xC0) {
         con.cp = c & 0x1F;
         con.utf8_left = 1;
+        con.utf8_min = 0x80;
     } else if ((c & 0xF0) == 0xE0) {
         con.cp = c & 0x0F;
         con.utf8_left = 2;
+        con.utf8_min = 0x800;
     } else if ((c & 0xF8) == 0xF0) {
         con.cp = c & 0x07;
         con.utf8_left = 3;
+        con.utf8_min = 0x10000;
     } else {
         put_codepoint('?');
     }

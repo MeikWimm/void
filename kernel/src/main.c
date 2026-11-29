@@ -137,7 +137,7 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights)
     char err[128];
     struct kobj *prog = program_open(name, err, sizeof err);
     if (prog == NULL) {
-        kprintf(ANSI_YELLOW "  %s lässt sich nicht starten: %s" ANSI_RESET "\n", name, err);
+        kprintf(ANSI_YELLOW "  lässt sich nicht starten: %s" ANSI_RESET "\n", err);
         return TASK_FREE;
     }
     kobj_get(prog);

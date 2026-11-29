@@ -71,11 +71,16 @@ fn main() -> int {
     print(con, " Tasks laufen gleichzeitig (schlafen je 300 ms)\n");
 
     print(con, "grenzen: 4. warten, bis sie fertig sind — dann klappt es wieder\n");
-    sleep(uhr, 600);
-    let neu: handle = spawn(schlaf, uhr);
-    if is_none(neu) {
-        warum(con);
-        return 1;
+    let neu: handle = none();
+    let versuche: int = 0;
+    while is_none(neu) {
+        if versuche == 100 {        // 100 x 50 ms: so lange schläft keiner
+            warum(con);
+            return 1;
+        }
+        sleep(uhr, 50);
+        neu = spawn(schlaf, uhr);
+        versuche = versuche + 1;
     }
     _ = wait(neu);
     drop(neu);

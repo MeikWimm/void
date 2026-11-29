@@ -32,9 +32,11 @@ static void run(struct vm_module *m, struct vmboot_result *r, uint64_t budget, u
         enum vm_status st = vm_run(t, budget - t->executed);
         if (st == VM_BLOCKED && t->block == BLOCK_TIME) {
             while (timer_now_us() < t->block_until) {
+                kprintf_flush();
                 __asm__ volatile ("hlt");       // sleep(): bis zum Zeitpunkt schlafen
             }
         } else if (st == VM_BLOCKED && t->block == BLOCK_KEY && budget == UINT64_MAX) {
+            kprintf_flush();
             __asm__ volatile ("hlt");           // interaktiv: auf eine Taste warten
         } else if (st != VM_RUNNING) {
             break;

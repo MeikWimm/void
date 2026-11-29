@@ -63,6 +63,7 @@ struct cap_table {
 /* Ein Handle-Wert, wie das Programm ihn auf dem Stapel hat: Generation << 8 | Platz */
 typedef uint64_t cap_handle;
 #define CAP_HANDLE_NONE UINT64_MAX
+extern const char CAP_ERR_EMPTY[];      // "Handle ist leer" (cap_lookup auf das leere Handle)
 
 struct kobj *kobj_console(void);
 struct kobj *kobj_clock(void);

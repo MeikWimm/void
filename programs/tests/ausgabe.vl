@@ -1,0 +1,13 @@
+// Etappe 10: was ein Programm ausgeben darf. Überlange UTF-8-Formen (E0 80 8A wäre ein
+// verkapptes \n), C1-Steuerzeichen (C2 9B wirkt in manchen Terminals wie ESC [), ein halbes
+// Zeichen am Ende — alles wird zu '?'. Die Rücktaste am Zeilenanfang darf nicht in die
+// vorige Zeile (dort steht vielleicht eine Kernel-Meldung).
+
+fn main() -> int {
+    let con: handle = cap(0);
+    write(con, "utf8: A\xE0\x80\x8AB C\xC2\x9BD E\xED\xA0\x80F gut: \xC3\xA4\xE2\x82\xAC\n");
+    write(con, "\b\b\bzeile2\n");
+    write(con, "halb: \xC3");
+    write(con, "\xA4|\n");
+    return 0;
+}

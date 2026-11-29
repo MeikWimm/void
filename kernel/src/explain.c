@@ -280,6 +280,7 @@ static bool wait_key(void) {
             if (s >= 0) {
                 return s == 'q' || s == 'Q';
             }
+            kprintf_flush();
             __asm__ volatile ("hlt");       // bis zum nächsten Interrupt schlafen (Timer weckt alle 10 ms)
         }
     }
@@ -704,7 +705,7 @@ static void page_output(void) {
     char a[16];
     section("Zustand");
     kprintf("  Ausgabe-Ring   %u KiB, bisher %lu Byte durch, %lu-mal geleert, höchster Füllstand %u Byte%s\n",
-            64, ks->bytes, ks->drains, ks->max_used, ks->dropped ? " (Bytes verworfen!)" : "");
+            ks->ring_size / 1024, ks->bytes, ks->drains, ks->max_used, ks->dropped ? " (Bytes verworfen!)" : "");
     if (cs->shadow_bytes) {
         kprintf("  Schattenbild   %s im Heap, %lu x %lu Zeichen\n", size_str(cs->shadow_bytes, a, sizeof a),
                 (uint64_t)console_cols(), cs->shadow_bytes / 4 / FONT_HEIGHT / FONT_WIDTH / console_cols());
@@ -768,16 +769,17 @@ static void page_apic(void) {
             as->ioapic_phys, as->ioapic_id, as->ioapic_entries);
     for (int i = 0; i < 2; i++) {
         uint32_t v = i == 0 ? as->lint0 : as->lint1;
-        kprintf("  LINT%d        %#x: %s\n", i, v, (v & (1 << 16)) ? "maskiert (alter PIC, nicht gebraucht)"
-                : ((v >> 8) & 7) == 4 ? (as->nmi_from_madt ? "NMI (laut MADT) — Hardwarefehler, Watchdog"
-                                                           : "NMI (PC-Standard) — Hardwarefehler, Watchdog")
-                : "?");
+        bool nmi = !(v & (1 << 16)) && ((v >> 8) & 7) == 4;
+        kprintf("  LINT%d        %#x: %s\n", i, v,
+                nmi ? (as->nmi_from_madt ? "NMI (laut MADT) — Hardwarefehler, Watchdog"
+                                         : "NMI (PC-Standard) — Hardwarefehler, Watchdog")
+                    : (v & (1 << 16)) ? "maskiert (nicht gebraucht)" : "?");
     }
     section("Vektoren, die void jetzt benutzt");
     kprintf("  0x00–0x1F  CPU-Exceptions (Etappe 2)\n"
             "  0x21       Tastatur (ISA-IRQ 1 über den I/O APIC) — nächster Schritt\n"
             "  0x40       Timer im Local APIC — übernächster Schritt\n"
-            "  0x02       NMI über LINT1 (nicht maskierbar, eigener Notfall-Stack)\n"
+            "  0x02       NMI über einen LINT-Eingang (nicht maskierbar, eigener Notfall-Stack)\n"
             "  0xE0–0xEF  alter PIC (maskiert; kommt höchstens als Phantom, dann ohne EOI)\n"
             "  0xFF       Phantom-Interrupt des Local APIC (ohne EOI)\n");
     kprintf("  Die Speicherseiten der APIC-Register sind ungecacht gemappt: jeder Zugriff muss am Chip ankommen.\n");
@@ -837,6 +839,7 @@ static void page_keyboard(void) {
             if (s == '\r' || s == '\n' || s == ' ') {
                 break;
             }
+            kprintf_flush();
             __asm__ volatile ("hlt");
             continue;
         }
@@ -1271,7 +1274,7 @@ void explain_export(bool crashed) {
     const struct kprintf_stats *ks = kprintf_stats();
     const struct console_stats *cs = console_stats();
     jf("\"out_bytes\":%lu,\"out_drains\":%lu,\"out_dropped\":%lu,\"out_max\":%u,\"out_ring\":%u,", ks->bytes,
-       ks->drains, ks->dropped, ks->max_used, 64 * 1024);
+       ks->drains, ks->dropped, ks->max_used, ks->ring_size);
     jf("\"shadow_bytes\":%lu,\"glyphs\":%lu,\"scrolls\":%lu,\"flushes\":%lu,\"pixels_copied\":%lu}",
        cs->shadow_bytes, cs->glyphs, cs->scrolls, cs->flushes, cs->pixels_copied);
 

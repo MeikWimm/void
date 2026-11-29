@@ -293,33 +293,24 @@ void kprintf_flush(void) {
     irq_restore(f);
     st.drains++;
 
-    char chunk[64];
     for (;;) {
-        f = irq_save();
-        size_t n = 0;
-        while (n < sizeof chunk && ring_tail != ring_head) {
-            chunk[n++] = ring[ring_tail % RING_SIZE];
+        // Zeichen erst ausgeben, DANN aus dem Ring nehmen: kommt mittendrin eine Panic,
+        // gibt sie den Rest des Rings selbst aus — höchstens ein Zeichen doppelt, keins verloren.
+        // (Nur der Leerende verändert ring_tail; ring_put liest es nur.)
+        while (ring_tail != ring_head) {
+            char c = ring[ring_tail % RING_SIZE];
+            serial_putc(c);         // Interrupts sind hier AN
+            console_putc(c);
             ring_tail++;
         }
-        irq_restore(f);
-        if (n == 0) {
-            console_flush();        // Bildschirm nachziehen — dabei kann neue Ausgabe kommen
-            f = irq_save();
-            if (ring_tail == ring_head) {
-                draining = false;
-                irq_restore(f);
-                return;
-            }
+        console_flush();            // Bildschirm nachziehen — dabei kann neue Ausgabe kommen
+        f = irq_save();
+        if (ring_tail == ring_head) {
+            draining = false;
             irq_restore(f);
-            continue;
-        }
-        for (size_t i = 0; i < n && !direct; i++) {
-            serial_putc(chunk[i]);  // Interrupts sind hier AN
-            console_putc(chunk[i]);
-        }
-        if (direct) {               // während des Leerens kam eine Panic: sie gibt selbst aus
             return;
         }
+        irq_restore(f);
     }
 }
 
@@ -336,12 +327,15 @@ void kprintf_panic_mode(void) {
 }
 
 const struct kprintf_stats *kprintf_stats(void) {
+    st.ring_size = RING_SIZE;
     return &st;
 }
 
 int kvprintf(const char *fmt, va_list ap) {
     // Formatieren mit gesperrten Interrupts: dauert nur Mikrosekunden (kein I/O),
     // und eine Ausgabe aus einem Handler kann so nicht mitten in diese hineinplatzen.
+    // Grenze: ein einzelnes kprintf, das größer ist als der freie Platz im Ring, verliert
+    // seinen Rest (zählt in dropped) — beim Formatieren kann nicht geleert werden.
     uint64_t f = irq_save();
     int n = format(ring_put, NULL, fmt, ap);
     irq_restore(f);

@@ -66,10 +66,12 @@ cap_handle cap_from_slot(const struct cap_table *t, uint32_t slot) {
     return encode(slot, t->e[slot].gen);
 }
 
+const char CAP_ERR_EMPTY[] = "Handle ist leer";
+
 const char *cap_lookup(const struct cap_table *t, cap_handle h, uint32_t need, struct cap_entry **out) {
     uint64_t slot = h & 0xFF;
     if (h == CAP_HANDLE_NONE || slot >= CAP_SLOTS) {
-        return "Handle ist leer";
+        return CAP_ERR_EMPTY;
     }
     const struct cap_entry *e = &t->e[slot];
     if (e->obj == NULL || (h >> 8) != (e->gen & GEN_MASK)) {

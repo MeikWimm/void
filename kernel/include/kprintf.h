@@ -39,5 +39,6 @@ struct kprintf_stats {
     uint64_t drains;        // so oft geleert
     uint64_t dropped;       // verworfen (Ring voll)
     uint32_t max_used;      // höchster Füllstand
+    uint32_t ring_size;
 };
 const struct kprintf_stats *kprintf_stats(void);

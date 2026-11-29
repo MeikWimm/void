@@ -753,6 +753,16 @@ class Compiler:
                 return "int"
             for a, pt in zip(e.args, ptys):
                 self.want(a, self.expr(a), pt)
+            # Builtins, die der Kernel in einen Puffer schreiben lässt (Ziel, max = letztes Argument):
+            # die VM prüft nur den ganzen Programmspeicher — ist das Ziel ein Puffername, prüft VL
+            # hier, dass max hineinpasst (sonst schriebe der Kernel in den nächsten Puffer).
+            target = {"recv": 1, "program_name": 2, "last_error": 0}.get(name)
+            if target is not None:
+                a = e.args[target]
+                if a.kind == "var" and a.name in self.bufs:
+                    t = self.temp()
+                    self.emit("local.tee " + t, "push %d" % self.bufs[a.name], "gt_u",
+                              "if", "trap 1", "end", "local.get " + t)
             code = {
                 "write": ["cap.call write 2", "drop"], "write_bytes": ["cap.call write 2", "drop"],
                 "getc": ["cap.call getc 0"], "now": ["cap.call now 0"],

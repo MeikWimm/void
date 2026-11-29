@@ -135,12 +135,15 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.
 Ungesetzte Handle-Locals enthalten es, `cap.none` legt es auf den Stapel. `cap.type` liefert
-dafür 0 und `cap.rights` 0 (so prüft man auf "leer"), `cap.drop` tut nichts; jede andere
-Operation bricht ab ("Handle ist leer"). `open` (Katalog) und `task.spawn` liefern es, wenn sie
+dafür 0 — so (und nur so) prüft man auf "leer"; `cap.rights` liefert ebenfalls 0, aber das kann
+auch ein echtes Handle nach `cap.restrict(h, 0)`. `cap.drop` tut nichts; jede andere Operation
+bricht ab ("Handle ist leer"; ist vorher ein `open`/`spawn` gescheitert, steht dessen Grund dabei). `open` (Katalog) und `task.spawn` liefern es, wenn sie
 an etwas scheitern, das der Aufrufer nicht in der Hand hat: Programm fehlt, Verifier lehnt ab,
 Name ungültig, Handle-Tabelle voll, alle Task-Plätze belegt, kein Speicher. Den Grund holt
 `err.text`. Programmierfehler — falsches oder geschlossenes Handle, fehlendes Recht, Text
-außerhalb des Speichers — brechen weiterhin ab.
+außerhalb des Speichers — brechen weiterhin ab. Nur `open` und `spawn` liefern leere Handles:
+`chan.new`, `sender` und `cap.restrict` brechen bei voller Handle-Tabelle weiterhin ab (32 Plätze
+reichen jedem Programm, das seine Handles schließt).
 
 Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
 der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung

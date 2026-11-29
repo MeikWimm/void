@@ -51,8 +51,9 @@ Es gibt **keine stillen Umwandlungen**: `1 + true`, `if 1`, `let h: handle = 0;`
 - Vergleiche lassen sich nicht verketten (`a < b < c`).
 - `cap(n)` nimmt nur eine feste Zahl 0–31.
 
-Zur **Laufzeit** prüft VL zusätzlich jeden Zugriff `puffer[i]` gegen die Puffergröße und jeden
-Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Die VM selbst
+Zur **Laufzeit** prüft VL zusätzlich jeden Zugriff `puffer[i]` gegen die Puffergröße, bei
+`recv`, `program_name` und `last_error` mit einem Puffernamen als Ziel, dass `max` in den Puffer
+passt, und jeden Zugriff `text[i]` gegen die Textlänge (Abbruch "Index außerhalb des Puffers"). Die VM selbst
 prüft nur gegen den ganzen Programmspeicher — ohne diese Prüfung könnte ein Programm über
 das Ende eines Puffers in den nächsten schreiben.
 
@@ -128,7 +129,8 @@ if is_none(p) {
 ```
 
 Wer das leere Handle trotzdem benutzt (`spawn(p, …)`, `write(p, …)`), bricht ab — genau wie bei
-fehlenden Rechten: das sind Programmierfehler. `drop` auf ein leeres Handle ist erlaubt und tut
+fehlenden Rechten: das sind Programmierfehler. Die Abbruchmeldung nennt dann auch den Grund, an
+dem `open`/`spawn` vorher gescheitert ist. `drop` auf ein leeres Handle ist erlaubt und tut
 nichts. Beispiel: `programs/grenzen.vl`.
 
 Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) bringt `print`,
