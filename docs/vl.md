@@ -104,8 +104,8 @@ Kommentare `// ...`.
 | `sleep(uhr, ms)` | Millisekunden schlafen (andere Tasks laufen weiter) |
 | `programs(katalog) -> int`, `program_name(katalog, i, puffer, max) -> int` | Programme auflisten |
 | `channel() -> handle`, `sender(empfang) -> handle` | Kanal anlegen (Empfangsende), Sendeende dazu |
-| `send(sendeende, text, h1, …, h4)` | Nachricht mit Text und bis zu 4 Handles |
-| `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr |
+| `send(sendeende, text, h1, …, h4) -> int` | Nachricht mit Text und bis zu 4 Handles; -1 = niemand empfängt mehr |
+| `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr, -2 = Handle-Tabelle voll |
 | `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
 
 Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) bringt `print`,

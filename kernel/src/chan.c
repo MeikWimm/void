@@ -17,6 +17,11 @@
  * die Nachricht selbst einen Verweis auf die Objekte; beim Empfang landen die
  * Handles in der Tabelle des Empfängers (mit den Rechten, die sie beim
  * Absender hatten — weitergeben setzt dort R_TRANSFER voraus).
+ *
+ * Keine Kreise: Empfangsenden dürfen nicht in Nachrichten reisen (nur per
+ * spawn), und stirbt ein Empfangsende, werden seine wartenden Nachrichten
+ * sofort verworfen. Damit kann keine Nachricht ihren eigenen Kanal am Leben
+ * halten, und Freigaben verschachteln sich höchstens zwei Ebenen tief.
  */
 
 #define QUEUE 8
@@ -41,21 +46,32 @@ struct chan {
 
 static void chan_maybe_free(struct chan *c) {
     if (!c->rx_alive && !c->tx_alive) {
-        // übrig gebliebene Nachrichten: ihre Handles freigeben
-        for (uint32_t k = 0; k < c->count; k++) {
-            struct msg *m = &c->q[(c->head + k) % QUEUE];
-            for (uint8_t i = 0; i < m->nh; i++) {
-                kobj_put(m->obj[i]);
-            }
-        }
-        kfree(c);
+        kfree(c);       // die Schlange ist leer: rx_release hat sie schon geleert
     }
 }
 
 static void rx_release(struct kobj *o) {
     struct chan *c = o->data;
     c->rx_alive = false;
-    chan_maybe_free(c);
+    // Niemand kann die wartenden Nachrichten mehr abholen: ihre Handles sofort freigeben.
+    // Erst die Schlange leeren, dann freigeben — ein put kann den Kanal selbst freigeben
+    // (wenn eine Nachricht das letzte Sendeende dieses Kanals trug).
+    struct kobj *drop[QUEUE * MSG_HANDLES];
+    uint32_t nd = 0;
+    for (uint32_t k = 0; k < c->count; k++) {
+        struct msg *m = &c->q[(c->head + k) % QUEUE];
+        for (uint8_t i = 0; i < m->nh; i++) {
+            drop[nd++] = m->obj[i];
+        }
+    }
+    c->count = 0;
+    bool keep = c->tx_alive;    // lebt noch ein Sendeende, gibt tx_release den Kanal frei
+    if (!keep) {
+        kfree(c);
+    }
+    for (uint32_t i = 0; i < nd; i++) {
+        kobj_put(drop[i]);
+    }
 }
 
 static void tx_release(struct kobj *o) {
@@ -84,12 +100,16 @@ cap_handle chan_new(struct vm_task *t, const char **err) {
     return h;
 }
 
+static bool is_rx_obj(const struct kobj *o) {
+    return o->type == KOBJ_CHANNEL && o == &((struct chan *)o->data)->rx;
+}
+
 static bool is_rx(struct cap_entry *e) {
-    return e->obj == &((struct chan *)e->obj->data)->rx;
+    return is_rx_obj(e->obj);
 }
 
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
-                      uint8_t n) {
+                      uint8_t n, uint64_t *result) {
     struct cap_entry *e;
     const char *err = cap_lookup(&t->caps, h, CAP_R_WRITE, &e);
     if (err != NULL) {
@@ -99,9 +119,6 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
         return "chan.send: das ist kein Sendeende eines Kanals";
     }
     struct chan *c = e->obj->data;
-    if (!c->rx_alive) {
-        return "chan.send: niemand empfängt mehr auf diesem Kanal";
-    }
     if (len > MSG_BYTES) return "chan.send: höchstens 256 Bytes pro Nachricht";
     if (n > MSG_HANDLES) return "chan.send: höchstens 4 Handles pro Nachricht";
     if (!vm_mem_range(t, adr, len)) return "chan.send: Text liegt außerhalb des Programmspeichers";
@@ -111,6 +128,14 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
         if (err != NULL) {
             return "chan.send: ein Handle darf nicht weitergegeben werden (Recht fehlt)";
         }
+        if (is_rx_obj(es[i]->obj)) {
+            return "chan.send: Empfangsenden reisen nicht in Nachrichten (nur per spawn)";
+        }
+    }
+    if (!c->rx_alive) {
+        t->block = BLOCK_NONE;
+        *result = (uint64_t)-1;     // niemand empfängt mehr: kein Abbruch, der Absender entscheidet
+        return NULL;
     }
     if (c->count == QUEUE) {
         t->block = BLOCK_SEND;      // Schlange voll: warten, bis der Empfänger abholt
@@ -129,6 +154,7 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
     }
     c->count++;
     c->sent++;
+    *result = 0;
     return NULL;
 }
 
@@ -154,14 +180,25 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
             return VM_WOULD_BLOCK;
         }
         struct msg *m = &c->q[c->head];
-        if (cap_count(&t->caps) + m->nh > CAP_SLOTS) {
-            return "recv: kein Platz in der Handle-Tabelle für die mitgeschickten Handles";
+        // Handles der vorigen Nachricht, die das Programm nicht mit take geholt hat, schließen —
+        // sonst füllt ein Absender mit vielen Handles die Tabelle des Empfängers.
+        for (uint8_t i = 0; i < t->inbox_n; i++) {
+            if (t->inbox[i] != CAP_HANDLE_NONE) {
+                (void)cap_drop(&t->caps, t->inbox[i]);
+                t->inbox[i] = CAP_HANDLE_NONE;
+            }
         }
+        t->inbox_n = 0;
         t->block = BLOCK_NONE;
+        if (cap_count(&t->caps) + m->nh > CAP_SLOTS) {
+            *out = (uint64_t)-2;        // kein Platz: Nachricht bleibt in der Schlange
+            return NULL;
+        }
         uint64_t len = m->len < a[1] ? m->len : a[1];   // zu langes wird abgeschnitten
         memcpy(t->mem + a[0], m->data, len);
         // Handles in die eigene Tabelle übernehmen; "take(i)" gibt sie dem Programm
         t->inbox_n = m->nh;
+        t->inbox_from = e->obj;
         for (uint8_t i = 0; i < m->nh; i++) {
             t->inbox[i] = cap_install(&t->caps, m->obj[i], m->rights[i]);
             kobj_put(m->obj[i]);        // der Verweis der Nachricht geht an das neue Handle über
@@ -177,7 +214,7 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         return NULL;
     }
     if (op == 4 && n == 0) {                        // handles() -> Handles in der zuletzt empfangenen
-        *out = t->inbox_n;
+        *out = t->inbox_from == e->obj ? t->inbox_n : 0;
         return NULL;
     }
     return "Kanal kennt diese Operation nicht";
@@ -190,7 +227,7 @@ const char *chan_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
     }
     struct chan *c = e->obj->data;
     if (op == 1 && n == 1) {                        // take(i): i-tes Handle der zuletzt empfangenen Nachricht
-        if (a[0] >= t->inbox_n || t->inbox[a[0]] == CAP_HANDLE_NONE) {
+        if (t->inbox_from != e->obj || a[0] >= t->inbox_n || t->inbox[a[0]] == CAP_HANDLE_NONE) {
             return "take: so viele Handles hatte die letzte Nachricht nicht";
         }
         *out = t->inbox[a[0]];
@@ -200,7 +237,8 @@ const char *chan_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
     if (op == 2 && n == 0) {                        // sender(): neues Sendeende zu diesem Kanal
         bool was_alive = c->tx_alive;
         c->tx_alive = true;
-        *out = cap_install(&t->caps, &c->tx, CAP_R_WRITE | CAP_R_TRANSFER);
+        // Sendeenden erben das Weitergaberecht vom Empfangsende — nie mehr Rechte als man hat
+        *out = cap_install(&t->caps, &c->tx, CAP_R_WRITE | (e->rights & CAP_R_TRANSFER));
         if (*out == CAP_HANDLE_NONE) {
             c->tx_alive = was_alive;
             return "Handle-Tabelle ist voll";

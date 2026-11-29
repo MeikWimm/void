@@ -35,7 +35,7 @@ fn main() -> int {
         }
         gross(n);
         let rueckweg: handle = take(auftraege, 0);
-        send(rueckweg, text(puffer, n));
+        _ = send(rueckweg, text(puffer, n));    // hört niemand mehr zu, ist das nicht unser Problem
         drop(rueckweg);
         bearbeitet = bearbeitet + 1;
     }

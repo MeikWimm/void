@@ -99,6 +99,8 @@ struct vm_task {
     struct kobj      *block_obj;        // BLOCK_WAIT/SEND/RECV: auf welches Objekt
     cap_handle        inbox[4];         // Handles der zuletzt empfangenen Nachricht (take)
     uint8_t           inbox_n;
+    uint64_t          charge;           // noch abzurechnende Kosten (Ausgabe: 1 pro Byte)
+    const struct kobj *inbox_from;      // Empfangsende, von dem die Nachricht kam (nur Vergleich)
     enum vm_status    status;
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs

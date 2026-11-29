@@ -358,8 +358,8 @@ BUILTINS = {
     # Etappe 8: Kanäle
     "channel":  ([], "handle"),                 # neuer Kanal -> Empfangsende
     "sender":   (["handle"], "handle"),         # Sendeende zu einem Empfangsende
-    "send":     (None, None),                   # send(tx, text, h1, ..., h4): Text + Handles verschicken
-    "recv":     (["handle", "ptr", "int"], "int"),  # in Puffer empfangen -> Länge, -1 = keine Sender mehr
+    "send":     (None, "int"),                  # send(tx, text, h1, ..., h4) -> 0, -1 = niemand empfängt mehr
+    "recv":     (["handle", "ptr", "int"], "int"),  # -> Länge, -1 = keine Sender mehr, -2 = Handle-Tabelle voll
     "take":     (["handle", "int"], "handle"),  # i-tes Handle der zuletzt empfangenen Nachricht
     "pending":  (["handle"], "int"),
 }
@@ -730,7 +730,7 @@ class Compiler:
             for a in e.args[2:]:
                 self.want(a, self.expr(a), "handle")
             self.emit("chan.send %d" % (len(e.args) - 2))
-            return None
+            return "int"
         if name in BUILTINS:
             ptys, ret = BUILTINS[name]
             if len(e.args) != len(ptys):

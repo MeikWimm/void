@@ -317,12 +317,13 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
             break;
         }
         case OP_CHANNEW: PUSH(VM_TYPE_H); break;
-        case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> []
+        case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
             if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
             POP(VM_TYPE_I);
             POP(VM_TYPE_I);
             POP(VM_TYPE_H);
+            PUSH(VM_TYPE_I);
             break;
         }
         default:
@@ -587,6 +588,7 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
             if (!mem_range(t, a[0], a[1])) return "write: Text liegt außerhalb des Programmspeichers";
             uint64_t len = a[1] < VM_WRITE_MAX ? a[1] : VM_WRITE_MAX;   // Rest: nächster Aufruf
             console_write_untrusted(t->mem + a[0], len);
+            t->charge += len;       // Ausgabe kostet Budget: sonst flutet eine Schleife die Konsole
             *out = len;
             return NULL;
         }
@@ -655,6 +657,13 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         const uint8_t *im = f->code + pc + 1;
         uint32_t next = pc + 1 + (uint32_t)imm_len(op);   // Verifier garantiert: liegt im Code
 
+        if (t->charge != 0) {
+            // teure Operationen (Ausgabe) zählen wie mehrere Anweisungen: 1 pro Byte
+            uint64_t c = t->charge < budget ? t->charge : budget;
+            budget -= c;
+            t->charge -= c;
+            t->executed += c;
+        }
         if (budget-- == 0) {
             return VM_RUNNING;      // Budget für diesen Lauf verbraucht — der Aufrufer entscheidet
         }
@@ -901,7 +910,8 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
         case OP_CHANSEND: {
             uint8_t n = im[0];
             uint64_t *a = &S[t->sp - n - 3];        // [Kanal, Adresse, Länge, Handles...]
-            const char *why = chan_send(t, a[0], a[1], a[2], &a[3], n);
+            uint64_t res = 0;
+            const char *why = chan_send(t, a[0], a[1], a[2], &a[3], n, &res);
             if (why == VM_WOULD_BLOCK) {
                 t->status = VM_BLOCKED;
                 return VM_BLOCKED;
@@ -910,6 +920,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                 return trap(t, why, fr->func, pc);
             }
             t->sp -= n + 3;
+            S[t->sp++] = res;
             break;
         }
         case OP_SPAWN: {

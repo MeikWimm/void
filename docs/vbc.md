@@ -92,7 +92,7 @@ Immediates folgen direkt dem Opcode.
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben") |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
-| `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → []` Nachricht mit bis zu 4 Handles |
+| `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` Nachricht mit bis zu 4 Handles; 0 gesendet, -1 niemand empfängt mehr. Empfangsenden dürfen nicht mitreisen |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -125,7 +125,7 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Task | 0 | `wait` | – | Exit-Code (wartet; -1 bei Abbruch) |
 | Task | 1 | `status` | – | 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet |
 | Task | 2 | `kill` | – | 0 (braucht Schreibrecht) |
-| Kanal (Empfang) | 1 | `recv` | Adresse, max | Länge (wartet; -1 = keine Sender mehr) |
+| Kanal (Empfang) | 1 | `recv` | Adresse, max | Länge (wartet; -1 = keine Sender mehr, -2 = Handle-Tabelle voll, Nachricht bleibt). Nicht abgeholte Handles der vorigen Nachricht werden geschlossen |
 | Kanal (Empfang) | 3 | `pending` | – | wartende Nachrichten |
 | Kanal (Empfang) | 4 | `handles` | – | Handles in der zuletzt empfangenen Nachricht |
 | Kanal (Empfang) | callh 1 | `take` | i | i-tes Handle der zuletzt empfangenen Nachricht |

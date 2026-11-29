@@ -87,8 +87,18 @@ $(BUILD)/programs/%.vbc: programs/%.vl tools/vlc.py tools/vasm.py $(wildcard pro
 	python3 tools/vlc.py $< -o $@
 
 # ustar: das einfachste Tar-Format — das liest kernel/src/initrd.c
-$(PROGRAMS): $(VBC)
-	tar --format=ustar --owner=0 --group=0 --sort=name -cf $@ -C $(BUILD)/programs .
+# Nur die Programme mit Quelltext kommen ins Archiv (nicht übrig gebliebene .vbc gelöschter Quellen);
+# programs.list ändert sich, wenn Quellen dazukommen oder wegfallen, und baut das Archiv dann neu.
+PROG_NAMES := $(sort $(VBC:$(BUILD)/programs/%=%))
+$(BUILD)/programs.list: FORCE
+	@mkdir -p $(BUILD)
+	@echo '$(PROG_NAMES)' | cmp -s - $@ || echo '$(PROG_NAMES)' > $@
+
+$(PROGRAMS): $(VBC) $(BUILD)/programs.list
+	tar --format=ustar --owner=0 --group=0 -cf $@ -C $(BUILD)/programs $(PROG_NAMES)
+
+.PHONY: FORCE
+FORCE:
 
 # --- Limine (Bootloader-Binaries, nicht im Repo) ----------------------------
 

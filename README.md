@@ -130,6 +130,10 @@ nachvollziehen oder ändern kann.
 | 7 | Tasks bekommen Programme nur über ein Katalog-Handle | wer keinen Katalog bekommt, kann nichts starten |
 | 9 | Shell ohne Sonderrechte; Rechte für gestartete Programme stehen im Befehl | macht sichtbar, was ein Programm darf — Standard ist "nur schreiben + Uhr" |
 | 9 | Ausgaben mehrerer Tasks dürfen sich mischen | keine Konsolen-Sperre; zeigt die Präemption ehrlich |
+| 8 | Empfangsenden reisen nicht in Nachrichten; stirbt ein Empfangsende, werden seine Nachrichten verworfen | verhindert Referenzkreise, die nie freigegeben würden (Review-Fund) |
+| 8 | Fehler beim Senden/Empfangen sind Rückgabewerte, kein Abbruch | ein Auftraggeber darf einen Dienst nicht zum Absturz bringen können (Review-Fund) |
+| 8 | Verklemmung (alle warten aufeinander) bricht die beteiligten Tasks ab | sonst stünde der Rechner still |
+| 5 | Ausgabe kostet Budget: 1 Anweisung pro Byte | eine Schleife mit großen Ausgaben flutet sonst die Konsole (Review-Fund) |
 | 8 | Kanal = zwei Objekte (Empfangs- und Sendeende) | "keine Sender mehr" ist dann einfach "Sendeende hat keine Verweise mehr" |
 | 8 | mitgeschickte Handles werden kopiert, nicht verschoben | einfacher; wer sein eigenes nicht mehr braucht, schließt es (drop) |
 | 8 | Handles einer empfangenen Nachricht holt man mit take(i) | `recv` liefert nur eine Zahl; so bleibt der Verifier-Typ "Handle" erhalten |

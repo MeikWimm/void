@@ -12,7 +12,11 @@ fn frage(con: handle, auftrag: handle, antworten: handle, text: str) {
     print(con, text);
     print(con, "\n");
     let rueckweg: handle = sender(antworten);
-    send(auftrag, text, rueckweg);          // Text + Handle in einer Nachricht
+    if send(auftrag, text, rueckweg) < 0 {  // Text + Handle in einer Nachricht
+        print(con, "  kanal: der Dienst empfängt nicht mehr\n");
+        drop(rueckweg);
+        return;
+    }
     drop(rueckweg);                         // unsere Kopie brauchen wir nicht mehr
     let n: int = recv(antworten, antwort, size(antwort));
     if n < 0 {

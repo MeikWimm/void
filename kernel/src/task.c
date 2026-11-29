@@ -297,6 +297,24 @@ static bool wakeable(struct task *t) {
     }
 }
 
+/* Warten alle blockierten Tasks nur auf andere Tasks oder Kanäle? Dann kann nichts sie wecken. */
+static bool deadlocked(void) {
+    bool blocked = false;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        if (t->state == TASK_READY) {
+            return false;
+        }
+        if (t->state == TASK_BLOCKED) {
+            blocked = true;
+            if (t->vm->block == BLOCK_KEY || t->vm->block == BLOCK_TIME) {
+                return false;
+            }
+        }
+    }
+    return blocked;
+}
+
 void sched_run(void) {
     int cur = -1;
     for (;;) {
@@ -326,6 +344,25 @@ void sched_run(void) {
                 cur = i;
                 break;
             }
+        }
+        if (t == NULL && deadlocked()) {
+            // Niemand wartet auf Taste oder Zeit, alle warten aufeinander: das löst sich nie.
+            // Zuerst nur die abbrechen, die an Kanälen hängen — wer auf deren Ende wartet
+            // (etwa die Shell), wacht dann auf. Warten alle nur auf Tasks, trifft es alle.
+            bool on_chan = false;
+            for (int i = 0; i < MAX_TASKS; i++) {
+                on_chan |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block != BLOCK_WAIT;
+            }
+            for (int i = 0; i < MAX_TASKS; i++) {
+                struct task *b = &tasks[i];
+                if (b->state == TASK_BLOCKED && (!on_chan || b->vm->block != BLOCK_WAIT)) {
+                    kprintf(ANSI_YELLOW "[Task %d %s abgebrochen: Verklemmung — alle Tasks warten aufeinander]"
+                            ANSI_RESET "\n", b->id, b->name);
+                    b->vm->trap = "Verklemmung: alle Tasks warten aufeinander";
+                    task_finish(b, TASK_TRAPPED);
+                }
+            }
+            continue;
         }
         if (t == NULL) {
             // Alle warten: schlafen bis zum nächsten Interrupt (Timer, Taste) — ohne verlorenes Aufwachen

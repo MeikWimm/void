@@ -1,0 +1,43 @@
+// Test: Kanäle, die sich gegenseitig am Leben halten wollen (Review-Funde Etappe 8).
+// Muss sauber durchlaufen — ohne Kernel-Absturz und ohne Speicherleck.
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    // 1. lange Kette: jeder Kanal trägt das Sendeende des vorigen — früher ein Kernel-Stapelüberlauf
+    let prev: handle = channel();
+    let prev_tx: handle = sender(prev);
+    let i: int = 0;
+    while i < 3000 {
+        let rx: handle = channel();
+        let tx: handle = sender(rx);
+        _ = send(tx, "k", prev_tx);
+        drop(prev_tx);
+        drop(prev);
+        prev = rx;
+        prev_tx = tx;
+        i = i + 1;
+    }
+    drop(prev_tx);
+    drop(prev);
+    // 2. Kreis: ein Kanal trägt sein eigenes Sendeende — früher ein Leck pro Durchlauf
+    i = 0;
+    while i < 150000 {      // mit Leck: ~350 MiB, mehr als der Rechner hat
+        let rx: handle = channel();
+        let tx: handle = sender(rx);
+        _ = send(tx, "x", tx);
+        drop(tx);
+        drop(rx);
+        i = i + 1;
+    }
+    // 3. Senden ohne Empfänger ist ein Fehlerwert, kein Abbruch
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    drop(rx);
+    if send(tx, "hallo?") != 0 - 1 {
+        print(con, "kanalkreis: send ohne Empfänger hätte -1 liefern müssen\n");
+        return 1;
+    }
+    print(con, "kanalkreis: Kette, Kreise und Senden ins Leere ok\n");
+    return 0;
+}
