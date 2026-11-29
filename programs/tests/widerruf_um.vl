@@ -1,0 +1,15 @@
+// Etappe 13: an einen umgelegten Widerrufer lässt sich nichts mehr hängen.
+// Ein Widerrufer mit nur Leserecht reicht zum Anhängen (wrap), aber nicht zum Umlegen.
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let w: handle = revoker();
+    let leser: handle = restrict(w, R_READ);
+    let k: handle = wrap(con, leser);
+    _ = revoke(w);
+    if !is_none(k) || !revoked(leser) {
+        return 1;
+    }
+    drop(wrap(con, w));
+    return 2;
+}

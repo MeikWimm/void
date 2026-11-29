@@ -93,7 +93,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
 | `size(puffer) -> int` | Größe eines Puffers |
@@ -109,11 +109,31 @@ Kommentare `// ...`.
 | `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr, -2 = Handle-Tabelle voll |
 | `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
 | `none() -> handle` | das leere Handle (z. B. als Anfangswert) |
-| `is_none(h) -> bool` | ist h leer? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
+| `is_none(h) -> bool` | ist h leer oder widerrufen? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
 | `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende) oder Unterbrechung (Strg+C) |
 | `task_list(liste, puffer, max) -> int` | Schnappschuss aller Tasks (64 Bytes pro Task, Aufbau in docs/vbc.md); nur mit der Taskliste |
 | `cap_at(i) -> handle`, `slot_of(h) -> int` | eigenes Handle über seinen Platz in der Handle-Tabelle (leer, wenn dort keins liegt; `slot_of` auf ein leeres Handle bricht ab) |
+| `revoker() -> handle` | neuer Widerrufer (Etappe 13) |
+| `wrap(h, w) -> handle` | Kopie von h, die an Widerrufer w hängt — zum Verleihen |
+| `revoke(w) -> int` | alle Kopien weg, die an w hängen, überall; 1 = umgelegt, 0 = war es schon |
+| `revoked(w) -> bool` | ist w schon umgelegt? |
+
+### Verleihen und zurücknehmen
+
+Wer ein Handle weitergibt, gibt es normalerweise für immer weg. Über einen Widerrufer lässt es
+sich verleihen (so macht es `programs/widerruf.vl`):
+
+```
+let w: handle = revoker();
+let leihe: handle = spawn(open(kat, "leiher"), wrap(con, w), uhr);
+...
+_ = revoke(w);          // leiher — und jeder, dem leiher die Konsole weitergegeben hat — verliert sie
+```
+
+Danach ist das geliehene Handle beim Empfänger ein *Grabstein*: `is_none` ist wahr, benutzen
+bricht ab ("Handle wurde widerrufen"). Wer vorsichtig ist, prüft vorher mit `is_none`.
+Kopien (`restrict`, `spawn`, `send`) hängen immer an denselben Widerrufern wie das Original.
 
 ### Auf mehrere Dinge warten
 

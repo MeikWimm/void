@@ -1,0 +1,28 @@
+// melder — schickt alle 100 ms eine Nachricht über ein geliehenes Sendeende (Handle 0).
+
+import "std.vl";
+
+fn main() -> int {
+    let tx: handle = cap(0);
+    let uhr: handle = cap(1);
+    let i: int = 1;
+    while true {
+        if is_none(tx) {
+            return 0;           // widerrufen
+        }
+        let r: int = 0;
+        if i == 1 {
+            r = send(tx, "melder: eins");
+        } else if i == 2 {
+            r = send(tx, "melder: zwei");
+        } else {
+            r = send(tx, "melder: und so weiter");
+        }
+        if r < 0 {
+            return 1;           // niemand empfängt mehr
+        }
+        i = i + 1;
+        sleep(uhr, 100);
+    }
+    return 0;
+}

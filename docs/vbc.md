@@ -87,8 +87,8 @@ Immediates folgen direkt dem Opcode.
 | `0x71` | `cap.call` | u8 Operation, u8 n | `[h, i × n] → [i]` |
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
-| `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste) |
+| `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben") |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -98,6 +98,8 @@ Immediates folgen direkt dem Opcode.
 | `0x7C` | `ev.bind` | | `[h Quelle, h Sendeende, i Marke] → []` Ereignis der Quelle als Nachricht an den Kanal (siehe unten) |
 | `0x7D` | `cap.at` | | `[i Platz] → [h]` eigenes Handle in diesem Platz (leer, wenn dort keins liegt) |
 | `0x80` | `cap.slot` | | `[h] → [i]` Platz eines eigenen Handles |
+| `0x81` | `cap.revoker` | | `[] → [h]` neuer Widerrufer (lesen, schreiben, weitergeben) |
+| `0x82` | `cap.wrap` | | `[h, h Widerrufer] → [h']` Kopie von h, die zusätzlich an diesem Widerrufer hängt (Leserecht auf ihn) |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -136,6 +138,8 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Kanal (Empfang) | callh 1 | `take` | i | i-tes Handle der zuletzt empfangenen Nachricht |
 | Kanal (Empfang) | callh 2 | `sender` | – | neues Sendeende |
 | Taskliste | 0 | `task_list` | Adresse, max | Anzahl Einträge: Schnappschuss aller Tasks, 64 Bytes pro Task (siehe unten) |
+| Widerrufer | 0 | `revoke` | – | 1 umgelegt, 0 war es schon (braucht Schreibrecht) |
+| Widerrufer | 1 | `revoked` | – | 1 umgelegt, 0 nicht |
 
 **Das leere Handle** (Etappe 11) hat den Wert `0xFFFFFFFFFFFFFFFF` — kein Platz der Tabelle.
 Ungesetzte Handle-Locals enthalten es, `cap.none` legt es auf den Stapel. `cap.type` liefert
@@ -176,6 +180,20 @@ der Handle-Tabelle anzusprechen (wie eine CPtr in seL4) — etwa, um sich in ein
 welcher Task welcher Job ist. Fälschen lässt sich damit nichts: erreichbar ist nur die eigene Tabelle.
 `cap.at` liefert keine Handles einer empfangenen Nachricht, die noch nicht mit `take` abgeholt
 sind; `cap.slot` auf das leere Handle bricht ab ("Handle ist leer").
+
+**Widerruf** (Etappe 13, Typ 9). Ein Handle kann an bis zu 4 Widerrufern hängen: `cap.wrap`
+macht eine Kopie, die zusätzlich an einem hängt. `cap.restrict`, `task.spawn`, `chan.send` und
+`ev.bind` geben die Widerrufer immer mit — eine Kopie kann sich nicht von ihnen lösen. `revoke` auf
+einem Widerrufer schneidet ALLE Handles ab, die an ihm hängen: in den Tabellen aller Tasks, in
+wartenden Nachrichten und in `ev.bind`-Bindungen. Das Objekt verliert diese Verweise sofort (ein Kanal,
+dessen Sendeenden alle widerrufen sind, liefert beim Empfänger -1). Der alte Handle-Wert bleibt als
+*Grabstein* stehen, bis sein Platz neu vergeben wird (neue Handles nehmen zuerst ganz freie Plätze):
+`cap.type` und `cap.rights` liefern 0 (`is_none` ist wahr), `cap.drop` räumt ihn weg, jede andere
+Operation bricht ab ("Handle wurde widerrufen"). Ein Task, der gerade über ein abgeschnittenes Handle
+wartet, wird geweckt; die wartende Anweisung läuft noch einmal und bricht dann ab. Ein Handle, das
+in einer Nachricht unterwegs widerrufen wird, kommt als Grabstein an (`take` liefert ihn).
+`cap.wrap` an einen umgelegten Widerrufer bricht ab. Der Widerrufer selbst ist ein gewöhnliches Handle:
+mit nur Leserecht kann man Handles an ihn hängen, aber ihn nicht umlegen.
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
 hat — sonst blieben Waisen, die niemand mehr beenden kann. Dafür merkt sich jeder Task seine

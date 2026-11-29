@@ -8,6 +8,7 @@
 #include "keyboard.h"
 #include "kprintf.h"
 #include "kstring.h"
+#include "revoke.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -26,6 +27,7 @@ enum {
     OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
     OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
+    OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82,
 };
 
 volatile bool vm_preempt;
@@ -60,6 +62,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_EVBIND)          return "ev.bind";
     if (op == OP_CAPAT)           return "cap.at";
     if (op == OP_CAPSLOT)         return "cap.slot";
+    if (op == OP_CAPREVOKER)      return "cap.revoker";
+    if (op == OP_CAPWRAP)         return "cap.wrap";
     return NULL;
 }
 
@@ -329,6 +333,8 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_EVBIND: POP(VM_TYPE_I); POP(VM_TYPE_H); POP(VM_TYPE_H); break;        // [Quelle, Sendeende, Marke] -> []
         case OP_CAPAT: POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;                         // [Platz] -> [h]
         case OP_CAPSLOT: POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;                       // [h] -> [Platz]
+        case OP_CAPREVOKER: PUSH(VM_TYPE_H); break;                                      // [] -> [Widerrufer]
+        case OP_CAPWRAP: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;       // [h, Widerrufer] -> [h']
         case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
             if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
@@ -660,6 +666,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_TASK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // wait, status, kill
     case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 ? CAP_R_READ : RIGHTS_UNKNOWN;     // recv, pending, handles
     case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
+    case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -728,6 +735,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
             return NULL;
         }
         return "Uhr kennt diese Operation nicht";
+    case KOBJ_REVOKER:
+        return revoke_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -983,6 +992,10 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             struct cap_entry *e;
             const char *err = cap_lookup(&t->caps, S[t->sp - 1], 0, &e);
+            if (err == CAP_ERR_REVOKED) {
+                S[t->sp - 1] = 0;       // widerrufen: so gut wie leer (is_none ist wahr) — so kann man es prüfen
+                break;
+            }
             if (err != NULL) {
                 return trap(t, err, fr->func, pc);
             }
@@ -1086,6 +1099,25 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                 }
             }
             S[t->sp - 1] = h;
+            break;
+        }
+        case OP_CAPREVOKER: {
+            const char *why;
+            cap_handle h = revoke_new(t, &why);
+            if (h == CAP_HANDLE_NONE) {
+                return trap(t, why, fr->func, pc);
+            }
+            S[t->sp++] = h;
+            break;
+        }
+        case OP_CAPWRAP: {          // [h, Widerrufer] -> [Kopie von h, die am Widerrufer hängt]
+            cap_handle out;
+            const char *why = revoke_wrap(t, S[t->sp - 2], S[t->sp - 1], &out);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp--;
+            S[t->sp - 1] = out;
             break;
         }
         case OP_CAPSLOT: {

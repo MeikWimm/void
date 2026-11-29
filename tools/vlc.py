@@ -372,10 +372,16 @@ BUILTINS = {
     "slot_of":  (["handle"], "int"),            # Platznummer eines eigenen Handles
     # Etappe 12.5: Taskliste
     "task_list": (["handle", "ptr", "int"], "int"),  # Schnappschuss aller Tasks, 64 Bytes pro Task -> Anzahl
+    # Etappe 13: Widerruf
+    "revoker":  ([], "handle"),                 # neuer Widerrufer
+    "wrap":     (["handle", "handle"], "handle"),   # wrap(h, w): Kopie von h, die an w hängt
+    "revoke":   (["handle"], "int"),            # alle Kopien weg, die an w hängen -> 1 (0: war es schon)
+    "revoked":  (["handle"], "bool"),           # ist w schon umgelegt?
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
-                  "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8}
+                  "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
+                  "T_REVOKER": 9}
 
 
 class Var:
@@ -783,6 +789,8 @@ class Compiler:
                 "none": ["cap.none"], "is_none": ["cap.type", "eqz"], "last_error": ["err.text"],
                 "notify": ["ev.bind"], "cap_at": ["cap.at"], "slot_of": ["cap.slot"],
                 "task_list": ["cap.call 0 2"],
+                "revoker": ["cap.revoker"], "wrap": ["cap.wrap"], "revoke": ["cap.call 0 0"],
+                "revoked": ["cap.call 1 0"],
             }[name]
             self.emit(*code)
             return ret

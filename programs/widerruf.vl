@@ -1,0 +1,60 @@
+// widerruf — Handles verleihen und zurücknehmen (Etappe 13).
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog.
+//
+// Teil 1: Wir verleihen die Konsole an "leiher" — über einen Widerrufer. leiher gibt sie
+// selbst an "enkel" weiter, den wir nie zu sehen bekommen. Dann legen wir den Widerrufer um:
+// BEIDE verlieren die Konsole. leiher prüft vor jeder Zeile mit is_none und hört sauber auf,
+// enkel schreibt einfach weiter und wird abgebrochen.
+//
+// Teil 2: Wir verleihen ein Sendeende an "melder". Nach dem Widerruf gibt es keinen Sender
+// mehr — recv liefert -1, als hätte melder sein Sendeende selbst geschlossen.
+
+import "std.vl";
+
+buf post[64];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "  widerruf braucht den Katalog: run widerruf +katalog\n");
+        return 1;
+    }
+
+    print(con, "  widerruf: verleihe die Konsole an leiher (über Widerrufer 1)\n");
+    let w: handle = revoker();
+    let geliehen: handle = wrap(con, w);    // unsere Konsole bleibt, wie sie ist
+    let leiher: handle = spawn(open(kat, "leiher"), geliehen, uhr, kat);
+    drop(geliehen);
+    sleep(uhr, 350);
+    _ = revoke(w);
+    print(con, "  widerruf: Widerrufer 1 umgelegt — ab hier schreiben leiher und enkel nichts mehr\n");
+    let code: int = wait(leiher);
+    sleep(uhr, 150);                        // enkel bemerkt es bei seiner nächsten Zeile
+    print(con, "  widerruf: leiher endete mit Exit-Code ");
+    print_int(con, code);
+    print(con, ", unsere Konsole geht noch\n");
+
+    print(con, "  widerruf: verleihe ein Sendeende an melder (über Widerrufer 2)\n");
+    let w2: handle = revoker();
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let melder: handle = spawn(open(kat, "melder"), wrap(tx, w2), uhr);
+    drop(tx);                               // jetzt gibt es nur noch das geliehene Sendeende
+    let i: int = 0;
+    while i < 3 {
+        let n: int = recv(rx, post, size(post));
+        print(con, "  widerruf: <- ");
+        write_bytes(con, post, n);
+        print(con, "\n");
+        i = i + 1;
+    }
+    _ = revoke(w2);
+    print(con, "  widerruf: Widerrufer 2 umgelegt\n");
+    while recv(rx, post, size(post)) >= 0 {
+    }
+    _ = wait(melder);
+    print(con, "  widerruf: recv liefert -1 — kein Sender mehr\n");
+    return 0;
+}

@@ -15,6 +15,9 @@
  *   Weitergabe   nur mit CAP_R_TRANSFER (Etappe 8: über Kanäle)
  *   Schließen    cap_drop(); der Platz bekommt eine neue Generation, damit alte
  *                Kopien des Handle-Werts ungültig werden (kein "ABA"-Problem)
+ *   Widerruf     Etappe 13: ein Handle kann an Widerrufern hängen (cap.wrap). Wer den
+ *                Widerrufer umlegt, nimmt ALLEN Kopien das Handle weg — auch denen, die
+ *                inzwischen weitergegeben wurden (revoke.h)
  *
  * Inspiriert von EROS/KeyKOS und seL4.
  */
@@ -36,6 +39,7 @@ enum kobj_type {
     KOBJ_CHANNEL,       // Etappe 8: Nachrichtenkanal
     KOBJ_INTERRUPT,     // Etappe 12: Strg+C (nur die Shell hat ein Handle darauf)
     KOBJ_TASKLIST,      // Etappe 12.5: alle Tasks ansehen (ps) — nur die Shell
+    KOBJ_REVOKER,       // Etappe 13: Widerrufer (Caretaker) — legt man ihn um, sind seine Handles weg
     KOBJ_TYPE_COUNT,
 };
 
@@ -51,11 +55,24 @@ void kobj_get(struct kobj *o);
 void kobj_put(struct kobj *o);
 
 #define CAP_SLOTS 32
+#define CAP_VIA   4             // an so vielen Widerrufern kann ein Handle höchstens hängen (verschachtelt)
 
 struct cap_entry {
     struct kobj *obj;           // NULL = Platz frei
     uint32_t     rights;
+    uint8_t      nvia;
+    bool         revoked;       // obj == NULL und widerrufen: "Grabstein", bis der Platz neu vergeben wird
+    struct kobj *via[CAP_VIA];  // Widerrufer, an denen dieses Handle hängt (jeder hält einen Verweis)
     uint64_t     gen;           // zählt bei jedem Schließen hoch (56 Bit im Handle: läuft praktisch nie über)
+};
+
+/* Ein Handle außerhalb einer Tabelle: unterwegs in einer Nachricht oder in einer notify-Bindung.
+   Hält je einen Verweis auf obj und alle Widerrufer. obj == NULL: leer (oder widerrufen). */
+struct cap_ref {
+    struct kobj *obj;
+    uint32_t     rights;
+    uint8_t      nvia;
+    struct kobj *via[CAP_VIA];
 };
 
 struct cap_table {
@@ -66,6 +83,7 @@ struct cap_table {
 typedef uint64_t cap_handle;
 #define CAP_HANDLE_NONE UINT64_MAX
 extern const char CAP_ERR_EMPTY[];      // "Handle ist leer" (cap_lookup auf das leere Handle)
+extern const char CAP_ERR_REVOKED[];    // "Handle wurde widerrufen"
 
 struct kobj *kobj_console(void);
 struct kobj *kobj_clock(void);
@@ -82,3 +100,28 @@ cap_handle   cap_restrict(struct cap_table *t, cap_handle h, uint32_t mask, cons
 const char  *cap_drop(struct cap_table *t, cap_handle h);
 void         cap_table_clear(struct cap_table *t);
 uint32_t     cap_count(const struct cap_table *t);
+
+/* ===== Etappe 13: Weitergeben mit allen Widerrufern ===== */
+/* Kopie in einen bestimmten Platz (spawn): gleiche Rechte, gleiche Widerrufer. */
+bool         cap_grant_copy(struct cap_table *t, uint32_t slot, const struct cap_entry *src);
+/* Ein Handle als cap_ref herausnehmen (neue Verweise) — für Nachrichten und Bindungen. */
+void         cap_ref_from(struct cap_ref *r, const struct cap_entry *src);
+/* cap_ref in die Tabelle legen; die Verweise gehen an das Handle über. Leer: ein Grabstein. */
+cap_handle   cap_install_ref(struct cap_table *t, struct cap_ref *r);
+void         cap_ref_release(struct cap_ref *r);     // alle Verweise abgeben, r wird leer
+/* Hängt das Handle an Widerrufer w? */
+bool         cap_via_has(const struct kobj *const *via, uint8_t nvia, const struct kobj *w);
+/* Neue Kopie von h, die zusätzlich an Widerrufer w hängt. */
+cap_handle   cap_wrap(struct cap_table *t, cap_handle h, struct kobj *w, const char **err);
+
+/* Für den Widerruf (revoke.c): Verweise sammeln, statt sie mitten im Durchlauf abzugeben —
+   kobj_put kann Objekte freigeben, deren Listen gerade durchlaufen werden. */
+#define CAP_DROPS 256
+struct cap_drops {
+    struct kobj *o[CAP_DROPS];
+    uint32_t     n;
+    bool         full;          // nicht alles passte: noch ein Durchlauf nötig
+};
+/* Hängt e an w? Dann Grabstein daraus machen und die Verweise in d sammeln. true = abgeschnitten. */
+bool         cap_entry_cut(struct cap_entry *e, const struct kobj *w, struct cap_drops *d);
+bool         cap_ref_cut(struct cap_ref *r, const struct kobj *w, struct cap_drops *d);

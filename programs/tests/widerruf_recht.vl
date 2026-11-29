@@ -1,0 +1,8 @@
+// Etappe 13: umlegen braucht das Schreibrecht auf den Widerrufer.
+
+fn main() -> int {
+    let w: handle = revoker();
+    let leser: handle = restrict(w, R_READ);
+    _ = revoke(leser);
+    return 1;
+}

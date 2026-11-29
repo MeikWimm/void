@@ -1,0 +1,23 @@
+// leiher — bekommt von widerruf eine geliehene Konsole und gibt sie an enkel weiter.
+// Handles: 0 Konsole (geliehen), 1 Uhr, 2 Katalog.
+// Vor jeder Zeile: is_none — ist die Konsole widerrufen, hört leiher sauber auf (Exit-Code 7).
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    _ = spawn(open(cap(2), "enkel"), con, uhr);   // weitergegeben: hängt am selben Widerrufer
+    let i: int = 1;
+    while true {
+        if is_none(con) {
+            return 7;           // widerrufen: so gut wie leer
+        }
+        print(con, "  leiher: ich darf schreiben (");
+        print_int(con, i);
+        print(con, ")\n");
+        i = i + 1;
+        sleep(uhr, 100);
+    }
+    return 0;
+}

@@ -15,6 +15,7 @@
 #include "vmboot.h"
 #include "cap.h"
 #include "task.h"
+#include "revoke.h"
 #include "io.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -49,6 +50,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_CAPS]     = "Capabilities: was ein Programm darf",
     [PH_TASKS]    = "Tasks ohne fork: der Scheduler",
     [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
+    [PH_REVOKE]   = "Widerruf: Handles verleihen und zurücknehmen",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
     [PH_DONE]     = "Zusammenfassung",
 };
@@ -58,7 +60,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -196,6 +198,14 @@ static const char *const intros[PH_COUNT] = {
         "und der Dienst antwortet genau dorthin. Es gibt keine globalen Namen, keine Prozess-IDs zum\n"
         "Adressieren: wer kein Handle bekommen hat, kann niemanden erreichen. Ist die Schlange voll,\n"
         "wartet der Sender; ist sie leer, der Empfänger; gibt es keinen Sender mehr, liefert recv -1.\n",
+    [PH_REVOKE] =
+        "Ein Handle weiterzugeben ist bisher endgültig: was der andere hat, kann man ihm nicht wieder\n"
+        "wegnehmen. Der Ausweg ist der Caretaker (Redell 1974, so auch in KeyKOS und E): man gibt nicht\n"
+        "das Handle selbst weiter, sondern eine Kopie, die an einem WIDERRUFER hängt — wrap(h, w). Legt\n"
+        "man ihn um (revoke), sind alle diese Kopien weg, überall: in den Tabellen aller Tasks, in Nach-\n"
+        "richten unterwegs, in notify-Bindungen. Auch Kopien von Kopien — restrict, spawn und send geben\n"
+        "die Widerrufer mit, ein Handle kann sich nicht von ihnen lösen. Das Objekt verliert diese Verweise\n"
+        "sofort; der alte Handle-Wert bleibt als Grabstein: is_none ist wahr, benutzen bricht ab.\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
         "Sie bekommt vom Kernel fünf Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
@@ -936,8 +946,12 @@ static void show_handle(const char *what, cap_handle h, const struct cap_table *
     if (err != NULL) {
         kprintf(ANSI_YELLOW "%s" ANSI_RESET "\n", err);
     } else {
-        kprintf("%s, Rechte %s%s%s\n", e->obj->name, (e->rights & CAP_R_READ) ? "R" : "-",
+        kprintf("%s, Rechte %s%s%s", e->obj->name, (e->rights & CAP_R_READ) ? "R" : "-",
                 (e->rights & CAP_R_WRITE) ? "W" : "-", (e->rights & CAP_R_TRANSFER) ? "T" : "-");
+        for (uint8_t i = 0; i < e->nvia; i++) {
+            kprintf("%s%u", i == 0 ? ", hängt an Widerrufer " : "+", revoker_id(e->via[i]));
+        }
+        kprintf("\n");
     }
 }
 
@@ -974,6 +988,41 @@ static void page_caps(void) {
                     r->status == VM_DONE ? "" : r->error);
         }
     }
+}
+
+static void page_revoke(void) {
+    section("Live vorgeführt mit einer frischen Handle-Tabelle");
+    static struct cap_table t;
+    cap_table_clear(&t);
+    struct kobj *w = revoker_create();
+    if (w == NULL) {
+        kprintf("  (kein Speicher)\n");
+        return;
+    }
+    cap_grant(&t, 0, kobj_console(), CAP_R_ALL);
+    cap_grant(&t, 1, w, CAP_R_ALL);
+    cap_handle con = cap_from_slot(&t, 0), wh = cap_from_slot(&t, 1);
+    show_handle("Konsole in Platz 0", con, &t);
+    show_handle("Widerrufer in Platz 1", wh, &t);
+    const char *err;
+    cap_handle k = cap_wrap(&t, con, w, &err);
+    show_handle("cap.wrap(Konsole, Widerrufer)", k, &t);
+    cap_handle k2 = cap_restrict(&t, k, CAP_R_WRITE, &err);
+    show_handle("cap.restrict auf die Kopie", k2, &t);
+    uint32_t n = revoke_now(w, &t);
+    kprintf("  revoke: %u Handle(s) abgeschnitten\n", n);
+    show_handle("das Original", con, &t);
+    show_handle("die Kopie", k, &t);
+    show_handle("die Kopie der Kopie", k2, &t);
+    cap_handle again = cap_install(&t, kobj_clock(), CAP_R_READ);
+    show_handle("neues Handle (Uhr)", again, &t);
+    kprintf("  (neue Handles nehmen zuerst ganz freie Plätze: die Grabsteine melden noch \"widerrufen\")\n");
+    cap_table_clear(&t);
+
+    const struct revoke_stats *rs = revoke_stats();
+    section("Bisher");
+    kprintf("  %lu Widerrufer angelegt, %lu umgelegt, %lu Handle(s) abgeschnitten, %lu Durchlauf/Durchläufe\n",
+            rs->created, rs->revoked, rs->cut, rs->passes);
 }
 
 static const char *task_state_name(enum task_state s) {
@@ -1082,6 +1131,7 @@ void explain_step(enum phase p) {
     case PH_CAPS:     page_caps();     break;
     case PH_TASKS:    page_tasks();    break;
     case PH_CHANNELS: page_tasks();    break;      // dieselbe Tabelle: jetzt mit kanal und grossdienst
+    case PH_REVOKE:   page_revoke(); page_tasks(); break;
     case PH_DONE:     page_done();     break;
     default: break;
     }
@@ -1282,6 +1332,9 @@ void explain_export(bool crashed) {
        ks->drains, ks->dropped, ks->max_used, ks->ring_size);
     jf("\"shadow_bytes\":%lu,\"glyphs\":%lu,\"scrolls\":%lu,\"flushes\":%lu,\"pixels_copied\":%lu}",
        cs->shadow_bytes, cs->glyphs, cs->scrolls, cs->flushes, cs->pixels_copied);
+    const struct revoke_stats *rs = revoke_stats();
+    jf(",\"revoke\":{\"created\":%lu,\"revoked\":%lu,\"cut\":%lu,\"passes\":%lu}", rs->created, rs->revoked,
+       rs->cut, rs->passes);
 
     // Etappe 4: Hardware, Interrupts, Zeit, Eingabe
     jf(",\"tsc_hz\":%lu", trace_tsc_hz());

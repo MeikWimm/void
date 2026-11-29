@@ -285,6 +285,9 @@ BOOT_PROGRAMS = [
     ("vl_grenze", r"abgebrochen Index außerhalb des Puffers"),
     ("leer", r"abgebrochen Handle ist leer"),
     ("ausgabe", r"beendet +Exit-Code 0"),
+    ("widerruf", r"abgebrochen Handle wurde widerrufen"),
+    ("widerruf_um", r"abgebrochen cap\.wrap: dieser Widerrufer ist schon umgelegt"),
+    ("widerruf_recht", r"abgebrochen Handle hat kein Schreibrecht"),
 ]
 
 
@@ -451,6 +454,59 @@ def t_kreis(vm):
         raise Failed("kreis lief nach der Verklemmung nicht weiter")
     if "shell.vbc abgebrochen" in t or "Shell abgebrochen" in t:
         raise Failed("die Shell wurde mit abgebrochen")
+
+
+WIDERRUF_LINES = [
+    r"widerruf: verleihe die Konsole an leiher",
+    r"leiher: ich darf schreiben \(1\)",
+    r"enkel:  ich auch",
+    r"widerruf: Widerrufer 1 umgelegt",
+    r"\[Task \d+ enkel\.vbc abgebrochen: Handle wurde widerrufen\]",
+    r"widerruf: leiher endete mit Exit-Code 7, unsere Konsole geht noch",
+    r"widerruf: <- melder: eins",
+    r"widerruf: <- melder: zwei",
+    r"widerruf: Widerrufer 2 umgelegt",
+    r"widerruf: recv liefert -1 — kein Sender mehr",
+]
+
+
+def check_widerruf(t):
+    pos = 0
+    for want in WIDERRUF_LINES:
+        m = re.compile(want).search(t, pos)
+        if not m:
+            raise Failed("widerruf: %r fehlt (oder falsche Reihenfolge): %r" % (want, t[pos:pos + 1500]))
+        pos = m.end()
+    after = t[t.index("Widerrufer 1 umgelegt"):]
+    if re.search(r"leiher: ich darf schreiben|enkel:  ich auch", after):
+        raise Failed("nach dem Widerruf hat noch jemand mit der geliehenen Konsole geschrieben")
+    if "leiher.vbc abgebrochen" in t:
+        raise Failed("leiher hätte den Widerruf mit is_none bemerken sollen")
+    if "melder.vbc abgebrochen" in t:
+        raise Failed("melder hätte den Widerruf mit is_none bemerken sollen")
+
+
+@test("widerruf", "")
+def t_widerruf(vm):
+    """Etappe 13: Widerruf beim Start und aus der Shell — auch der Enkel verliert die Konsole."""
+    boot_to_shell(vm)
+    t = vm.text()
+    check_widerruf(t[t.index("Widerruf"):])
+    before = len(vm.text())
+    vm.line("run widerruf")
+    if "widerruf braucht den Katalog" not in vm.text()[before:]:
+        raise Failed("widerruf ohne Katalog: keine verständliche Meldung")
+    before = len(vm.text())
+    vm.line("run widerruf +katalog", timeout=60)
+    t = vm.text()[before:]
+    check_widerruf(t)
+    if "[widerruf beendet, Exit-Code 0" not in t:
+        raise Failed("widerruf endete in der Shell nicht normal: %r" % t[-600:])
+    # nichts ist übrig: keine Tasks außer der Shell
+    vm.line("ps")
+    t = vm.text()[before:]
+    if re.search(r"enkel|leiher|melder", t[t.rindex("ps"):]):
+        raise Failed("nach widerruf laufen noch Tasks: %r" % t[-800:])
 
 
 @test("jobs", "")

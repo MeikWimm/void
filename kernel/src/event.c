@@ -15,8 +15,9 @@ struct kobj *kobj_interrupt(void) {
     return &interrupt_obj;
 }
 
-/* Bindung der Unterbrechung (Strg+C) */
-static struct kobj *intr_tx;
+/* Bindung der Unterbrechung (Strg+C): Sendeende + die Widerrufer von Quelle und Sendeende */
+static struct cap_ref intr;
+#define intr_tx intr.obj
 static uint64_t     intr_tag;
 static int          intr_owner;     // ID des Tasks, der gebunden hat
 
@@ -37,8 +38,7 @@ bool event_interrupt(void) {
     }
     if (!chan_kernel_alive(intr_tx)) {
         // Der Zuhörer ist weg (z. B. die Shell hat geendet): Bindung lösen, Strg+C ist wieder ein Zeichen
-        kobj_put(intr_tx);
-        intr_tx = NULL;
+        cap_ref_release(&intr);
         st.listening = false;
         return false;
     }
@@ -64,6 +64,22 @@ bool event_external(const struct kobj *rx) {
     return intr_tx != NULL && chan_same(intr_tx, rx);
 }
 
+void event_post_ref(struct cap_ref *r, uint64_t tag) {
+    struct cap_ref c = *r;
+    *r = (struct cap_ref){ 0 };
+    event_post(c.obj, tag);                 // übernimmt den Verweis auf das Sendeende
+    c.obj = NULL;
+    cap_ref_release(&c);                    // ... die Widerrufer gibt es hier ab
+}
+
+uint32_t event_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+    if (cap_ref_cut(&intr, w, d)) {
+        st.listening = false;               // Strg+C ist wieder ein Zeichen
+        return 1;
+    }
+    return 0;
+}
+
 const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t tag) {
     struct cap_entry *src, *dst;
     const char *err = cap_lookup(&t->caps, h, CAP_R_READ, &src);
@@ -77,30 +93,51 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
     if (!chan_is_tx(dst->obj)) {
         return "notify: das zweite Handle ist kein Sendeende eines Kanals";
     }
-    switch (src->obj->type) {
-    case KOBJ_TASK:
+    // Die Bindung hängt an den Widerrufern BEIDER Handles: wird eins davon widerrufen, ist sie weg
+    // (sonst bliebe eine Bindung als Weg am Widerruf vorbei)
+    struct kobj *via[CAP_VIA];
+    uint8_t nvia = 0;
+    for (int k = 0; k < 2; k++) {
+        const struct cap_entry *e = k == 0 ? dst : src;
+        for (uint8_t i = 0; i < e->nvia; i++) {
+            if (cap_via_has((const struct kobj *const *)via, nvia, e->via[i])) {
+                continue;
+            }
+            if (nvia == CAP_VIA) {
+                return "notify: die beiden Handles hängen zusammen an mehr als 4 Widerrufern";
+            }
+            via[nvia++] = e->via[i];
+        }
+    }
+    if (src->obj->type != KOBJ_TASK && src->obj->type != KOBJ_INTERRUPT) {
+        return "notify: dieses Objekt meldet keine Ereignisse (nur Task und Unterbrechung)";
+    }
+    if (src->obj->type == KOBJ_TASK && (src->rights & CAP_R_WRITE) == 0) {
         // Wie kill: wer das Ende eines Tasks bestellt, ersetzt eine frühere Bestellung — das darf
         // nur, wer den Task auch steuern darf (Schreibrecht), nicht jeder, der ihn nur ansehen darf
-        if ((src->rights & CAP_R_WRITE) == 0) {
-            return "notify: auf einen Task nur mit Schreibrecht (wie kill)";
-        }
-        kobj_get(dst->obj);
-        task_watch(src->obj, dst->obj, tag);        // übernimmt den Verweis
+        return "notify: auf einen Task nur mit Schreibrecht (wie kill)";
+    }
+    struct cap_ref ref = { .obj = dst->obj, .rights = dst->rights, .nvia = nvia };
+    kobj_get(dst->obj);
+    for (uint8_t i = 0; i < nvia; i++) {
+        ref.via[i] = via[i];
+        kobj_get(via[i]);
+    }
+    switch (src->obj->type) {
+    case KOBJ_TASK:
+        task_watch(src->obj, &ref, tag);            // übernimmt die Verweise
         return NULL;
-    case KOBJ_INTERRUPT:
-        kobj_get(dst->obj);
-        if (intr_tx != NULL) {
-            kobj_put(intr_tx);
-        }
-        intr_tx = dst->obj;
+    default: {
+        struct cap_ref old = intr;
+        intr = ref;
+        cap_ref_release(&old);
         intr_tag = tag;
         intr_owner = t->owner ? ((struct task *)t->owner)->id : 0;
         st.listening = true;
         TRACE(TC_VM, "Strg+C geht ab jetzt als Nachricht an Task %lu (Marke %lu)",
               (uint64_t)(t->owner ? ((struct task *)t->owner)->id : 0), tag);
         return NULL;
-    default:
-        return "notify: dieses Objekt meldet keine Ereignisse (nur Task und Unterbrechung)";
+    }
     }
 }
 

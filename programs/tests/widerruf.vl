@@ -1,0 +1,41 @@
+// Etappe 13: Widerruf. Kopien (wrap, restrict, verschachtelt) sind nach revoke überall weg,
+// das Original bleibt. Benutzen bricht ab ("Handle wurde widerrufen") — beim Start, nicht vorher.
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let w: handle = revoker();
+    if kind(w) != T_REVOKER || rights(w) != R_READ + R_WRITE + R_TRANSFER {
+        return 1;
+    }
+    if revoked(w) {
+        return 2;
+    }
+    let k: handle = wrap(con, w);
+    if kind(k) != T_CONSOLE || rights(k) != rights(con) {
+        return 3;
+    }
+    let nur: handle = restrict(k, R_WRITE);     // Kopie der Kopie: hängt auch an w
+    let w2: handle = revoker();
+    let tief: handle = wrap(nur, w2);           // an w UND an w2
+    let ww: handle = wrap(w2, w);               // auch Widerrufer lassen sich verleihen
+    write(k, "widerruf: geliehen\n");
+    if revoke(w) != 1 {
+        return 4;
+    }
+    if revoke(w) != 0 {
+        return 5;           // zweites Mal: war schon umgelegt
+    }
+    if !revoked(w) || revoked(w2) {
+        return 6;
+    }
+    if !is_none(k) || !is_none(nur) || !is_none(tief) || !is_none(ww) || rights(k) != 0 || kind(k) != 0 {
+        return 7;
+    }
+    if is_none(con) || is_none(w2) {
+        return 8;           // Original und w2 selbst bleiben
+    }
+    drop(nur);              // Grabstein wegräumen: erlaubt
+    write(con, "widerruf: Original geht noch\n");
+    write(tief, "darf nicht erscheinen\n");
+    return 9;
+}

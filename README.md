@@ -96,7 +96,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 11 | Fehler als Rückgabewert: `open`/`spawn` liefern bei Fehlern ein leeres Handle (`none`, `is_none`, `last_error`; Beispiel `programs/grenzen.vl`) | ✅ |
 | 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill N`, Strg+C — Ereignisse (Task-Ende, Strg+C) kommen als Nachrichten (`notify`), Strg+C nur an den Halter des Unterbrechungs-Handles | ✅ |
 | 12.5 | Taskliste: `ps` in der Shell zeigt alle Tasks — nur wer ein Handle auf die Taskliste hat (die erste Shell), und nur ansehen | ✅ |
-| 13 | Capabilities widerrufen (Caretaker) | |
+| 13 | Capabilities widerrufen (Caretaker): Handles über einen Widerrufer verleihen; umlegen nimmt alle Kopien zurück, überall | ✅ |
 | 14 | PCI und virtio-blk: eine Platte als Capability-Objekt | |
 | 15 | Persistenz: orthogonal wie EROS — alle Tasks, Kanäle und Handles überleben einen Neustart | |
 
@@ -177,4 +177,10 @@ nachvollziehen oder ändern kann.
 | 12 | `kill` beendet den Task samt allem, was er gestartet hat (über die gemerkten Vorfahren, auch wenn er schon fertig ist); endet der Start-Task, beendet der Kernel den Rest | ohne Erzeuger kann niemand Waisen mehr beenden — `ende` mit laufendem Hintergrund-Job hing sonst (Review-Fund) |
 | 12 | Die Shell beendet beim Ende eines Jobs, was er noch laufen hat: ein Job ist ein ganzer Baum | ein Waisen-Task, der die Tastatur liest, konnte die Shell sonst für immer aussperren (Test-Fund) |
 | 12 | `notify` auf einen Task braucht das Schreibrecht | eine neue Bindung ersetzt die alte; wer nur zusehen darf, soll fremde Bestellungen nicht löschen können |
+| 13 | Widerruf: jedes Handle merkt sich seine Widerrufer (höchstens 4); beim Umlegen sucht der Kernel einmal alles ab (Tabellen, Nachrichten, Bindungen) | kein Weiterleitungs-Objekt wie in E: jeder Zugriff bliebe gleich schnell, und das Objekt verliert die Verweise sofort (ein Kanal ohne Sender liefert -1) |
+| 13 | Kopien nehmen ihre Widerrufer immer mit (`restrict`, `spawn`, `send`, `notify`) | sonst wäre jede Kopie ein Weg am Widerruf vorbei |
+| 13 | Ein widerrufenes Handle bricht beim Benutzen ab, ist aber für `is_none` leer | void hat keinen einheitlichen Fehler-Rückgabewert für alle Operationen; wer vorsichtig ist, prüft vorher (`leiher` tut das, `enkel` nicht) |
+| 13 | Grabstein statt sofort freier Platz: der alte Wert meldet „widerrufen“, bis der Platz neu gebraucht wird | ein rätselhaftes „geschlossen“ wäre schwer zu verstehen — wer abbricht, soll erfahren, warum |
+| 13 | Wer über ein abgeschnittenes Handle wartet, wird geweckt und bricht dann ab | sonst zeigte er auf ein Objekt, das gerade freigegeben wird — und wartete für immer |
+| 13 | `wrap` braucht Leserecht auf den Widerrufer, `revoke` Schreibrecht | so kann man jemandem erlauben, Dinge widerrufbar zu machen, ohne dass er sie selbst zurücknehmen kann |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

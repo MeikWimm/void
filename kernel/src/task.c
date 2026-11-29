@@ -218,9 +218,8 @@ static void task_finish(struct task *t, enum task_state how) {
     }
     TRACE(TC_VM, "Task %lu beendet (Zustand %lu, Exit-Code %ld)", (uint64_t)t->id, (uint64_t)how,
           (uint64_t)t->exit_code);
-    if (t->watch_tx != NULL) {          // notify: Bescheid geben (der Verweis geht an die Nachricht)
-        event_post(t->watch_tx, t->watch_tag);
-        t->watch_tx = NULL;
+    if (t->watch.obj != NULL) {         // notify: Bescheid geben (der Verweis geht an die Nachricht)
+        event_post_ref(&t->watch, t->watch_tag);
     }
     kobj_put(&t->obj);              // der Verweis des Schedulers; Handles anderer halten es am Leben
 }
@@ -269,7 +268,7 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     }
     // Kein fork: der neue Task bekommt GENAU diese Handles, in Platz 0, 1, 2 ...
     for (uint8_t i = 0; i < n; i++) {
-        cap_grant(&t->vm->caps, i, es[i]->obj, es[i]->rights);
+        cap_grant_copy(&t->vm->caps, i, es[i]);    // mit denselben Widerrufern
     }
     *out = cap_install(&parent->caps, &t->obj, CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
     if (*out == CAP_HANDLE_NONE) {
@@ -296,17 +295,43 @@ bool task_waits_on(int id, const struct kobj *chan_end) {
     return false;
 }
 
-void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag) {
+void task_watch(struct kobj *task_obj, struct cap_ref *tx, uint64_t tag) {
     struct task *t = task_obj->data;
     if (t->state == TASK_DONE || t->state == TASK_TRAPPED || t->state == TASK_KILLED) {
-        event_post(tx, tag);            // schon zu Ende: sofort melden
+        event_post_ref(tx, tag);        // schon zu Ende: sofort melden
         return;
     }
-    if (t->watch_tx != NULL) {
-        kobj_put(t->watch_tx);          // pro Task eine Bindung: die neue ersetzt die alte
-    }
-    t->watch_tx = tx;
+    struct cap_ref old = t->watch;      // pro Task eine Bindung: die neue ersetzt die alte
+    t->watch = *tx;
+    *tx = (struct cap_ref){ 0 };
     t->watch_tag = tag;
+    cap_ref_release(&old);
+}
+
+uint32_t task_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+    uint32_t n = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        struct task *t = &tasks[i];
+        n += cap_ref_cut(&t->watch, w, d);      // notify-Bindung auf das Ende dieses Tasks
+        if (t->state != TASK_READY && t->state != TASK_BLOCKED) {
+            continue;                           // beendet: die Tabelle ist schon leer
+        }
+        bool hit = false;
+        for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+            if (cap_entry_cut(&t->vm->caps.e[s], w, d)) {
+                hit = true;
+                n++;
+            }
+        }
+        if (hit && t->state == TASK_BLOCKED) {
+            // Wartet er gerade über ein Handle, das es nicht mehr gibt? Aufwecken: die wartende
+            // Anweisung läuft noch einmal und scheitert dann mit "widerrufen" — oder wartet weiter,
+            // wenn es um ein anderes Handle ging. (block_obj darf nicht auf ein Objekt zeigen, das
+            // gleich freigegeben wird.)
+            t->state = TASK_READY;
+        }
+    }
+    return n;
 }
 
 /* ===== Taskliste (Etappe 12.5) ================================================ */
@@ -566,7 +591,7 @@ static bool can_wake(struct task *b, const bool *helpers) {
         case BLOCK_RECV:
             if (caps_hold(w, chan_tx_of(o), CAP_R_WRITE)) return true;
             if (caps_hold(w, o, CAP_R_READ)) return true;   // wer das Empfangsende hält, kann mit sender() senden
-            if (w->watch_tx != NULL && chan_same(w->watch_tx, o)) return true;
+            if (w->watch.obj != NULL && chan_same(w->watch.obj, o)) return true;
             break;
         case BLOCK_SEND:
             if (caps_hold(w, chan_rx_of(o), CAP_R_READ)) return true;

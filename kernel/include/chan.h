@@ -21,6 +21,8 @@ bool        chan_same(const struct kobj *a, const struct kobj *b);  // zwei Ende
 struct kobj *chan_tx_of(const struct kobj *end);                 // Sendeende-Objekt des Kanals
 struct kobj *chan_rx_of(const struct kobj *end);                 // Empfangsende-Objekt des Kanals
 bool         chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need);  // trägt eine wartende Nachricht o (mit diesen Rechten)?
+/* Etappe 13: in allen wartenden Nachrichten abschneiden, was an Widerrufer w hängt */
+uint32_t    chan_revoke_sweep(const struct kobj *w, struct cap_drops *d);
 cap_handle  chan_new(struct vm_task *t, const char **err);         // Empfangsende eines neuen Kanals
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
                       uint8_t n, uint64_t *result);    // result: 0 gesendet, -1 niemand empfängt

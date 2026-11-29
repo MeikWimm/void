@@ -32,8 +32,7 @@ struct msg {
     uint32_t     len;
     uint8_t      data[MSG_BYTES];
     uint8_t      nh;
-    struct kobj *obj[MSG_HANDLES];
-    uint32_t     rights[MSG_HANDLES];
+    struct cap_ref h[MSG_HANDLES];      // mit Rechten und Widerrufern, wie beim Absender
 };
 
 #define KQUEUE 32       // Kernel-Nachrichten (notify), die gerade nicht in die Schlange passen
@@ -47,13 +46,23 @@ struct chan {
     uint32_t    khead, kcount;
     bool        rx_alive, tx_alive;
     uint64_t    sent, received;
+    struct chan *prev, *next;   // Etappe 13: alle Kanäle — der Widerruf sucht auch in wartenden Nachrichten
 };
+
+static struct chan *all;
 
 static void kernel_refill(struct chan *c);
 
+static void chan_free(struct chan *c) {
+    if (c->prev != NULL) c->prev->next = c->next;
+    else all = c->next;
+    if (c->next != NULL) c->next->prev = c->prev;
+    kfree(c);
+}
+
 static void chan_maybe_free(struct chan *c) {
     if (!c->rx_alive && !c->tx_alive) {
-        kfree(c);       // die Schlange ist leer: rx_release hat sie schon geleert
+        chan_free(c);   // die Schlange ist leer: rx_release hat sie schon geleert
     }
 }
 
@@ -63,21 +72,21 @@ static void rx_release(struct kobj *o) {
     // Niemand kann die wartenden Nachrichten mehr abholen: ihre Handles sofort freigeben.
     // Erst die Schlange leeren, dann freigeben — ein put kann den Kanal selbst freigeben
     // (wenn eine Nachricht das letzte Sendeende dieses Kanals trug).
-    struct kobj *drop[QUEUE * MSG_HANDLES];
+    struct cap_ref drop[QUEUE * MSG_HANDLES];
     uint32_t nd = 0;
     for (uint32_t k = 0; k < c->count; k++) {
         struct msg *m = &c->q[(c->head + k) % QUEUE];
         for (uint8_t i = 0; i < m->nh; i++) {
-            drop[nd++] = m->obj[i];
+            drop[nd++] = m->h[i];
         }
     }
     c->count = 0;
     bool keep = c->tx_alive;    // lebt noch ein Sendeende, gibt tx_release den Kanal frei
     if (!keep) {
-        kfree(c);
+        chan_free(c);
     }
     for (uint32_t i = 0; i < nd; i++) {
-        kobj_put(drop[i]);
+        cap_ref_release(&drop[i]);
     }
 }
 
@@ -103,6 +112,9 @@ cap_handle chan_new(struct vm_task *t, const char **err) {
         *err = "chan.new: Handle-Tabelle ist voll";
         return CAP_HANDLE_NONE;
     }
+    c->next = all;
+    if (all != NULL) all->prev = c;
+    all = c;
     return h;
 }
 
@@ -157,9 +169,7 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
     memcpy(m->data, t->mem + adr, len);
     m->nh = n;
     for (uint8_t i = 0; i < n; i++) {
-        m->obj[i] = es[i]->obj;
-        m->rights[i] = es[i]->rights;
-        kobj_get(es[i]->obj);       // unterwegs hält die Nachricht das Objekt am Leben
+        cap_ref_from(&m->h[i], es[i]);  // unterwegs hält die Nachricht das Objekt am Leben
     }
     c->count++;
     c->sent++;
@@ -209,8 +219,8 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         t->inbox_n = m->nh;
         t->inbox_from = e->obj;
         for (uint8_t i = 0; i < m->nh; i++) {
-            t->inbox[i] = cap_install(&t->caps, m->obj[i], m->rights[i]);
-            kobj_put(m->obj[i]);        // der Verweis der Nachricht geht an das neue Handle über
+            // der Verweis der Nachricht geht an das neue Handle über (unterwegs widerrufen: Grabstein)
+            t->inbox[i] = cap_install_ref(&t->caps, &m->h[i]);
         }
         c->head = (c->head + 1) % QUEUE;
         c->count--;
@@ -281,7 +291,7 @@ bool chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need) {
     for (uint32_t k = 0; k < c->count; k++) {
         const struct msg *m = &c->q[(c->head + k) % QUEUE];
         for (uint8_t i = 0; i < m->nh; i++) {
-            if (m->obj[i] == o && (m->rights[i] & need) == need) {
+            if (m->h[i].obj == o && (m->h[i].rights & need) == need) {
                 return true;
             }
         }
@@ -353,4 +363,17 @@ bool chan_wakeable(struct vm_task *t) {
         return c->count > 0 || !c->tx_alive;
     }
     return c->count < QUEUE || !c->rx_alive;
+}
+
+uint32_t chan_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+    uint32_t n = 0;
+    for (struct chan *c = all; c != NULL; c = c->next) {
+        for (uint32_t k = 0; k < c->count; k++) {
+            struct msg *m = &c->q[(c->head + k) % QUEUE];
+            for (uint8_t i = 0; i < m->nh; i++) {
+                n += cap_ref_cut(&m->h[i], w, d);   // Platz bleibt: take(i) liefert dann einen Grabstein
+            }
+        }
+    }
+    return n;
 }

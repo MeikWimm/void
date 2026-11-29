@@ -1,0 +1,14 @@
+// enkel — bekommt die geliehene Konsole aus zweiter Hand (von leiher) und prüft nichts:
+// nach dem Widerruf bricht die nächste Zeile ab ("Handle wurde widerrufen").
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    while true {
+        print(con, "  enkel:  ich auch\n");
+        sleep(uhr, 100);
+    }
+    return 0;
+}

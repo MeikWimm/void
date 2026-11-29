@@ -461,6 +461,20 @@ const VIEWS = {
       $("p", { class: "dim", style: "font-size:13px" }, `${fmt(TRACE.switches || 0)} Wechsel. „Scheiben“ = wie oft der Task drankam, „unterbrochen“ = wie oft der Timer ihn mitten in der Arbeit abgelöst hat, „wartete“ = wie oft er sich schlafen gelegt hat (Taste, Zeit, anderer Task).`)];
   },
   channels: () => VIEWS.tasks(),
+  revoke: () => {
+    const r = TRACE.revoke;
+    return [$("h3", {}, "Widerrufer"),
+      r ? stats([["angelegt", fmt(r.created)], ["umgelegt", fmt(r.revoked)], ["abgeschnittene Handles", fmt(r.cut)],
+                 ["Durchläufe", fmt(r.passes)]]) : $("p", { class: "dim" }, "keine Zahlen im Trace"),
+      $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "was passiert")),
+        ...[["w = revoker()", "neuer Widerrufer: ein Handle mit lesen, schreiben, weitergeben"],
+            ["h2 = wrap(h, w)", "Kopie von h, die an w hängt (h selbst bleibt, wie es war)"],
+            ["restrict / spawn / send", "die Kopie nimmt ihre Widerrufer immer mit"],
+            ["revoke(w)", "alle Kopien, die an w hängen, sind weg — in jeder Tabelle, in Nachrichten, in notify-Bindungen"],
+            ["is_none(h2)", "danach wahr; benutzen bricht ab: „Handle wurde widerrufen“"]]
+          .map(([b, w]) => $("tr", {}, $("td", { class: "m" }, b), $("td", {}, w)))),
+      ...VIEWS.tasks()];
+  },
   shell: () => [$("h3", {}, "Was die Shell weitergibt"),
     $("table", {}, $("tr", {}, $("th", {}, "Befehl"), $("th", {}, "das Programm bekommt")),
       ...[["run hello", "Konsole (schreiben, weitergeben) + Uhr"], ["run echo +lesen", "zusätzlich Leserecht auf der Konsole (Tastatur)"],

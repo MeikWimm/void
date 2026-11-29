@@ -39,12 +39,14 @@ struct task {
     char            trap[96];
     uint64_t        slices, preempted, blocked, executed;
     uint64_t        started_us, ended_us;
-    struct kobj    *watch_tx;       // Etappe 12: an dieses Sendeende melden, wenn der Task endet
+    struct cap_ref  watch;          // Etappe 12: an dieses Sendeende melden, wenn der Task endet
     uint64_t        watch_tag;
 };
 
 /* notify(task, tx, marke): beim Ende eine Nachricht an tx (übernimmt den Verweis auf tx) */
-void task_watch(struct kobj *task_obj, struct kobj *tx, uint64_t tag);
+void task_watch(struct kobj *task_obj, struct cap_ref *tx, uint64_t tag);
+/* Etappe 13: in allen Tasks abschneiden, was an Widerrufer w hängt (revoke.c) */
+uint32_t task_revoke_sweep(const struct kobj *w, struct cap_drops *d);
 bool task_waits_on(int id, const struct kobj *chan_end);    // wartet dieser Task gerade in recv auf diesem Kanal?
 void task_changed(void);            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
 

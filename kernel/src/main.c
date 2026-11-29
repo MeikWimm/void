@@ -318,6 +318,12 @@ __attribute__((noreturn)) void kmain(void) {
     run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false);
     explain_step(PH_CHANNELS);
 
+    // --- Etappe 13: Widerruf ----------------------------------------------------
+    trace_phase(PH_REVOKE);
+    kprintf("\n" ANSI_BOLD "Widerruf" ANSI_RESET " (Handles verleihen und zurücknehmen)\n");
+    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false);
+    explain_step(PH_REVOKE);
+
     trace_phase(PH_SHELL);
     explain_step(PH_SHELL);
 
