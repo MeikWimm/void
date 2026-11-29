@@ -1,7 +1,8 @@
 // platte — die Platte als Capability (Etappe 14), läuft beim Start.
 // Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog, 3 Platte.
 //
-// Wir nehmen uns die letzten 16 Sektoren der Platte als Spielwiese (slice). In ihrem Sektor 1
+// Der Kernel gibt uns nur einen kleinen Teil der Platte (Etappe 15: den Rest bekommen die Shell und
+// die Sicherungen). Davon nehmen wir die letzten 16 Sektoren als Spielwiese (slice). In ihrem Sektor 1
 // steht ein Zähler: wie oft void diese Platte schon gestartet hat — er überlebt den Neustart.
 // In Sektor 0 schreiben wir einen Gruß und geben dem Kind "platte_kind" davon genau EINEN
 // Sektor, nur zum Lesen. Für das Kind ist das die ganze Platte: Sektor 0, sonst nichts.

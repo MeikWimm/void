@@ -33,6 +33,9 @@ void         chan_ckpt_save(struct ckpt_w *w);
 void         chan_ckpt_begin(struct ckpt_r *r, uint32_t n);
 struct kobj *chan_ckpt_obj(struct ckpt_r *r, uint32_t idx, bool rx);
 void         chan_ckpt_load(struct ckpt_r *r);
+void         chan_ckpt_disarm(void);            // Laden gescheitert: die Aufräum-Schritte, in dieser Reihenfolge
+void         chan_ckpt_release_messages(void);
+void         chan_ckpt_end(bool ok);            // ok: die Kanäle gehören jetzt der Welt; sonst wieder weg
 cap_handle  chan_new(struct vm_task *t, const char **err);         // Empfangsende eines neuen Kanals
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
                       uint8_t n, uint64_t *result);    // result: 0 gesendet, -1 niemand empfängt

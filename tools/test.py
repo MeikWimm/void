@@ -798,7 +798,8 @@ def t_platte(vm):
     t = vm.text()
     for want in (r"PCI +\d+ Gerät\(e\):.*, virtio-blk,",
                  r"Platte 0 +virtio-blk, 8 MiB \(16384 Sektoren à 512 Byte\), Interrupt über MSI-X",
-                 r"platte: Spielwiese = slice\(platte, 8176, 16\) -> 16 Sektoren",
+                 r"platte: 16 Sektoren \(8 KiB\)",
+                 r"platte: Spielwiese = slice\(platte, 0, 16\) -> 16 Sektoren",
                  r"platte: Start Nr\. 1 mit dieser Platte",
                  r"platte_kind: meine Platte hat 1 Sektor\(en\), Rechte lesen\n",
                  r'platte_kind: Sektor 0 = "Hallo vom Elternteil, aus Sektor 0 der Spielwiese"',
@@ -807,11 +808,12 @@ def t_platte(vm):
         if not re.search(want, t):
             raise Failed("beim Start fehlt: %r" % want)
     vm.expect_not(NO_CRASH)
-    # Der Zähler steht wirklich auf der Platte (Abbild auf dem Host): Sektor 8176 + 1
+    # Der Zähler steht wirklich auf der Platte (Abbild auf dem Host): der Ausschnitt der Vorführung
+    # beginnt bei Sektor 8176 (die letzten 16 vor den Sicherungen), der Zähler steht in seinem Sektor 1
     raw = disk_bytes(vm, 8177, 16)
     if raw[:8] != b"VOIDZAHL" or int.from_bytes(raw[8:16], "little") != 1:
         raise Failed("Startzähler steht nicht im Abbild: %r" % raw)
-    if "Platte: 8192 Sektoren à 512 Bytes (4 MiB)" not in vm.line("platte"):
+    if "Platte: 8176 Sektoren à 512 Bytes (3 MiB)" not in vm.line("platte"):
         raise Failed("Befehl platte")
     if "Platte: lesen schreiben weitergeben" not in vm.line("rechte"):
         raise Failed("rechte zeigt die Platte nicht")
@@ -987,8 +989,8 @@ def t_welt_auto(vm):
     """Etappe 15: ckpt=1 sichert von selbst; ohne sichern geht es nach dem Neustart weiter."""
     boot_to_shell(vm)
     vm.line("run uhrwerk &")
-    vm.expect(r"uhrwerk: Takt 6\n", 30)
-    time.sleep(1.5)                 # mindestens eine Sicherung nach Takt 6
+    vm.expect(r"uhrwerk: Takt 9\n", 30)
+    time.sleep(1.5)                 # mindestens eine Sicherung nach Takt 9 (eine halb geschriebene: die davor)
     vm2 = reboot(vm)
     try:
         boot_to_shell(vm2)
@@ -1061,9 +1063,21 @@ def t_welt_kaputt(vm):
             raise Failed("die ältere Sicherung wurde nicht geladen")
         if "uhrwerk" not in out(vm2, "jobs"):
             raise Failed("in Sicherung Nr. 1 lief uhrwerk noch")
+        # Die nächste Sicherung muss in den beschädigten Bereich A — nicht über Nr. 1 in Bereich B
+        if "Sicherung Nr. 3" not in out(vm2, "sichern"):
+            raise Failed("dritte Sicherung")
         vm2.expect_not(NO_CRASH)
     finally:
-        vm2.close()
+        vm2.stop()
+    with open(vm.disk, "rb") as f:
+        f.seek(8192 * 512)
+        head_a = f.read(32)
+        f.seek(12288 * 512)
+        head_b = f.read(32)
+    if int.from_bytes(head_a[24:32], "little") != 3 or int.from_bytes(head_b[24:32], "little") != 1:
+        raise Failed("Nr. 3 hat die geladene Nr. 1 überschrieben (A: %d, B: %d)" % (
+            int.from_bytes(head_a[24:32], "little"), int.from_bytes(head_b[24:32], "little")))
+    vm2.close()
     iso = os.path.join(vm.tmp, "fresh.iso")
     build_iso("fresh=1", iso)
     vm3 = Vm(iso, disk=vm.disk)
@@ -1075,6 +1089,87 @@ def t_welt_kaputt(vm):
             raise Failed("fresh=1 hat trotzdem die alte Welt geladen")
     finally:
         vm3.close()
+
+
+def fnv64(b):
+    h = 0xcbf29ce484222325
+    for x in b:
+        h = ((h ^ x) * 0x100000001b3) & 0xFFFFFFFFFFFFFFFF
+    return h
+
+
+def patch_checkpoint(path, area_sector, offset, xor):
+    """Ein Byte im Inhalt einer Sicherung verfälschen und beide Prüfsummen passend nachrechnen —
+    so kommt der Unsinn an der Prüfsumme vorbei und muss beim Laden selbst auffallen."""
+    with open(path, "r+b") as f:
+        f.seek(area_sector * 512)
+        head = bytearray(f.read(72))
+        n = int.from_bytes(head[32:40], "little")
+        f.seek((area_sector + 1) * 512)
+        body = bytearray(f.read(n))
+        body[offset % n] ^= xor
+        head[40:48] = fnv64(body).to_bytes(8, "little")
+        head[64:72] = fnv64(head[:64]).to_bytes(8, "little")     # Kopf: ... Plattengröße (56), hsum (64)
+        f.seek(area_sector * 512)
+        f.write(head)
+        f.seek((area_sector + 1) * 512)
+        f.write(body)
+
+
+@test("welt-unsinn", "")
+def t_welt_unsinn(vm):
+    """Etappe 15: Inhalt mit gültiger Prüfsumme, aber verfälscht — laden oder ablehnen, nie abstürzen."""
+    boot_to_shell(vm)
+    vm.line("run ballwechsel +katalog &")
+    vm.line("run uhrwerk &")
+    vm.expect(r"ballwechsel: \d+ Ballwechsel\n", 30)
+    if "Sicherung Nr. 1" not in out(vm, "sichern"):
+        raise Failed("sichern")
+    vm.stop()
+    clean = vm.disk + ".sauber"
+    shutil.copy(vm.disk, clean)
+    rejected = 0
+    for off, xor in ((37, 0x80), (301, 0x01), (1234, 0xFF), (4000, 0x40), (9999, 0x10), (20000, 0x02)):
+        shutil.copy(clean, vm.disk)
+        patch_checkpoint(vm.disk, 12288, off, xor)      # Nr. 1 liegt in Bereich B
+        v = Vm(vm.iso, disk=vm.disk)
+        try:
+            boot_to_shell(v)
+            v.expect_not(NO_CRASH)
+            if "nicht ladbar" in v.text():
+                rejected += 1
+            # in jedem Fall: die Shell lebt und kann arbeiten
+            if "hello" not in out(v, "ls"):
+                raise Failed("Byte %d verfälscht: Shell arbeitet nicht" % off)
+            v.expect_not(NO_CRASH)
+        except Failed as e:
+            raise Failed("Byte %d ^ %#x: %s" % (off, xor, e))
+        finally:
+            v.close()
+    if rejected == 0:
+        raise Failed("keine der Verfälschungen wurde bemerkt")
+
+
+@test("welt-groesse", "")
+def t_welt_groesse(vm):
+    """Etappe 15: Platte zwischen zwei Starts vergrößert — die Aufteilung stimmt nicht mehr: frisch starten."""
+    boot_to_shell(vm)
+    vm.line("run uhrwerk &")
+    if "Sicherung Nr. 1" not in out(vm, "sichern"):
+        raise Failed("sichern")
+    vm.stop()
+    with open(vm.disk, "r+b") as f:
+        f.truncate(16 << 20)
+    v = Vm(vm.iso, disk=vm.disk)
+    try:
+        boot_to_shell(v)
+        if "wiederhergestellt" in v.text() or "uhrwerk" in out(v, "jobs"):
+            raise Failed("nach der Größenänderung wurde die alte Welt geladen")
+        if "Platte: 16368 Sektoren" not in out(v, "platte"):
+            raise Failed("neue Aufteilung stimmt nicht")
+        v.expect_not(NO_CRASH)
+    finally:
+        v.close()
 
 
 @test("platte-nurlesen", "", disk="readonly")

@@ -17,7 +17,10 @@
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      1          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      2          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+/* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
+   gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
+#define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
 #define FLAG_EMPTY   1          // die Welt war zu Ende: frisch starten
 #define END_MARK     0x454E4445u    // "EDNE" am Ende des Inhalts
 #define MAX_OBJECTS  1024
@@ -26,11 +29,13 @@
 struct header {
     char     magic[8];
     uint32_t version;
+    uint32_t fingerprint;
     uint32_t flags;
     uint64_t generation;        // zählt jede Sicherung hoch — die höchste gültige gilt
     uint64_t bytes;             // Länge des Inhalts (ab Sektor 1 des Bereichs)
     uint64_t sum;               // FNV-1a über den Inhalt
     uint64_t world_us;          // Uhr der Welt beim Sichern
+    uint64_t disk_sectors;      // so groß war die Platte (andere Größe = andere Aufteilung: ungültig)
     uint64_t hsum;              // FNV-1a über alle Felder davor
 };
 
@@ -38,6 +43,7 @@ static struct ckpt_stats st;
 static struct blk_dev *dev;
 static uint64_t cap_bytes;              // so viel Inhalt passt in einen Bereich
 static uint64_t next_generation = 1;
+static int      good_area = -1;         // hier liegt die letzte gute Sicherung (geladen oder geschrieben)
 static bool     requested;
 static int      world_first;
 static uint64_t last_take_us;
@@ -79,12 +85,16 @@ void ckpt_layout(void) {
     char opt[16];
     if (boot_cmdline_get("ckpt", opt, sizeof opt)) {
         st.interval_s = parse_u64(opt);
+        if (st.interval_s > 86400) {
+            st.interval_s = 86400;      // höchstens einmal am Tag (und kein Überlauf beim Umrechnen in µs)
+        }
     }
     dev = blk_get(0);
     if (dev == NULL || blk_readonly(dev) || blk_sectors(dev) < 4096) {
         // keine, schreibgeschützte oder zu kleine Platte (< 2 MiB): ganz für Programme, keine Sicherungen
         if (dev != NULL) {
             st.user_sectors = blk_sectors(dev);
+            disk_set_user(0, st.user_sectors);
         }
         TRACE(TC_DEV, "Sicherungen: aus (keine, schreibgeschützte oder zu kleine Platte)");
         return;
@@ -106,8 +116,9 @@ static bool read_header(int a, struct header *h) {
         return false;
     }
     memcpy(h, sec, sizeof *h);
-    return memcmp(h->magic, MAGIC, 8) == 0 && h->version == VERSION &&
-           h->hsum == fnv(h, offsetof(struct header, hsum)) && h->bytes <= cap_bytes;
+    return memcmp(h->magic, MAGIC, 8) == 0 && h->version == VERSION && h->fingerprint == FINGERPRINT &&
+           h->hsum == fnv(h, offsetof(struct header, hsum)) && h->bytes <= cap_bytes &&
+           h->disk_sectors == blk_sectors(dev) && h->generation < (1ull << 48);    // (Nummern laufen so nie über)
 }
 
 void ckpt_scan(void) {
@@ -125,6 +136,7 @@ void ckpt_scan(void) {
             ai->world_us = h.world_us;
             if (h.generation >= next_generation) {
                 next_generation = h.generation + 1;
+                good_area = a;          // die neueste: die nächste Sicherung kommt in den anderen Bereich
             }
         }
     }
@@ -249,7 +261,9 @@ static void write_object(struct ckpt_w *w, const struct kobj *o) {
     case KOBJ_PROGRAM: {
         char name[64];
         uint64_t hash;
-        program_ident(o, name, sizeof name, &hash);
+        if (!program_ident(o, name, sizeof name, &hash)) {
+            wfail(w, "ein Programm ist nicht mehr im Archiv");
+        }
         ckpt_wstr(w, name);
         ckpt_w64(w, hash);
         break;
@@ -306,13 +320,20 @@ static bool write_sync(uint64_t sector, const uint8_t *p, size_t bytes) {
 
 static bool write_header(int a, uint32_t flags, uint64_t gen, uint64_t bytes, uint64_t sum, uint64_t world) {
     static uint8_t sec[BLK_SECTOR];
-    struct header h = { .version = VERSION, .flags = flags, .generation = gen, .bytes = bytes, .sum = sum,
-                        .world_us = world };
+    struct header h = { .version = VERSION, .fingerprint = FINGERPRINT, .flags = flags, .generation = gen, .bytes = bytes, .sum = sum,
+                        .world_us = world, .disk_sectors = blk_sectors(dev) };
     memcpy(h.magic, MAGIC, 8);
     h.hsum = fnv(&h, offsetof(struct header, hsum));
     memset(sec, 0, sizeof sec);
     memcpy(sec, &h, sizeof h);
     return blk_rw_sync(dev, true, st.area[a].first, 1, sec) && blk_flush_sync(dev);
+}
+
+/* Wohin die nächste Sicherung kommt: nie in den Bereich mit der letzten guten — auch nicht, wenn die
+   neueste beschädigt war und die ältere geladen wurde (sonst stünde nach einem Absturz beim Schreiben
+   keine gute mehr auf der Platte). Gibt es noch keine gute: nach der Nummer abwechselnd. */
+static int target_area(uint64_t gen) {
+    return good_area >= 0 ? 1 - good_area : (int)(gen % 2);
 }
 
 static struct ckpt_w *wbuf;
@@ -369,7 +390,7 @@ static bool take(void) {
 
     // 3. In den älteren Bereich: erst der Inhalt, dann der Kopf — beides mit flush dahinter
     uint64_t gen = next_generation;
-    int a = (int)(gen % 2);
+    int a = target_area(gen);
     uint64_t sum = fnv(w->buf, w->n);
     if (!write_sync(st.area[a].first + 1, w->buf, w->n) || !blk_flush_sync(dev) ||
         !write_header(a, 0, gen, w->n, sum, world)) {
@@ -378,6 +399,7 @@ static bool take(void) {
         return false;
     }
     next_generation = gen + 1;
+    good_area = a;
     st.area[a] = (struct ckpt_area_info){ .first = st.area[a].first, .sectors = st.area[a].sectors,
                                           .valid = true, .generation = gen, .bytes = w->n, .world_us = world };
     st.taken++;
@@ -405,12 +427,14 @@ void ckpt_world_end(void) {
     st.active = false;
     task_ckpt_done(-1);         // wer noch auf eine Sicherung wartet: gibt es nicht mehr
     uint64_t gen = next_generation++;
-    int a = (int)(gen % 2);
+    int a = target_area(gen);
     if (write_header(a, FLAG_EMPTY, gen, 0, fnv("", 0), timer_now_us())) {
         st.area[a].valid = true;
         st.area[a].empty = true;
         st.area[a].generation = gen;
         st.area[a].bytes = 0;
+        st.area[a].world_us = timer_now_us();
+        good_area = a;
         TRACE(TC_DEV, "Welt zu Ende: Sicherung %lu als leer vermerkt", gen);
     }
 }
@@ -671,14 +695,39 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
     if (!r->bad) {
         task_ckpt_set_next_id((int)next_task);
         revoker_set_next_id(next_revoker);
+        event_ckpt_end(true);
+        chan_ckpt_end(true);
+        kfree(rd.objs);
+        task_changed();         // der Verklemmungs-Suche sagen: hier ist eine neue Welt
+        return true;
     }
+    // Gescheitert: alles, was schon angelegt ist, wieder abbauen — in dieser Reihenfolge:
+    // Kanäle können sich nicht mehr selbst freigeben (das tun wir gleich), Bindungen und wartende
+    // Nachrichten lassen ihre Verweise los, dann die Tasks, dann die Kanäle, dann übrige Objekte.
+    st.restore_error = r->why;
+    // Solange abgebaut wird, halten wir selbst einen Verweis: sonst verschwände ein Objekt mitten im
+    // Abbau, und die Schleife unten läse freigegebenen Speicher
+    for (uint32_t i = 0; i < nobjs; i++) {
+        struct kobj *o = rd.objs[i];
+        if (o != NULL && o->type != KOBJ_TASK && o->type != KOBJ_CHANNEL) {
+            kobj_get(o);
+        }
+    }
+    event_ckpt_end(false);
+    chan_ckpt_disarm();
+    chan_ckpt_release_messages();
+    task_ckpt_abort();
+    for (uint32_t i = 0; i < nobjs; i++) {
+        struct kobj *o = rd.objs[i];
+        // Unseren Verweis wieder abgeben: was sonst niemand hält (Programm, Widerrufer, Ausschnitt), ist weg.
+        // VOR chan_ckpt_end: danach sind die Kanal-Enden in rd.objs schon freigegeben.
+        if (o != NULL && o->type != KOBJ_TASK && o->type != KOBJ_CHANNEL) {
+            kobj_put(o);
+        }
+    }
+    chan_ckpt_end(false);
     kfree(rd.objs);
-    if (r->bad) {
-        st.restore_error = r->why;
-        task_ckpt_abort();      // halb aufgebaute Tasks wieder weg (Kanäle und Objekte bleiben liegen)
-        return false;
-    }
-    return true;
+    return false;
 }
 
 bool ckpt_restore(int *first) {
@@ -717,8 +766,8 @@ bool ckpt_restore(int *first) {
         static uint8_t sec[BLK_SECTOR];
         for (uint64_t s = 0; s < sectors && ok; s++) {
             ok = blk_rw_sync(dev, false, ai->first + 1 + s, 1, sec);
-            uint64_t take = ai->bytes - s * BLK_SECTOR < BLK_SECTOR ? ai->bytes - s * BLK_SECTOR : BLK_SECTOR;
-            memcpy(buf + s * BLK_SECTOR, sec, take);
+            uint64_t part = ai->bytes - s * BLK_SECTOR < BLK_SECTOR ? ai->bytes - s * BLK_SECTOR : BLK_SECTOR;
+            memcpy(buf + s * BLK_SECTOR, sec, part);
         }
         struct header h;
         if (ok && read_header(order[k], &h) && fnv(buf, ai->bytes) == h.sum) {
@@ -727,6 +776,7 @@ bool ckpt_restore(int *first) {
                 kfree(buf);
                 *first = f;
                 st.restored = true;
+                good_area = order[k];
                 st.restored_generation = ai->generation;
                 st.last_generation = ai->generation;
                 world_first = f;
@@ -735,10 +785,10 @@ bool ckpt_restore(int *first) {
                 TRACE(TC_DEV, "Welt aus Sicherung %lu geladen (%lu Byte)", ai->generation, ai->bytes);
                 return true;
             }
-            kprintf(ANSI_YELLOW "  Sicherung    Nr. %lu nicht ladbar: %s" ANSI_RESET "\n", ai->generation,
-                    st.restore_error);
+            kprintf(ANSI_YELLOW "  Sicherung    Nr. %lu nicht ladbar: %s%s" ANSI_RESET "\n", ai->generation,
+                    st.restore_error, k == 0 ? " — versuche die ältere" : "");
             kfree(buf);
-            return false;       // (eine ältere hülfe nicht: dieselben Programme fehlen dort auch)
+            continue;           // die ältere passt vielleicht noch (z. B. zu den Programmen von damals)
         }
         kfree(buf);
         kprintf(ANSI_YELLOW "  Sicherung    Nr. %lu ist beschädigt (Prüfsumme) — versuche die ältere" ANSI_RESET "\n",

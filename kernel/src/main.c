@@ -193,7 +193,7 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         ckpt_world_begin(id);       // die Welt der Shell: ab jetzt wird gesichert
     }
     if (disk && kobj_disk(0) != NULL) {
-        cap_grant(&t->vm->caps, 3, kobj_disk_user(), disk_rights());
+        cap_grant(&t->vm->caps, 3, kobj_disk_demo(), disk_rights());
     }
     return run_world(id);
 }

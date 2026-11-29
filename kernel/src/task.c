@@ -365,7 +365,7 @@ static void put64(uint8_t *p, uint64_t v) {
  * Schnappschuss aller Tasks in den Speicher des Aufrufers, 64 Bytes pro Task:
  *    0  ID              8  ID des Erzeugers (0 = Kernel)
  *   16  Zustand: 1 bereit, 2 wartet, 3 fertig, 4 abgebrochen, 5 beendet (kill)
- *   24  worauf er wartet: 0 nichts, 1 Taste, 2 Zeit, 3 Task, 4 Senden, 5 Empfangen, 6 Platte
+ *   24  worauf er wartet: 0 nichts, 1 Taste, 2 Zeit, 3 Task, 4 Senden, 5 Empfangen, 6 Platte, 7 Sicherung
  *   25  1 = das ist der Aufrufer selbst
  *   32  Laufzeit in µs     40  ausgeführte Anweisungen
  *   48  Name (16 Bytes, ohne ".vbc", mit Nullen aufgefüllt)
@@ -885,6 +885,7 @@ uint64_t sched_switches(void) {
 /* ===== Etappe 15: Tasks sichern und laden (ckpt.c) ========================== */
 
 static bool claimed[MAX_TASKS];
+static bool loaded[MAX_TASKS];          // Datensatz schon gelesen (zweimal derselbe Platz: kaputt)
 
 int task_ckpt_slot(const struct kobj *o) {
     return (int)((struct task *)o->data - tasks);
@@ -1017,6 +1018,7 @@ bool task_ckpt_begin(void) {
             return false;
         }
         claimed[i] = false;
+        loaded[i] = false;
     }
     return true;
 }
@@ -1085,6 +1087,21 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
             return;
         }
         f->func = (uint16_t)func;
+        // Der Interpreter verlässt sich auf die Grenzen, die der Verifier für jede Funktion ausgerechnet
+        // hat — ein Rahmen muss also mit Locals und größtem Stapel in den Wertestapel passen
+        const struct vm_func *fn = &m->funcs[func];
+        uint64_t base = (uint64_t)f->locals + fn->nparams + fn->nlocals;
+        if (base + fn->max_stack > VM_STACK_SLOTS ||
+            (k > 0 && (f->locals < v->frames[k - 1].locals + m->funcs[v->frames[k - 1].func].nparams +
+                                   m->funcs[v->frames[k - 1].func].nlocals ||
+                       f->ctl_base < v->frames[k - 1].ctl_base))) {
+            ckpt_fail(r, "Aufrufrahmen überlappen oder sind zu groß");
+            return;
+        }
+        if (k + 1 == v->nframes && (v->sp < base || v->sp > base + fn->max_stack)) {
+            ckpt_fail(r, "Stapelhöhe passt nicht zur obersten Funktion");
+            return;
+        }
     }
     v->nctl = ckpt_r32(r);
     if (v->nctl > VM_MAX_CTL) {
@@ -1101,6 +1118,18 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
     for (uint32_t k = 0; k < v->nframes; k++) {
         if (v->frames[k].ctl_base > v->nctl) {
             ckpt_fail(r, "Aufrufrahmen passt nicht zu den Blöcken");
+            return;
+        }
+    }
+    // Jeder offene Block gehört zum letzten Rahmen, der vor ihm beginnt: Art, Höhe, Sprungziel prüfen
+    for (uint32_t k = 0, fi = 0; k < v->nctl; k++) {
+        while (fi + 1 < v->nframes && v->frames[fi + 1].ctl_base <= k) {
+            fi++;
+        }
+        const struct vm_ctl *c = &v->ctl[k];
+        if (c->kind < 0x60 || c->kind > 0x62 || c->arity > 1 || c->height > v->sp ||    // block, loop, if
+            c->target > m->funcs[v->frames[fi].func].code_len) {
+            ckpt_fail(r, "offener Block passt nicht zum Programm");
             return;
         }
     }
@@ -1139,6 +1168,14 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
     if (v->block == BLOCK_CKPT) {
         v->ckpt_result = 2;             // "die Welt wurde wiederhergestellt"
     }
+    // Worauf er wartet, muss zum Wartegrund passen (wakeable() verlässt sich darauf)
+    const struct kobj *bo = v->block_obj;
+    if (bo != NULL && ((v->block == BLOCK_WAIT && bo->type != KOBJ_TASK) ||
+                       (v->block == BLOCK_SEND && (bo->type != KOBJ_CHANNEL || !chan_is_tx(bo))) ||
+                       (v->block == BLOCK_RECV && (bo->type != KOBJ_CHANNEL || chan_is_tx(bo))))) {
+        ckpt_fail(r, "Wartezustand passt nicht zum Objekt");
+        return;
+    }
     bool needs_obj = v->block == BLOCK_WAIT || v->block == BLOCK_SEND || v->block == BLOCK_RECV;
     if (needs_obj && v->block_obj == NULL && t->state == TASK_BLOCKED) {
         t->state = TASK_READY;          // worauf er wartete, hält er nicht mehr: einfach noch einmal versuchen
@@ -1152,10 +1189,16 @@ uint32_t task_ckpt_load(struct ckpt_r *r) {
         return 0;
     }
     for (uint32_t k = 0; k < n && !ckpt_failed(r); k++) {
-        struct task *t = claim(r, ckpt_r32(r));
+        uint32_t slot = ckpt_r32(r);
+        struct task *t = claim(r, slot);
         if (t == NULL) {
             return 0;
         }
+        if (loaded[slot]) {
+            ckpt_fail(r, "derselbe Task zweimal");
+            return 0;
+        }
+        loaded[slot] = true;
         t->id = (int)ckpt_r32(r);
         ckpt_rstr(r, t->name, sizeof t->name);
         t->parent = (int)ckpt_r32(r);
@@ -1179,6 +1222,10 @@ uint32_t task_ckpt_load(struct ckpt_r *r) {
         t->ended_us = ckpt_r64(r);
         ckpt_rref(r, &t->watch);
         t->watch_tag = ckpt_r64(r);
+        if (t->watch.obj != NULL && !chan_is_tx(t->watch.obj)) {
+            ckpt_fail(r, "notify-Bindung zeigt nicht auf ein Sendeende");
+            return 0;
+        }
         bool live = ckpt_r8(r);
         if (state < TASK_READY || state > TASK_KILLED || live != (state == TASK_READY || state == TASK_BLOCKED)) {
             ckpt_fail(r, "unsinniger Task-Zustand");
@@ -1205,6 +1252,7 @@ void task_ckpt_abort(void) {
         if (t->prog != NULL) {
             kobj_put(t->prog);
         }
+        cap_ref_release(&t->watch);
         memset(t, 0, sizeof *t);        // TASK_FREE
         claimed[i] = false;
     }

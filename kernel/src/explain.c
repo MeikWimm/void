@@ -244,8 +244,9 @@ static const char *const intros[PH_COUNT] = {
         "letzte gute Sicherung. Programme bekommen nur den Rest der Platte (einen Ausschnitt).\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
-        "Sie bekommt vom Kernel fünf Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
-        "Unterbrechung (Strg+C) und die Taskliste (ps) — die letzten beiden nur lesen, nicht weitergeben.\n"
+        "Sie bekommt vom Kernel sieben Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
+        "Unterbrechung (Strg+C) und die Taskliste (ps) — beide nur lesen, nicht weitergeben —, die Platte\n"
+        "(nur den Teil für Programme) und die Sicherung (sichern; nicht weitergeben).\n"
         "Startet sie ein Programm, gibt sie ihm nur, was im Befehl steht:\n"
         "    run hello                Konsole zum Schreiben + Uhr (beide mit Weitergaberecht)\n"
         "    run echo +lesen          ... und die Tastatur\n"

@@ -494,6 +494,9 @@ void chan_ckpt_load(struct ckpt_r *r) {
             }
             for (uint8_t h = 0; h < m->nh; h++) {
                 ckpt_rref(r, &m->h[h]);
+                if (m->h[h].obj != NULL && is_rx_obj(m->h[h].obj)) {
+                    ckpt_fail(r, "Empfangsende in einer Nachricht");   // darf nie mitreisen (keine Kreise)
+                }
             }
             c->count = k + 1;
         }
@@ -511,6 +514,35 @@ void chan_ckpt_load(struct ckpt_r *r) {
         c->sent = ckpt_r64(r);
         c->received = ckpt_r64(r);
     }
+}
+
+/* Laden gescheitert: die neuen Kanäle geben sich nicht mehr selbst frei (chan_ckpt_end tut es) */
+void chan_ckpt_disarm(void) {
+    for (uint32_t i = 0; loading != NULL && i < nloading; i++) {
+        loading[i]->rx.release = NULL;
+        loading[i]->tx.release = NULL;
+    }
+}
+
+void chan_ckpt_release_messages(void) {
+    for (uint32_t i = 0; loading != NULL && i < nloading; i++) {
+        struct chan *c = loading[i];
+        for (uint32_t k = 0; k < c->count; k++) {
+            for (uint8_t h = 0; h < c->q[k].nh; h++) {
+                cap_ref_release(&c->q[k].h[h]);
+            }
+        }
+        c->count = 0;
+    }
+}
+
+void chan_ckpt_end(bool ok) {
+    if (!ok) {
+        for (uint32_t i = 0; loading != NULL && i < nloading; i++) {
+            chan_free(loading[i]);
+        }
+    }
     kfree(loading);
     loading = NULL;
+    nloading = 0;
 }

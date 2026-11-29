@@ -351,6 +351,8 @@ fn ps(con: handle, tl: handle) {
                 print(con, "wartet beim Senden ");
             } else if warum == 6 {
                 print(con, "wartet auf Platte  ");
+            } else if warum == 7 {
+                print(con, "wartet auf Sicherung");
             } else {
                 print(con, "wartet auf Nachricht");
             }
@@ -361,7 +363,7 @@ fn ps(con: handle, tl: handle) {
         } else {
             print(con, "beendet (kill)     ");
         }
-        if warum != 5 || st != 2 {
+        if (warum != 5 && warum != 7) || st != 2 {
             print(con, " ");
         }
         print_rechts(con, load64(r + 32) / 1000, 7);

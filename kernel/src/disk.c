@@ -173,22 +173,39 @@ const char *disk_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
 static struct disk_view user_view;
 static bool have_user;
 
+/* Die Vorführung beim Start (programs/platte.vl) bekommt die letzten 16 Sektoren des Programmteils,
+   die Shell den Rest — so schreibt die Vorführung nie in etwas, das einer gesicherten Welt gehört. */
+#define DEMO_SECTORS 16
+static struct disk_view demo_view;
+static bool have_demo;
+
 void disk_set_user(uint64_t first, uint64_t count) {
     if (nroots == 0) {
         return;
     }
-    user_view = (struct disk_view){ .dev = roots[0].dev, .devno = 0, .first = first, .count = count };
+    uint64_t demo = count >= 4 * DEMO_SECTORS ? DEMO_SECTORS : 0;
+    user_view = (struct disk_view){ .dev = roots[0].dev, .devno = 0, .first = first, .count = count - demo };
     user_view.obj = (struct kobj){ .type = KOBJ_DISK, .refs = 1, .name = "Platte", .data = &user_view };
     have_user = true;
+    have_demo = demo != 0;
+    if (have_demo) {
+        demo_view = (struct disk_view){ .dev = roots[0].dev, .devno = 0, .first = first + count - demo, .count = demo };
+        demo_view.obj = (struct kobj){ .type = KOBJ_DISK, .refs = 1, .name = "Platte (Vorführung)",
+                                       .data = &demo_view };
+    }
 }
 
 struct kobj *kobj_disk_user(void) {
     return have_user ? &user_view.obj : kobj_disk(0);
 }
 
+struct kobj *kobj_disk_demo(void) {
+    return have_demo ? &demo_view.obj : kobj_disk_user();
+}
+
 void disk_ckpt_info(const struct kobj *o, uint8_t *kind, uint32_t *dev, uint64_t *first, uint64_t *count) {
     const struct disk_view *v = o->data;
-    *kind = v->root ? 0 : v == &user_view ? 1 : 2;
+    *kind = v->root ? 0 : v == &user_view ? 1 : v == &demo_view ? 3 : 2;
     *dev = v->devno;
     *first = v->first;
     *count = v->count;
@@ -201,11 +218,16 @@ struct kobj *disk_ckpt_make(uint8_t kind, uint32_t dev, uint64_t first, uint64_t
     if (kind == 0) {
         return &roots[dev].obj;
     }
+    if (kind == 3) {
+        return NULL;                    // die Vorführung gehört nie zu einer gesicherten Welt
+    }
     if (kind == 1) {
         // Der Ausschnitt für Programme: nur, wenn die Platte noch genauso aufgeteilt ist
         return have_user && dev == 0 && user_view.first == first && user_view.count == count ? &user_view.obj : NULL;
     }
-    if (first > roots[dev].count || count > roots[dev].count - first) {
+    // Ein Ausschnitt liegt immer im Teil für Programme — nie in den Sicherungen
+    uint64_t limit = have_user && dev == 0 ? user_view.first + user_view.count : roots[dev].count;
+    if (first > limit || count > limit - first) {
         return NULL;
     }
     struct disk_view *s = kmalloc(sizeof *s);

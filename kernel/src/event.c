@@ -158,18 +158,29 @@ void event_ckpt_save(struct ckpt_w *w) {
     ckpt_w32(w, (uint32_t)intr_owner);
 }
 
+static struct cap_ref pending_ref;
+static uint64_t       pending_tag;
+static int            pending_owner;
+
 void event_ckpt_load(struct ckpt_r *r) {
-    struct cap_ref ref;
-    ckpt_rref(r, &ref);
-    uint64_t tag = ckpt_r64(r);
-    int owner = (int)ckpt_r32(r);
-    if (ckpt_failed(r)) {
-        cap_ref_release(&ref);
+    ckpt_rref(r, &pending_ref);
+    pending_tag = ckpt_r64(r);
+    pending_owner = (int)ckpt_r32(r);
+    if (pending_ref.obj != NULL && !chan_is_tx(pending_ref.obj)) {
+        ckpt_fail(r, "Strg+C-Bindung zeigt nicht auf ein Sendeende");
+    }
+}
+
+/* Erst wenn die ganze Welt geladen ist, gilt die Bindung (sonst Verweise wieder abgeben) */
+void event_ckpt_end(bool ok) {
+    if (!ok) {
+        cap_ref_release(&pending_ref);
         return;
     }
     cap_ref_release(&intr);
-    intr = ref;
-    intr_tag = tag;
-    intr_owner = owner;
+    intr = pending_ref;
+    pending_ref = (struct cap_ref){ 0 };
+    intr_tag = pending_tag;
+    intr_owner = pending_owner;
     st.listening = intr.obj != NULL;
 }

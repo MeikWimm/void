@@ -55,3 +55,4 @@ struct ckpt_r;
 void event_ckpt_collect(struct ckpt_w *w);
 void event_ckpt_save(struct ckpt_w *w);
 void event_ckpt_load(struct ckpt_r *r);
+void event_ckpt_end(bool ok);

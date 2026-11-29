@@ -41,6 +41,7 @@ bool        disk_wakeable(const struct vm_task *t);     // BLOCK_DISK: ist der A
 /* Etappe 15: Programme bekommen nur einen Ausschnitt (der Rest gehört den Sicherungen) */
 void          disk_set_user(uint64_t first, uint64_t count);
 struct kobj  *kobj_disk_user(void);             // der Ausschnitt für Programme (ohne Sicherungen: die ganze Platte)
+struct kobj  *kobj_disk_demo(void);             // eigener kleiner Ausschnitt für die Vorführung beim Start
 void          disk_ckpt_info(const struct kobj *o, uint8_t *kind, uint32_t *dev, uint64_t *first, uint64_t *count);
 struct kobj  *disk_ckpt_make(uint8_t kind, uint32_t dev, uint64_t first, uint64_t count);
 uint32_t      disk_dev_index(const void *d);
