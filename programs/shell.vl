@@ -129,18 +129,16 @@ fn ls(con: handle, kat: handle) {
     }
 }
 
-// Gibt es ein Programm mit diesem Namen? (open() würde sonst die Shell abbrechen)
-fn gibt_es(kat: handle, s: str) -> bool {
-    let i: int = 0;
-    let anzahl: int = programs(kat);
-    while i < anzahl {
-        let n: int = program_name(kat, i, name, size(name));
-        if str_eq(text(name, n), s) {
-            return true;
-        }
-        i = i + 1;
-    }
-    return false;
+buf fehler[96];
+
+// Warum lieferte open/spawn ein leeres Handle? Der Kernel hat den Grund aufgehoben.
+fn zeige_fehler(con: handle, was: str) {
+    let n: int = last_error(fehler, size(fehler));
+    print(con, "  ");
+    print(con, was);
+    print(con, ": ");
+    write_bytes(con, fehler, n);
+    print(con, "\n");
 }
 
 fn zeige_rechte(con: handle, h: handle, was: str) {
@@ -168,12 +166,6 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
         return;
     }
     let prog: str = text(zeile + a, b - a);
-    if b - a > 40 || !gibt_es(kat, prog) {
-        print(con, "  gibt es nicht: ");
-        print(con, prog);
-        print(con, " (ls zeigt alle)\n");
-        return;
-    }
     // Optionen lesen
     let lesen: bool = false;
     let katalog: bool = false;
@@ -197,10 +189,16 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
     if lesen {
         maske = maske | R_READ;
     }
-    let konsole: handle = restrict(con, maske);
+    // open liefert ein leeres Handle, wenn es das Programm nicht gibt oder der Verifier es ablehnt
     let programm: handle = open(kat, prog);
+    if is_none(programm) {
+        zeige_fehler(con, "open");
+        print(con, "  (ls zeigt alle Programme)\n");
+        return;
+    }
+    let konsole: handle = restrict(con, maske);
     let start: int = now(uhr);
-    let task: handle = konsole;     // wird gleich überschrieben (VL verlangt einen Anfangswert)
+    let task: handle = none();
     if katalog {
         task = spawn(programm, konsole, uhr, kat);
     } else {
@@ -208,6 +206,10 @@ fn run(con: handle, uhr: handle, kat: handle, n: int, pos: int) {
     }
     drop(konsole);
     drop(programm);
+    if is_none(task) {
+        zeige_fehler(con, "spawn");
+        return;
+    }
     let code: int = wait(task);
     let st: int = status(task);
     drop(task);

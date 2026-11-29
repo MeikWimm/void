@@ -346,8 +346,9 @@ __attribute__((noreturn)) void kmain(void) {
     kprintf("\n" ANSI_GREEN "Etappe 9 ok." ANSI_RESET " Alle Etappen laufen.\n");
 
     // --- Etappe 9: die Shell — ab hier gehört der Rechner ihr ----------------
-    // Bricht die Shell ab (etwa weil kein Task-Platz mehr frei war), startet der Kernel sie neu —
-    // nur "ende" beendet sie wirklich.
+    // Bricht die Shell doch einmal ab (seit Etappe 11 liefern open/spawn bei Fehlern ein leeres
+    // Handle, das sollte also nicht mehr vorkommen), startet der Kernel sie neu — als Sicherheitsnetz.
+    // Nur "ende" beendet sie wirklich.
     for (int tries = 0; tries < 10; tries++) {
         enum task_state how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
         if (how == TASK_DONE || how == TASK_FREE) {

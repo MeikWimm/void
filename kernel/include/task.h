@@ -21,6 +21,7 @@
  */
 
 #define MAX_TASKS 16
+#define MAX_TASKS_STR "16"     // für Meldungen
 
 enum task_state { TASK_FREE = 0, TASK_READY, TASK_BLOCKED, TASK_DONE, TASK_TRAPPED, TASK_KILLED };
 

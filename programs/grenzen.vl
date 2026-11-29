@@ -1,0 +1,85 @@
+// grenzen — was passiert, wenn etwas nicht geht? (Etappe 11)
+//
+// open und spawn brechen den Aufrufer nicht mehr ab, wenn sie an etwas scheitern,
+// das er nicht in der Hand hat (Programm fehlt, Tabelle voll ...). Sie liefern dann
+// ein LEERES Handle; is_none(h) prüft darauf, last_error(puffer, max) sagt, warum.
+// Fehlende Rechte bleiben ein Abbruch: das ist ein Programmierfehler, kein Zufall.
+//
+// Handles: 0 Konsole (schreiben), 1 Uhr (lesen, weitergeben), 2 Katalog (lesen).
+// Start aus der Shell:  run grenzen +katalog
+
+import "std.vl";
+
+buf grund[96];
+
+fn warum(con: handle) {
+    let n: int = last_error(grund, size(grund));
+    print(con, "    -> leeres Handle: ");
+    write_bytes(con, grund, n);
+    print(con, "\n");
+}
+
+// Programme öffnen, bis die Handle-Tabelle voll ist. Jede Ebene der Rekursion hält
+// ein Handle; auf dem Rückweg schließt jede ihres wieder.
+fn oeffne_bis_voll(con: handle, kat: handle, tiefe: int) -> int {
+    let p: handle = open(kat, "hello");
+    if is_none(p) {
+        warum(con);
+        return tiefe;
+    }
+    let n: int = oeffne_bis_voll(con, kat, tiefe + 1);
+    drop(p);
+    return n;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap(2);
+
+    print(con, "grenzen: 1. ein Programm öffnen, das es nicht gibt\n");
+    let weg: handle = open(kat, "gibt_es_nicht");
+    if is_none(weg) {
+        warum(con);
+    }
+    drop(weg);      // das leere Handle schließen: erlaubt, tut nichts
+
+    print(con, "grenzen: 2. Programme öffnen, bis die Handle-Tabelle voll ist\n");
+    let n: int = oeffne_bis_voll(con, kat, 0);
+    print(con, "    ");
+    print_int(con, n);
+    print(con, " Programme waren gleichzeitig offen, alle wieder geschlossen\n");
+
+    print(con, "grenzen: 3. Tasks starten, bis kein Platz mehr ist\n");
+    let schlaf: handle = open(kat, "schlaf");
+    if is_none(schlaf) {
+        warum(con);
+        return 1;
+    }
+    let k: int = 0;
+    while true {
+        let t: handle = spawn(schlaf, uhr);
+        if is_none(t) {
+            warum(con);
+            break;
+        }
+        drop(t);    // der Task läuft weiter — wir brauchen sein Handle nur nicht
+        k = k + 1;
+    }
+    print(con, "    ");
+    print_int(con, k);
+    print(con, " Tasks laufen gleichzeitig (schlafen je 300 ms)\n");
+
+    print(con, "grenzen: 4. warten, bis sie fertig sind — dann klappt es wieder\n");
+    sleep(uhr, 600);
+    let neu: handle = spawn(schlaf, uhr);
+    if is_none(neu) {
+        warum(con);
+        return 1;
+    }
+    _ = wait(neu);
+    drop(neu);
+    drop(schlaf);
+    print(con, "    wieder Platz: ein neuer Task lief und ist fertig\n");
+    return 0;
+}

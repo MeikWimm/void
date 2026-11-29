@@ -203,8 +203,9 @@ static const char *const intros[PH_COUNT] = {
         "    run hello                Konsole zum Schreiben + Uhr (beide mit Weitergaberecht)\n"
         "    run echo +lesen          ... und die Tastatur\n"
         "    run tasks +katalog       ... und den Katalog: das Programm darf selbst Programme starten\n"
-        "Fehlt ein Recht, scheitert das Programm — nicht der Kernel. Bricht die Shell selbst ab, startet\n"
-        "der Kernel sie neu. \"hilfe\" zeigt alles.\n",
+        "Fehlt ein Recht, scheitert das Programm — nicht der Kernel. Gibt es ein Programm nicht oder sind\n"
+        "alle Plätze belegt, liefern open/spawn ein leeres Handle (Etappe 11): die Shell fragt mit is_none\n"
+        "und last_error nach und meldet den Grund, statt abzubrechen. \"hilfe\" zeigt alles.\n",
     [PH_DONE] =
         "Das war der Weg von der Firmware bis zur Shell: CPU, Speicher, Interrupts, Zeit, Eingabe, die VM\n"
         "mit Verifier, Capabilities, Tasks ohne fork und Nachrichten. Ab hier gehört der Rechner der Shell.\n",

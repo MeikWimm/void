@@ -93,7 +93,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 8 | Kanäle: Nachrichten mit bis zu 256 Bytes und 4 Handles, Empfangs- und Sendeenden, Warten bei voll/leer, Ende-Erkennung | ✅ |
 | 9 | Shell als VL-Programm (`programs/shell.vl`): `ls`, `run NAME [+lesen] [+katalog]`, `rechte`, `zeit`, `echo` — gibt gestarteten Programmen nur die genannten Rechte | ✅ |
 | 10 | Fundament: `make test` (Boot-Tests in QEMU inkl. Bildschirmvergleich), Ausgabe über einen Ring mit eingeschalteten Interrupts, Schattenbild im RAM, NMI über LINT1 | ✅ |
-| 11 | Fehler als Rückgabewert: `open`/`spawn` liefern bei Fehlern ein leeres Handle, `is_none`, `last_error` | |
+| 11 | Fehler als Rückgabewert: `open`/`spawn` liefern bei Fehlern ein leeres Handle (`none`, `is_none`, `last_error`; Beispiel `programs/grenzen.vl`) | ✅ |
 | 12 | Kontrolle über Programme in der Shell: `run … &`, `jobs`, `kill`, Ctrl-C (nur für Halter eines „Unterbrechungs“-Handles) | |
 | 13 | Capabilities widerrufen (Caretaker) | |
 | 14 | PCI und virtio-blk: eine Platte als Capability-Objekt | |
@@ -144,7 +144,7 @@ nachvollziehen oder ändern kann.
 | 7 | Blockierende Operationen wiederholen die Anweisung nach dem Aufwachen | der Stapel bleibt unverändert, kein "halb ausgeführter" Befehl |
 | 7 | Tasks bekommen Programme nur über ein Katalog-Handle | wer keinen Katalog bekommt, kann nichts starten |
 | 9 | Shell ohne Sonderrechte; Rechte für gestartete Programme stehen im Befehl | macht sichtbar, was ein Programm darf — Standard ist "nur schreiben + Uhr" |
-| 9 | Kernel startet die Shell neu, wenn sie abbricht | `open`/`spawn` brechen bei Fehlern den Aufrufer ab — die Shell soll das überleben |
+| 9 | Kernel startet die Shell neu, wenn sie abbricht | `open`/`spawn` brachen bei Fehlern den Aufrufer ab — seit Etappe 11 nur noch ein Sicherheitsnetz |
 | 9 | Ausgaben mehrerer Tasks dürfen sich mischen | keine Konsolen-Sperre; zeigt die Präemption ehrlich |
 | 8 | Empfangsenden reisen nicht in Nachrichten; stirbt ein Empfangsende, werden seine Nachrichten verworfen | verhindert Referenzkreise, die nie freigegeben würden (Review-Fund) |
 | 8 | Fehler beim Senden/Empfangen sind Rückgabewerte, kein Abbruch | ein Auftraggeber darf einen Dienst nicht zum Absturz bringen können (Review-Fund) |
@@ -158,4 +158,7 @@ nachvollziehen oder ändern kann.
 | 10 | Programmtext: halbe UTF-8-Zeichen am Ende werden zu `?` (statt den Dekoder der Konsole zurückzusetzen) | mit dem Ring kommt die Ausgabe später an der Konsole an — ein Zurücksetzen wirkte zur falschen Zeit |
 | 10 | NMI-Eingang aus der MADT (sonst LINT1), NMI bleibt fatal | ein maskiertes LINT1 verschluckt Hardwarefehler stillschweigend |
 | 10 | Schritt-Modus verwirft alte Tasten *vor* der Aufforderung, nicht danach | sonst gingen Tasten verloren, die man direkt nach der Aufforderung drückt (fand `make test`) |
+| 11 | Leeres Handle = bisheriger Wert für "ungesetzt" (`UINT64_MAX`); `cap.type`/`cap.rights` liefern 0, `drop` tut nichts | kein neuer Typ im Verifier nötig; ein Programm kann "leer" prüfen, ohne abzubrechen |
+| 11 | Leeres Handle nur bei Fehlern, die der Aufrufer nicht in der Hand hat; fehlende Rechte brechen weiter ab | Rechte-Fehler sind Programmierfehler (oder Angriffe) — die sollen laut scheitern |
+| 11 | Grund als Text über eine eigene Anweisung `err.text` statt Fehlercodes | die Shell kann ihn direkt zeigen; Codes müsste jedes Programm selbst übersetzen |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

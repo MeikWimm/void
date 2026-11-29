@@ -104,6 +104,7 @@ struct vm_task {
     enum vm_status    status;
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs
+    char              last_err[96];     // Etappe 11: warum das letzte open/spawn ein leeres Handle gab
     uint16_t          trap_func;
     uint32_t          trap_pc;
     uint64_t          executed;         // ausgeführte Anweisungen

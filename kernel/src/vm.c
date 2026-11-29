@@ -24,6 +24,7 @@ enum {
     OP_BLOCK = 0x60, OP_LOOP, OP_IF, OP_ELSE, OP_END, OP_BR, OP_BRIF, OP_RETURN, OP_CALL,
     OP_CAPGET = 0x70, OP_CAPCALL = 0x71, OP_CAPRESTRICT = 0x72, OP_CAPDROP = 0x73, OP_CAPRIGHTS = 0x74,
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
+    OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B,
 };
 
 volatile bool vm_preempt;
@@ -53,6 +54,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_SPAWN)           return "task.spawn";
     if (op == OP_CHANNEW)         return "chan.new";
     if (op == OP_CHANSEND)        return "chan.send";
+    if (op == OP_CAPNONE)         return "cap.none";
+    if (op == OP_ERRTEXT)         return "err.text";
     return NULL;
 }
 
@@ -317,6 +320,8 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
             break;
         }
         case OP_CHANNEW: PUSH(VM_TYPE_H); break;
+        case OP_CAPNONE: PUSH(VM_TYPE_H); break;                                        // [] -> [leeres Handle]
+        case OP_ERRTEXT: POP(VM_TYPE_I); POP(VM_TYPE_I); PUSH(VM_TYPE_I); break;      // [Adresse, max] -> [Länge]
         case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
             if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
@@ -885,13 +890,21 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             break;
         }
         case OP_CAPDROP: {
-            const char *err = cap_drop(&t->caps, S[--t->sp]);
+            cap_handle h = S[--t->sp];
+            if (h == CAP_HANDLE_NONE) {
+                break;          // das leere Handle schließen: nichts zu tun
+            }
+            const char *err = cap_drop(&t->caps, h);
             if (err != NULL) {
                 return trap(t, err, fr->func, pc);
             }
             break;
         }
         case OP_CAPRIGHTS: case OP_CAPTYPE: {
+            if (S[t->sp - 1] == CAP_HANDLE_NONE) {
+                S[t->sp - 1] = 0;       // leeres Handle: keine Rechte, Typ 0 (so prüft man auf "leer")
+                break;
+            }
             struct cap_entry *e;
             const char *err = cap_lookup(&t->caps, S[t->sp - 1], 0, &e);
             if (err != NULL) {
@@ -961,6 +974,22 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             t->sp -= n + 1;
             S[t->sp++] = out;
+            break;
+        }
+        case OP_CAPNONE:
+            S[t->sp++] = CAP_HANDLE_NONE;
+            break;
+        case OP_ERRTEXT: {          // [Adresse, max] -> [Länge]: Grund des letzten leeren Handles
+            uint64_t max = S[--t->sp], adr = S[t->sp - 1];
+            if (!mem_range(t, adr, max)) {
+                return trap(t, "err.text: Ziel liegt außerhalb des Programmspeichers", fr->func, pc);
+            }
+            uint64_t len = strlen(t->last_err);
+            if (len > max) {
+                len = max;
+            }
+            memcpy(t->mem + adr, t->last_err, len);
+            S[t->sp - 1] = len;
             break;
         }
         default:

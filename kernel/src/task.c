@@ -60,8 +60,10 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
         ksnprintf(err, errlen, "Programm %s gibt es nicht", name);
         return NULL;
     }
-    struct vm_module *m = vm_load(f->name, f->data, f->size, err, errlen);
+    char why[128];
+    struct vm_module *m = vm_load(f->name, f->data, f->size, why, sizeof why);
     if (m == NULL) {
+        ksnprintf(err, errlen, "%s vom Verifier abgelehnt: %s", name, why);
         return NULL;
     }
     struct kobj *o = kzalloc(sizeof *o);
@@ -78,6 +80,20 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
 }
 
 /* ===== Tasks ================================================================ */
+
+/*
+ * Etappe 11: Scheitert open oder spawn an etwas, das der Aufrufer nicht in der Hand hat
+ * (Programm fehlt, Verifier lehnt ab, Tabelle voll, kein Speicher), bekommt er ein LEERES
+ * Handle zurück, und der Grund steht für err.text bereit. Programmierfehler (falsches
+ * Handle, fehlendes Recht) brechen den Aufrufer weiterhin ab.
+ */
+static const char *fail_soft(struct vm_task *t, cap_handle *out, const char *why) {
+    ksnprintf(t->last_err, sizeof t->last_err, "%s", why);
+    *out = CAP_HANDLE_NONE;
+    TRACE(TC_VM, "Task %lu: leeres Handle statt Abbruch (Grund für err.text bereit)",
+          (uint64_t)(t->owner ? ((struct task *)t->owner)->id : 0));
+    return NULL;
+}
 
 static void record(struct task *t) {
     if (nhistory >= TASK_HISTORY) {
@@ -161,6 +177,9 @@ static void task_finish(struct task *t, enum task_state how) {
 
 const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
                           cap_handle *out) {
+    if (prog == CAP_HANDLE_NONE) {
+        return "task.spawn: das Programm-Handle ist leer (open gescheitert? is_none prüft das)";
+    }
     struct cap_entry *pe;
     const char *err = cap_lookup(&parent->caps, prog, CAP_R_READ, &pe);
     if (err != NULL) {
@@ -178,9 +197,16 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
                           : "task.spawn: ein Handle darf nicht weitergegeben werden (Recht fehlt)";
         }
     }
+    int used = 0;
+    for (int i = 0; i < MAX_TASKS; i++) {
+        used += tasks[i].state != TASK_FREE;
+    }
+    if (used == MAX_TASKS) {
+        return fail_soft(parent, out, "alle Task-Plätze belegt (höchstens " MAX_TASKS_STR " Tasks)");
+    }
     struct task *t = task_create(pe->obj, parent->owner ? ((struct task *)parent->owner)->id : 0);
     if (t == NULL) {
-        return "task.spawn: zu viele Tasks oder kein Speicher";
+        return fail_soft(parent, out, "kein Speicher für einen neuen Task");
     }
     // Kein fork: der neue Task bekommt GENAU diese Handles, in Platz 0, 1, 2 ...
     for (uint8_t i = 0; i < n; i++) {
@@ -188,9 +214,11 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
     }
     *out = cap_install(&parent->caps, &t->obj, CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
     if (*out == CAP_HANDLE_NONE) {
+        ksnprintf(t->trap, sizeof t->trap, "Erzeuger hatte keinen Handle-Platz mehr");
         task_finish(t, TASK_KILLED);
-        return "task.spawn: Handle-Tabelle ist voll";
+        return fail_soft(parent, out, "Handle-Tabelle ist voll");
     }
+    parent->last_err[0] = '\0';
     return NULL;
 }
 
@@ -260,25 +288,26 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
                        cap_handle *out) {
     if (e->obj->type == KOBJ_CATALOG && op == 0 && n == 2) {   // open(name_adr, name_len) -> Programm
         if ((e->rights & CAP_R_READ) == 0) return "Katalog: Handle hat kein Leserecht";
-        if (a[1] == 0 || a[1] > 40 || !vm_mem_range(t, a[0], a[1])) return "Katalog: ungültiger Name";
+        if (!vm_mem_range(t, a[0], a[1])) return "open: Name liegt außerhalb des Programmspeichers";
+        // Ab hier hängt alles am Namen (oft eine Eingabe): leeres Handle statt Abbruch
+        if (a[1] == 0 || a[1] > 40) return fail_soft(t, out, "Programmname leer oder länger als 40 Zeichen");
         char name[48];
         memcpy(name, t->mem + a[0], a[1]);
         name[a[1]] = '\0';
-        if (strchr_count(name, '/') != 0) return "Katalog: Programme in Unterordnern sind nicht startbar";
-        static char err[96];
+        if (strlen(name) != a[1]) return fail_soft(t, out, "Programmname enthält ein Nullbyte");
+        if (strchr_count(name, '/') != 0) return fail_soft(t, out, "Programme in Unterordnern sind nicht startbar");
+        char err[96];
         struct kobj *p = program_open(name, err, sizeof err);
         if (p == NULL) {
-            // klarstellen, dass das GEÖFFNETE Programm kaputt ist, nicht der Aufrufer
-            static char msg[160];
-            ksnprintf(msg, sizeof msg, "open %s: %s", name, err);
-            return msg;
+            return fail_soft(t, out, err);
         }
         *out = cap_install(&t->caps, p, CAP_R_READ | CAP_R_TRANSFER);
         if (*out == CAP_HANDLE_NONE) {
             kobj_get(p);
             kobj_put(p);        // niemand hat es genommen: gleich wieder freigeben
-            return "Handle-Tabelle ist voll";
+            return fail_soft(t, out, "Handle-Tabelle ist voll");
         }
+        t->last_err[0] = '\0';
         return NULL;
     }
     return chan_callh(t, e, op, a, n, out);

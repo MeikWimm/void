@@ -1,0 +1,8 @@
+// schlaf — schläft 300 ms und endet. Hilfsprogramm für grenzen.
+// Handles: 0 Uhr (lesen).
+
+fn main() -> int {
+    let uhr: handle = cap(0);
+    sleep(uhr, 300);
+    return 0;
+}

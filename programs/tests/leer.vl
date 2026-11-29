@@ -1,0 +1,17 @@
+// Etappe 11: das leere Handle. Typ 0, keine Rechte, schließen tut nichts —
+// aber BENUTZEN bricht ab ("Handle ist leer"). Muss beim Start abbrechen, nicht vorher.
+
+buf b[8];
+
+fn main() -> int {
+    let h: handle = none();
+    if !is_none(h) || kind(h) != T_NONE || rights(h) != 0 {
+        return 1;
+    }
+    if last_error(b, size(b)) != 0 {
+        return 2;           // noch nichts ist gescheitert
+    }
+    drop(h);                // erlaubt
+    write(h, "darf nicht erscheinen\n");
+    return 3;
+}

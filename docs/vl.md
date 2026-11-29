@@ -92,7 +92,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_CONSOLE`, `T_CLOCK`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(s) -> int`, `addr(s) -> ptr`, `text(p, n) -> str` | Texte zerlegen und bauen |
 | `size(puffer) -> int` | Größe eines Puffers |
@@ -107,6 +107,29 @@ Kommentare `// ...`.
 | `send(sendeende, text, h1, …, h4) -> int` | Nachricht mit Text und bis zu 4 Handles; -1 = niemand empfängt mehr |
 | `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr, -2 = Handle-Tabelle voll |
 | `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
+| `none() -> handle` | das leere Handle (z. B. als Anfangswert) |
+| `is_none(h) -> bool` | ist h leer? (gleichbedeutend mit `kind(h) == T_NONE`) |
+| `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
+
+### Fehler: leeres Handle statt Abbruch
+
+`open` und `spawn` brechen das Programm nicht ab, wenn sie an etwas scheitern, das es nicht in
+der Hand hat — das Programm fehlt, der Verifier lehnt es ab, die Handle-Tabelle oder die
+Task-Plätze sind voll. Sie liefern dann ein **leeres Handle**:
+
+```
+let p: handle = open(kat, name);
+if is_none(p) {
+    let n: int = last_error(grund, size(grund));
+    print(con, "geht nicht: ");
+    write_bytes(con, grund, n);
+    return 1;
+}
+```
+
+Wer das leere Handle trotzdem benutzt (`spawn(p, …)`, `write(p, …)`), bricht ab — genau wie bei
+fehlenden Rechten: das sind Programmierfehler. `drop` auf ein leeres Handle ist erlaubt und tut
+nichts. Beispiel: `programs/grenzen.vl`.
 
 Die Standardbibliothek `programs/lib/std.vl` (mit `import "std.vl";`) bringt `print`,
 `print_int`, `str_eq` und `starts_with` mit — in VL geschrieben.

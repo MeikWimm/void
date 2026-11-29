@@ -274,6 +274,7 @@ BOOT_PROGRAMS = [
     ("oob", r"abgebrochen Speicherzugriff außerhalb"),
     ("usedropped", r"abgebrochen Handle ist geschlossen"),
     ("vl_grenze", r"abgebrochen Index außerhalb des Puffers"),
+    ("leer", r"abgebrochen Handle ist leer"),
 ]
 
 
@@ -338,6 +339,13 @@ def t_shell(vm):
     vm.line("run tasks +katalog", timeout=120)
     if not re.search(r"\[tasks beendet, Exit-Code", vm.text()):
         raise Failed("run tasks +katalog endet nicht normal")
+    # Etappe 11: was es nicht gibt, meldet die Shell selbst (leeres Handle + last_error)
+    vm.line("run gibtsnicht")
+    if "open: Programm gibtsnicht gibt es nicht" not in vm.text():
+        raise Failed("run gibtsnicht: kein Grund aus last_error")
+    vm.line("run " + "x" * 60)
+    if "open: Programmname leer oder länger als 40 Zeichen" not in vm.text():
+        raise Failed("run mit sehr langem Namen: kein Grund aus last_error")
     vm.line("bla")
     if "unbekannter Befehl: bla" not in vm.text():
         raise Failed("unbekannter Befehl wird nicht gemeldet")
@@ -382,10 +390,37 @@ def t_screen(vm):
         raise Failed("Rücktaste: Shell gab nicht 'ax' aus")
 
 
+@test("grenzen", "")
+def t_grenzen(vm):
+    """Etappe 11: open/spawn liefern leere Handles statt abzubrechen (programs/grenzen.vl)."""
+    boot_to_shell(vm)
+    vm.pos = len(vm.text())
+    vm.line("run grenzen +katalog", timeout=60)
+    t = vm.text()[vm.pos - 2000:]
+    for want in (r"-> leeres Handle: Programm gibt_es_nicht gibt es nicht",
+                 r"-> leeres Handle: Handle-Tabelle ist voll",
+                 r"(\d+) Programme waren gleichzeitig offen",
+                 r"-> leeres Handle: alle Task-Plätze belegt \(höchstens 16 Tasks\)",
+                 r"14 Tasks laufen gleichzeitig",
+                 r"wieder Platz: ein neuer Task lief",
+                 r"\[grenzen beendet, Exit-Code 0"):
+        if not re.search(want, t):
+            raise Failed("grenzen: %r fehlt" % want)
+    if "Shell abgebrochen" in vm.text():
+        raise Failed("die Shell wurde neu gestartet")
+    # ohne +katalog fehlt Handle 2: das ist ein Programmierfehler -> Abbruch, die Shell bleibt
+    vm.line("run grenzen")
+    if not re.search(r"\[grenzen abgebrochen", vm.text()):
+        raise Failed("grenzen ohne Katalog bricht nicht ab")
+    vm.line("zeit")
+    vm.expect_not(NO_CRASH)
+
+
 @test("step-q", "step=1")
 def t_step_q(vm):
     """Schritt-Modus mit q: bootet ohne weiteres Anhalten zu Ende."""
     vm.expect(r"Schritt 1/\d+", 60)
+    vm.expect(r"\[Enter/Leertaste\] weiter", 60)     # vorher Getipptes verwirft der Schritt-Modus
     vm.send("q")
     boot_to_shell(vm)
 

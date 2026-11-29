@@ -362,9 +362,13 @@ BUILTINS = {
     "recv":     (["handle", "ptr", "int"], "int"),  # -> Länge, -1 = keine Sender mehr, -2 = Handle-Tabelle voll
     "take":     (["handle", "int"], "handle"),  # i-tes Handle der zuletzt empfangenen Nachricht
     "pending":  (["handle"], "int"),
+    # Etappe 11: Fehler als Rückgabewert
+    "none":     ([], "handle"),                 # das leere Handle
+    "is_none":  (["handle"], "bool"),           # leer? (open/spawn liefern bei Fehlern ein leeres Handle)
+    "last_error": (["ptr", "int"], "int"),      # Grund des letzten Fehlers von open/spawn -> Länge (0 = keiner)
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
-BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
+BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6}
 
 
@@ -760,6 +764,7 @@ class Compiler:
                 "programs": ["cap.call 1 0"], "program_name": ["cap.call 2 3"],
                 "channel": ["chan.new"], "sender": ["cap.callh 2 0"], "recv": ["cap.call 1 2"],
                 "take": ["cap.callh 1 1"], "pending": ["cap.call 3 0"],
+                "none": ["cap.none"], "is_none": ["cap.type", "eqz"], "last_error": ["err.text"],
             }[name]
             self.emit(*code)
             return ret
