@@ -131,7 +131,7 @@ fn read_line(con: handle) -> int {
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
     print(con, "  ls                         Programme im Katalog\n");
-    print(con, "  run NAME [+lesen] [+katalog] [+platte] [&]  Programm starten; es bekommt nur:\n");
+    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]  Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
     print(con, "                               +platte: die Platte (Platz 3)\n");
     print(con, "                               +bank: die eigene Speicherbank (Platz 4), +speicher=KiB: wie groß sie ist\n");

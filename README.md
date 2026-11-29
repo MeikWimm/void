@@ -32,7 +32,13 @@ zeigt, wer wie viel belegt.
 
 ## Bauen & Starten
 
-Voraussetzungen (Fedora): `gcc`, `binutils`, `make`, `git`, `xorriso`, `qemu-system-x86_64`, für UEFI zusätzlich `edk2-ovmf`.
+Voraussetzungen (Fedora): `gcc`, `binutils`, `make`, `git`, `python3`, `xorriso`, `qemu-system-x86_64`, für UEFI
+zusätzlich `edk2-ovmf`. Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont (braucht Netz).
+
+```sh
+git clone git@github.com:MeikWimm/void.git && cd void
+make run          # bauen und starten: nach dem Boot wartet die Shell (void>), "hilfe" zeigt alles
+```
 
 ```sh
 make              # build/void.iso
@@ -43,7 +49,7 @@ make debug        # QEMU wartet auf GDB an :1234
 make trace        # Boot aufzeichnen -> build/trace.html (Viewer im Browser)
 make trace TEST=uaf   # ... mit einem Selbsttest, z. B. einem Absturz
 make trace UEFI=1 MEM=1G
-make test         # alle Boot-Tests in QEMU (ohne Fenster), dauert ~1 Minute
+make test         # alle Boot-Tests in QEMU (ohne Fenster, parallel), dauert ~2 Minuten
 make test ONLY="shell nmi"   # nur diese Tests; python3 tools/test.py -l listet alle
 make check-vl     # nur den VL-Compiler prüfen (ohne QEMU, ein paar Sekunden)
 make disk-reset   # die Platte build/disk.img leeren
@@ -67,8 +73,6 @@ QEMU-Monitor — Pixel für Pixel, ob auf dem Bildschirm dasselbe steht wie im T
 alle Selbsttests aus dem Boot-Menü, der Schritt-für-Schritt-Modus, UEFI, ein NMI von außen und ein
 Test, ob lange Ausgaben Timer-Interrupts verschlucken (`test=ticks`).
 
-Beim ersten Build wird Limine (v11.x-binary) nach `limine/` geklont.
-
 Im Boot-Menü gibt es unter **Tests** Einträge, die absichtlich Fehler auslösen
 (`panic()`, Division durch 0, NULL-Zeiger, General Protection Fault, ungültiger Befehl,
 Breakpoint, Stack-Überlauf, NULL-Funktionszeiger, Panic im Interrupt-Handler, Heap-Fehler wie
@@ -80,8 +84,36 @@ durch Limine über GDT, IDT, Speicherkarte und Seitentabellen bis zum Heap — u
 ist, den Zustand, wie die CPU ihn gerade sieht, und die aufgezeichneten Ereignisse. Weiter mit
 Enter oder Leertaste (im QEMU-Fenster oder im Terminal), `q` bootet ohne Anhalten zu Ende.
 
-Nach dem Start wartet void auf Eingaben: Tastatur (im QEMU-Fenster, deutsches Layout) oder
-Terminal. Enter schickt die Zeile ab und zeigt die Zeit seit dem Start.
+Nach dem Start läuft die Shell (`programs/shell.vl`). Eingaben gehen über die Tastatur (im
+QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
+
+## Die Shell
+
+| Befehl | was er tut |
+|---|---|
+| `hilfe` | alle Befehle |
+| `ls` | Programme im Katalog |
+| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel); `&` im Hintergrund |
+| `jobs`, `kill N` | Hintergrund-Jobs ansehen, beenden (mit allem, was sie gestartet und angelegt haben) |
+| `ps` | alle Tasks im System |
+| `rechte` | welche Handles die Shell selbst hat |
+| `platte`, `sichern`, `speicher` | Plattengröße; die Welt jetzt sichern; was die Speicherbänke belegen |
+| `zeit`, `echo TEXT`, `ende` | Zeit seit dem Start; Text ausgeben; Shell (und Welt) beenden |
+| Strg+C | bricht den Vordergrund-Job ab |
+
+Zum Ausprobieren (Auswahl, `ls` zeigt alle):
+
+| Befehl | zeigt |
+|---|---|
+| `run tasks +katalog`, `run kanal +katalog` | Tasks ohne `fork`, Nachrichten mit Handles |
+| `run widerruf +katalog` | Handles verleihen und zurücknehmen |
+| `run notiz +platte +lesen` | eine Notiz auf der Platte, die den Neustart überlebt |
+| `run uhrwerk &`, dann `sichern`, QEMU schließen, `make run` | die ganze Welt überlebt den Neustart |
+| `run strukturen` | VL 2.0: Strukturen, Felder, Ausschnitte, Module |
+| `run bund +katalog`, `run listenpost +katalog` | Handle-Listen: mehr Handles, als die Tabelle fasst |
+| `run speicher +katalog +bank +speicher=512` | Speicherbänke: zerstört man eine, endet alles daraus |
+| `run wachsen +bank +speicher=512`, `run anbau &` | Speicher wächst, bis die Bank voll ist; `speicher` zeigt es |
+| `run endlos`, dann Strg+C | Strg+C beendet einen Job, der nie wartet |
 
 `make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
 Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
