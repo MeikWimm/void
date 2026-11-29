@@ -26,7 +26,9 @@ der Verifier jedes Programm; `hello` und `fib` laufen sofort, die Programme in `
 zeigen, was der Verifier ablehnt und welche Fehler zur Laufzeit nur das Programm beenden.
 Der Boot-Eintrag **void: Programm echo starten** (`run=echo`) startet ein interaktives Programm.
 Seit Etappe 16 (VL 2.0) hat VL Strukturen, Felder, Ausschnitte und Module — `run strukturen` in
-der Shell zeigt sie, `run bund +katalog` die Handle-Listen.
+der Shell zeigt sie, `run bund +katalog` die Handle-Listen. Seit Etappe 17 bezahlt jeder Job aus
+einer eigenen Speicherbank: `run wachsen +bank +speicher=512` wächst, bis sie voll ist, `speicher`
+zeigt, wer wie viel belegt.
 
 ## Bauen & Starten
 
@@ -116,7 +118,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 14 | PCI und virtio-blk: Geräte am PCI-Bus finden, virtio-blk mit Virtqueue und MSI-X; die Platte als Capability-Objekt mit Ausschnitten (`slice`), `run … +platte`, `notiz` überlebt den Neustart | ✅ |
 | 15 | Persistenz: orthogonal wie EROS — der Kernel sichert die ganze Welt (Tasks, Kanäle, Handles, Widerrufer, Bindungen) alle 30 s und auf `sichern`, abwechselnd in zwei Bereiche mit Prüfsumme; nach dem Neustart läuft alles weiter | ✅ |
 | 16 | VL 2.0: Strukturen, Felder `[N]T` und Ausschnitte `[]T` mit Grenzprüfung, Verweise `&S`, `var`, `for`, `+=`, Texte als Ergebnis, Module mit `pub` und `import … as`, Fehlermeldungen mit Quellzeile und Hinweis; Handle-Listen als Kernel-Objekt (`hlist`, `hput`, `hget`) — die Shell hält ihre Jobs darin | ✅ |
-| 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme können wachsen, aber nur aus einer zugeteilten Speicherbank; Kontingente pro Job, auch für Kernel-Speicher (Kanäle, Listen) | |
+| 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme wachsen (`mem.grow`, in VL `new [n]T`), bezahlt aus ihrer Speicherbank — auch Kanäle, Listen, Widerrufer, Programme; jeder Job der Shell hat eine eigene (`+speicher=KiB`), zerstört man sie, endet alles daraus | ✅ |
 | 18 | Ablage: ein Dienst als VL-Programm, der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt | |
 
 ## Aufbau
@@ -128,7 +130,7 @@ kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
 kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability;
                     Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c;
-                    Etappe 16: hlist.c Handle-Listen)
+                    Etappe 16: hlist.c Handle-Listen; Etappe 17: bank.c Speicherbänke)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -253,4 +255,13 @@ nachvollziehen oder ändern kann.
 | 16 | Die Verklemmungs-Suche zählt jeden als möglichen Wecker, der irgendein Handle auf das Sendeende hat (auch ohne Schreibrecht, auch in einer Liste mit nur Schreibrecht) | er kann es schließen — ist es das letzte, liefert `recv` -1 und der Wartende wacht auf. Vorher wurde ein Task abgebrochen, den ein `hput(briefkasten, 0, none())` noch geweckt hätte (Fund aus dem Review, Test `briefkasten`) |
 | 16 | Höchstens 8192 Plätze in allen Handle-Listen zusammen; `hlist` liefert sonst das leere Handle | ein einziger Task konnte über Listen in Nachrichten fast beliebig viel Kernel-Speicher binden und Sicherungen scheitern lassen (Funde aus Review und Test) — bis Etappe 17 echte Kontingente bringt |
 | 16 | Locals aus geschlossenen Blöcken nimmt die nächste Variable desselben VM-Typs, Temporäre leben nur in ihrer Anweisung | die VM erlaubt 255 Locals pro Funktion; vorher bekamen zwei Variablen manchmal denselben Namen (dann lehnte der Verifier das Programm ab, Fund aus dem Review) |
+| 17 | Zerstört man eine Bank, endet alles daraus — Tasks werden beendet, Handles auf ihre Objekte überall abgeschnitten | entschieden: wie bei EROS. So ist „Job beenden“ endgültig: auch was ein Kind über Umwege angelegt hat, bleibt nicht übrig |
+| 17 | Programme wachsen in ihrem eigenen Speicher (wie `memory.grow` in WebAssembly), nicht über Speicher-Objekte | entschieden: Zugriffe bleiben gewöhnliche Lade- und Speicherbefehle mit derselben Grenzprüfung; nur die Grenze rückt |
+| 17 | Abschneiden beim Zerstören über dieselbe Suche wie beim Widerruf (`revoke_cut` mit `cap_cut`: an einem Widerrufer hängend ODER auf ein bestimmtes Objekt) | ein Objekt einer zerstörten Bank verschwindet genau so wie ein widerrufenes Handle — Grabsteine, Aufwecken der Wartenden, Verweise freigeben: alles schon da |
+| 17 | Jede Abrechnung hält einen Verweis auf ihre Bank; ein geschlossenes Bank-Handle zerstört nichts | sonst endete ein Job, sobald die Shell versehentlich sein Bank-Handle schließt; zerstört wird nur ausdrücklich |
+| 17 | Unter-Bänke reservieren ihre Grenze sofort in der Bank darüber | einfach und ehrlich: was eine Unter-Bank hat, kann ihr niemand mehr wegnehmen; Überbuchen gibt es nicht |
+| 17 | Die eigene Bank (oder eine darüber) lässt sich nicht zerstören (-1) | der Aufrufer müsste sich mitten in seiner Anweisung selbst beenden |
+| 17 | Bank voll: das leere Handle (wie Etappe 11), `mem.grow` -1, `new [n]T` ein Ausschnitt der Länge 0 | an einer vollen Bank ist nicht das Programm schuld — es soll es erfahren und entscheiden können |
+| 17 | `new [n]T` gibt nichts einzeln frei; der Speicher gehört dem Task, bis er endet | eine Freiliste wäre ein eigenes kleines Projekt — und die Bank sorgt schon dafür, dass niemand mehr bekommt, als er darf |
+| 17 | Die Wurzel-Bank hat drei Viertel des freien Speichers beim Start; der Rest bleibt dem Kernel | Treiber, Sicherungen und der Kernel-Heap selbst brauchen auch noch etwas, wenn alle Bänke voll sind |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

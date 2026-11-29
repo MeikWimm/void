@@ -1,0 +1,5 @@
+// erwartet: new [n]handle geht nicht
+fn main() -> int {
+    let h: []int = new [3]handle;
+    return len(h);
+}

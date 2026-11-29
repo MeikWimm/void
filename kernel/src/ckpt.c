@@ -7,6 +7,7 @@
 #include "event.h"
 #include "heap.h"
 #include "hlist.h"
+#include "bank.h"
 #include "initrd.h"
 #include "kprintf.h"
 #include "kstring.h"
@@ -18,7 +19,7 @@
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      3          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      4          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
 /* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
    gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
 #define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
@@ -286,6 +287,9 @@ static void write_object(struct ckpt_w *w, const struct kobj *o) {
         ckpt_w32(w, revoker_id(o));
         ckpt_w8(w, revoker_is_revoked(o));
         break;
+    case KOBJ_BANK:
+        bank_ckpt_write(w, o);
+        break;
     case KOBJ_HLIST: {
         uint32_t idx, n;
         hlist_ckpt_ident(o, &idx, &n);
@@ -375,6 +379,7 @@ static bool take(void) {
     chan_ckpt_collect(w);
     event_ckpt_collect(w);
     hlist_ckpt_collect(w);      // Etappe 16: alle Handle-Listen samt Inhalt
+    bank_ckpt_collect(w);       // Etappe 17: alle Speicherbänke
 
     // 2. Aufschreiben
     uint64_t world = timer_now_us();
@@ -390,6 +395,7 @@ static bool take(void) {
     }
     chan_ckpt_save(w);
     hlist_ckpt_save(w);
+    bank_ckpt_save(w, w->objs, w->nobjs);   // Etappe 17: wer bezahlt für wen
     uint32_t ntasks = task_ckpt_save(w);
     event_ckpt_save(w);
     ckpt_w32(w, END_MARK);
@@ -643,6 +649,9 @@ static void read_objects(struct ckpt_r *r, uint32_t n, bool apply) {
             }
             break;
         }
+        case KOBJ_BANK:
+            o = bank_ckpt_read(r, apply);
+            break;
         case KOBJ_HLIST: {
             uint32_t idx = ckpt_r32(r), n = ckpt_r32(r);
             if (apply) {
@@ -711,6 +720,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
     read_objects(r, nobjs, true);
     chan_ckpt_load(r);
     hlist_ckpt_load(r);
+    bank_ckpt_load(r, rd.objs, nobjs);
     st.restored_tasks = task_ckpt_load(r);
     event_ckpt_load(r);
     if (!r->bad && ckpt_r32(r) != END_MARK) {
@@ -738,6 +748,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
             kobj_get(o);
         }
     }
+    bank_ckpt_abort(rd.objs, nobjs);    // Etappe 17: Abrechnungen lösen, solange alle Objekte noch da sind
     event_ckpt_end(false);
     chan_ckpt_disarm();
     hlist_ckpt_disarm();

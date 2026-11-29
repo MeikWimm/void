@@ -3,6 +3,7 @@
 #include <stdint.h>
 #include "cap.h"
 #include "vm.h"
+#include "bank.h"
 
 /*
  * Tasks und Scheduler.
@@ -41,12 +42,21 @@ struct task {
     uint64_t        started_us, ended_us;
     struct cap_ref  watch;          // Etappe 12: an dieses Sendeende melden, wenn der Task endet
     uint64_t        watch_tag;
+    struct bank_charge ch;          // Etappe 17: sein Speicher ist aus dieser Bank bezahlt
 };
+
+static inline struct bank_charge *task_charge(struct task *t) {
+    return &t->ch;
+}
+/* Etappe 17: die Bank des Tasks wird zerstört — er endet (false: war schon zu Ende) */
+bool task_end_by_bank(struct task *t, uint32_t bank_id);
+/* Etappe 17: Programm-Objekte sind aus der Bank dessen bezahlt, der sie geöffnet hat */
+struct bank_charge *program_charge(struct kobj *o);
 
 /* notify(task, tx, marke): beim Ende eine Nachricht an tx (übernimmt den Verweis auf tx) */
 void task_watch(struct kobj *task_obj, struct cap_ref *tx, uint64_t tag);
 /* Etappe 13: in allen Tasks abschneiden, was an Widerrufer w hängt (revoke.c) */
-uint32_t task_revoke_sweep(const struct kobj *w, struct cap_drops *d);
+uint32_t task_revoke_sweep(const struct cap_cut *w, struct cap_drops *d);
 bool task_waits_on(int id, const struct kobj *chan_end);    // wartet dieser Task gerade in recv auf diesem Kanal?
 void task_changed(void);            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
 

@@ -146,6 +146,13 @@ Kommentare `// ...`.
 | `hput(l, i, h)` | Kopie von h in Platz i (Schreibrecht auf l, Weitergaberecht auf h); `none()` leert den Platz |
 | `hget(l, i) -> handle` | Kopie aus Platz i in die eigene Tabelle (Leserecht auf l); leerer Platz: das leere Handle |
 | `hlen(l) -> int` | Anzahl Plätze |
+| `new [n]T` | (Ausdruck) Feld mit n Elementen im gewachsenen Speicher, als `[]T`; Länge 0: die Bank ist voll (Etappe 17) |
+| `grow(seiten) -> int` | eigenen Speicher um so viele Seiten (`PAGE` = 4096 Bytes) verlängern; alte Größe in Seiten, -1 = geht nicht |
+| `mem_size() -> int` | so groß ist der eigene Speicher gerade (Bytes) |
+| `bank_limit(b)`, `bank_used(b)` | Grenze einer Speicherbank, und wie viel aus ihr bezahlt ist (Bytes) |
+| `bank_sub(b, bytes) -> handle` | Unter-Bank mit so vielen Bytes aus b (Schreibrecht); leer, wenn es nicht reicht |
+| `bank_destroy(b) -> int` | alles aus b endet (Schreibrecht); Anzahl beendeter Tasks, -1 = die eigene Bank (oder eine darüber) |
+| `spawn_in(b, programm, h1, …, h8) -> handle` | wie `spawn`, aber der neue Task bezahlt aus Bank b (Schreibrecht) |
 
 ## VL 2.0 (Etappe 16)
 
@@ -268,6 +275,31 @@ einer Leseliste `hget` macht, bekommt die Handles mit den Rechten, die sie beim 
 und wird eine geliehene Liste widerrufen, bleiben Handles, die schon herausgeholt sind (wie bei jedem
 Caretaker: zurückgenommen wird das Verliehene). Listen in Listen und Empfangsenden in Listen gibt es nicht — wie bei Nachrichten:
 keine Kreise, die sich selbst am Leben halten.
+
+### Speicher, der wächst (Etappe 17)
+
+Ein Programm beginnt mit so viel Speicher, wie seine Puffer und `var` brauchen. `new [n]T` legt
+zur Laufzeit ein Feld an — dahinter, im **gewachsenen** Speicher (`mem.grow`), bezahlt aus der
+Speicherbank, in der der Task läuft:
+
+```
+let werte: []int = new [n]int;          // mit Nullen gefüllt
+if len(werte) == 0 {
+    print(con, "kein Speicher mehr in meiner Bank\n");
+}
+```
+
+Freigegeben wird nichts einzeln: der Speicher gehört dem Task, bis er endet (dann bekommt die Bank
+ihn zurück). Ein Programmspeicher wird höchstens 16 MiB groß.
+
+Die **Speicherbank** eines Tasks (nach den *Space Banks* von EROS) bezahlt alles, was er anlegt:
+seinen Speicher, Kanäle, Handle-Listen, Widerrufer, geöffnete Programme. Ist sie voll, liefern
+`channel()`, `revoker()`, `hlist()`, `open()`, `spawn()` und `bank_sub()` das leere Handle (`last_error`
+sagt, warum). Wer ein Handle auf eine Bank hat, kann Unter-Bänke abzweigen, Tasks darin starten und
+sie **zerstören** — dann endet alles, was aus ihr kommt: ihre Tasks, und jedes Handle auf ihre
+Kanäle, Listen ... wird überall abgeschnitten (wie beim Widerruf). Die Shell gibt jedem Job eine
+eigene Bank (`run x +speicher=512`, `run x +bank` reicht sie in Platz 4 weiter) und zerstört sie, wenn
+der Job endet: was er angelegt hat, bleibt nie übrig (`programs/speicher.vl`, `programs/wachsen.vl`).
 
 ### Die Art eines Handles
 

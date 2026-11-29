@@ -43,6 +43,7 @@ enum kobj_type {
     KOBJ_DISK,          // Etappe 14: eine Platte oder ein Ausschnitt davon (disk.h)
     KOBJ_CHECKPOINT,    // Etappe 15: die Sicherung der Welt (ckpt.h) — nur die erste Shell
     KOBJ_HLIST,         // Etappe 16: Handle-Liste — bewahrt Handles außerhalb der Tabelle auf (hlist.h)
+    KOBJ_BANK,          // Etappe 17: Speicherbank — wer anlegt, bezahlt aus ihr (bank.h)
     KOBJ_TYPE_COUNT,
 };
 
@@ -128,6 +129,12 @@ struct cap_drops {
     uint32_t     n;
     bool         full;          // nicht alles passte: noch ein Durchlauf nötig
 };
-/* Hängt e an w? Dann Grabstein daraus machen und die Verweise in d sammeln. true = abgeschnitten. */
-bool         cap_entry_cut(struct cap_entry *e, const struct kobj *w, struct cap_drops *d);
-bool         cap_ref_cut(struct cap_ref *r, const struct kobj *w, struct cap_drops *d);
+/* Was abgeschnitten wird: alle Handles, die an Widerrufer via hängen (Etappe 13) — oder (Etappe 17,
+   eine Speicherbank wird zerstört) alle Handles auf obj[0] oder obj[1] (ein Kanal hat zwei Enden). */
+struct cap_cut {
+    const struct kobj *via;
+    const struct kobj *obj[2];
+};
+/* Trifft c das Handle e? Dann Grabstein daraus machen und die Verweise in d sammeln. true = abgeschnitten. */
+bool         cap_entry_cut(struct cap_entry *e, const struct cap_cut *c, struct cap_drops *d);
+bool         cap_ref_cut(struct cap_ref *r, const struct cap_cut *c, struct cap_drops *d);

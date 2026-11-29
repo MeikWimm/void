@@ -46,7 +46,7 @@ const char  *hlist_put_tab(struct cap_table *t, cap_handle l, uint64_t i, cap_ha
 const char  *hlist_get_tab(struct cap_table *t, cap_handle l, uint64_t i, cap_handle *out);
 
 /* Widerruf (revoke.c): alle Plätze aller Listen absuchen */
-uint32_t     hlist_revoke_sweep(const struct kobj *w, struct cap_drops *d);
+uint32_t     hlist_revoke_sweep(const struct cap_cut *w, struct cap_drops *d);
 
 /* Verklemmungs-Suche (task.c): hält die Liste ein Handle auf o mit diesen Rechten? Und: gibt es
    irgendwo in einer Liste ein Handle auf o, für das ok(ref, ctx) gilt? */
@@ -59,6 +59,8 @@ struct hlist_stats {
     uint32_t alive, slots;      // jetzt lebende Listen, Plätze darin zusammen
 };
 const struct hlist_stats *hlist_stats(void);
+struct bank_charge;
+struct bank_charge *hlist_charge(struct kobj *o);     // Etappe 17
 
 /* Etappe 15: sichern und laden (ckpt.c) — wie bei den Kanälen */
 struct ckpt_w;

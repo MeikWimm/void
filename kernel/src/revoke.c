@@ -3,6 +3,7 @@
 #include "event.h"
 #include "heap.h"
 #include "hlist.h"
+#include "bank.h"
 #include "task.h"
 #include "trace.h"
 
@@ -22,13 +23,19 @@ struct revoker {
     struct kobj obj;
     bool        revoked;
     uint32_t    id;
+    struct bank_charge ch;      // Etappe 17: aus der Bank dessen bezahlt, der ihn angelegt hat
 };
 
 static struct revoke_stats st;
 static uint32_t next_id = 1;
 
 static void revoker_release(struct kobj *o) {
+    bank_uncharge(&((struct revoker *)o->data)->ch);
     kfree(o->data);
+}
+
+struct bank_charge *revoker_charge(struct kobj *o) {
+    return &((struct revoker *)o->data)->ch;
 }
 
 struct kobj *revoker_create(void) {
@@ -54,8 +61,16 @@ cap_handle revoke_new(struct vm_task *t, const char **err) {
         *err = "cap.revoker: kein Speicher";
         return CAP_HANDLE_NONE;
     }
+    struct kobj *bank = bank_of(t);
+    if (!bank_charge(revoker_charge(w), bank, sizeof(struct revoker), w, NULL, NULL)) {
+        ksnprintf(t->last_err, sizeof t->last_err, "cap.revoker: %s", bank_full_reason(bank, sizeof(struct revoker)));
+        kfree(w->data);
+        *err = NULL;            // Etappe 17: Bank voll ist kein Programmierfehler — leeres Handle
+        return CAP_HANDLE_NONE;
+    }
     cap_handle h = cap_install(&t->caps, w, CAP_R_ALL);
     if (h == CAP_HANDLE_NONE) {
+        bank_uncharge(revoker_charge(w));
         kfree(w->data);
         *err = "cap.revoker: Handle-Tabelle ist voll";
     }
@@ -78,6 +93,34 @@ const char *revoke_wrap(struct vm_task *t, cap_handle h, cap_handle w, cap_handl
     return err;
 }
 
+/* Alles absuchen, was Handles halten kann, und abschneiden, was c trifft (Widerruf: an w hängend;
+   Etappe 17: Handles auf ein Objekt einer zerstörten Speicherbank). Rückgabe: abgeschnittene Handles */
+uint32_t revoke_cut(const struct cap_cut *c, struct cap_table *extra) {
+    static struct cap_drops d;
+    uint32_t cut = 0, passes = 0;
+    do {
+        d.n = 0;
+        d.full = false;
+        cut += task_revoke_sweep(c, &d);
+        cut += chan_revoke_sweep(c, &d);
+        cut += event_revoke_sweep(c, &d);
+        cut += hlist_revoke_sweep(c, &d);       // Etappe 16: Handle-Listen
+        if (extra != NULL) {
+            for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+                cut += cap_entry_cut(&extra->e[s], c, &d);
+            }
+        }
+        // static: kobj_put ruft nie revoke_cut auf, d wird also nicht verschachtelt benutzt
+        for (uint32_t i = 0; i < d.n; i++) {
+            kobj_put(d.o[i]);
+        }
+        passes++;
+    } while (d.full);
+    st.passes += passes;
+    task_changed();         // Wartende können jetzt anders dastehen (Kanal ohne Sender ...)
+    return cut;
+}
+
 uint32_t revoke_now(struct kobj *w, struct cap_table *extra) {
     struct revoker *r = w->data;
     if (r->revoked) {
@@ -85,32 +128,13 @@ uint32_t revoke_now(struct kobj *w, struct cap_table *extra) {
     }
     r->revoked = true;
     kobj_get(w);            // während des Absuchens nicht freigeben (ein Handle kann an sich selbst hängen)
-    static struct cap_drops d;
-    uint32_t cut = 0, passes = 0;
-    do {
-        d.n = 0;
-        d.full = false;
-        cut += task_revoke_sweep(w, &d);
-        cut += chan_revoke_sweep(w, &d);
-        cut += event_revoke_sweep(w, &d);
-        cut += hlist_revoke_sweep(w, &d);       // Etappe 16: Handle-Listen
-        if (extra != NULL) {
-            for (uint32_t s = 0; s < CAP_SLOTS; s++) {
-                cut += cap_entry_cut(&extra->e[s], w, &d);
-            }
-        }
-        // static: kobj_put ruft nie revoke_now auf, d wird also nicht verschachtelt benutzt
-        for (uint32_t i = 0; i < d.n; i++) {
-            kobj_put(d.o[i]);
-        }
-        passes++;
-    } while (d.full);
+    uint64_t passes0 = st.passes;
+    struct cap_cut c = { .via = w };
+    uint32_t cut = revoke_cut(&c, extra);
     st.revoked++;
     st.cut += cut;
-    st.passes += passes;
     TRACE(TC_VM, "Widerrufer %lu umgelegt: %lu Handle(s) abgeschnitten (%lu Durchlauf/Durchläufe)",
-          (uint64_t)r->id, (uint64_t)cut, (uint64_t)passes);
-    task_changed();         // Wartende können jetzt anders dastehen (Kanal ohne Sender ...)
+          (uint64_t)r->id, (uint64_t)cut, st.passes - passes0);
     kobj_put(w);
     return cut;
 }

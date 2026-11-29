@@ -56,9 +56,22 @@ static const struct initrd_file *catalog_entry(uint64_t n) {
 
 /* ===== Programm-Objekt: ein geprüftes Modul, aus dem Tasks entstehen ========= */
 
+/* Etappe 17: das Objekt samt Abrechnung (wer es geöffnet hat, bezahlt das geprüfte Modul) */
+struct program {
+    struct kobj        obj;
+    struct bank_charge ch;
+    uint64_t           bytes;
+};
+
 static void program_release(struct kobj *o) {
+    struct program *p = (struct program *)o;
+    bank_uncharge(&p->ch);
     vm_module_free(o->data);
-    kfree(o);
+    kfree(p);
+}
+
+struct bank_charge *program_charge(struct kobj *o) {
+    return &((struct program *)o)->ch;
 }
 
 struct kobj *program_open(const char *name, char *err, size_t errlen) {
@@ -75,12 +88,14 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
         ksnprintf(err, errlen, "%s.vbc: %s", name, why);  // meist der Verifier, selten Speichermangel
         return NULL;
     }
-    struct kobj *o = kzalloc(sizeof *o);
-    if (o == NULL) {
+    struct program *p = kzalloc(sizeof *p);
+    if (p == NULL) {
         vm_module_free(m);
         ksnprintf(err, errlen, "kein Speicher");
         return NULL;
     }
+    p->bytes = sizeof *p + 3 * (uint64_t)f->size + 4096;     // grob: Kopie, Funktionstabellen, Sprungziele
+    struct kobj *o = &p->obj;
     o->type = KOBJ_PROGRAM;
     o->name = m->name;
     o->data = m;
@@ -210,6 +225,7 @@ static void task_finish(struct task *t, enum task_state how) {
         vm_task_free(t->vm);        // schließt auch alle Handles des Tasks
         t->vm = NULL;
     }
+    bank_uncharge(&t->ch);          // Etappe 17: sein Speicher geht an die Bank zurück
     if (t->prog != NULL) {
         kobj_put(t->prog);
         t->prog = NULL;
@@ -227,8 +243,35 @@ static void task_finish(struct task *t, enum task_state how) {
     kobj_put(&t->obj);              // der Verweis des Schedulers; Handles anderer halten es am Leben
 }
 
+bool task_end_by_bank(struct task *t, uint32_t bank_id) {
+    if (t->state != TASK_READY && t->state != TASK_BLOCKED) {
+        return false;
+    }
+    ksnprintf(t->trap, sizeof t->trap, "Speicherbank %u zerstört", (unsigned)bank_id);
+    task_finish(t, TASK_KILLED);
+    return true;
+}
+
 const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
                           cap_handle *out) {
+    return task_spawn_in(parent, CAP_HANDLE_NONE, prog, hs, n, out);
+}
+
+const char *task_spawn_in(struct vm_task *parent, cap_handle bank_h, cap_handle prog, const cap_handle *hs,
+                          uint8_t n, cap_handle *out) {
+    // Etappe 17: in welcher Bank? Ohne Angabe in der eigenen (der des Erzeugers)
+    struct kobj *bank = bank_of(parent);
+    if (bank_h != CAP_HANDLE_NONE) {
+        struct cap_entry *be;
+        const char *berr = cap_lookup(&parent->caps, bank_h, CAP_R_WRITE, &be);
+        if (berr != NULL) {
+            return berr;
+        }
+        if (be->obj->type != KOBJ_BANK) {
+            return "spawn_in: das erste Handle ist keine Speicherbank";
+        }
+        bank = be->obj;
+    }
     if (prog == CAP_HANDLE_NONE) {
         return SPAWN_ERR_EMPTY;
     }
@@ -269,10 +312,17 @@ const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_han
         ksnprintf(msg, sizeof msg, "alle Task-Plätze belegt (höchstens %d Tasks)", MAX_TASKS);
         return fail_soft(parent, out, msg);
     }
+    uint64_t cost = bank_task_bytes(((struct vm_module *)pe->obj->data)->mem_size);
+    struct bank_charge probe;
+    if (!bank_charge(&probe, bank, cost, NULL, NULL, NULL)) {
+        return fail_soft(parent, out, bank_full_reason(bank, cost));
+    }
+    bank_uncharge(&probe);          // passt: gleich richtig abrechnen, sobald es den Task gibt
     struct task *t = task_create(pe->obj, parent->owner ? ((struct task *)parent->owner)->id : 0);
     if (t == NULL) {
         return fail_soft(parent, out, "kein Speicher für einen neuen Task");
     }
+    bank_charge(&t->ch, bank, cost, NULL, NULL, t);
     // Kein fork: der neue Task bekommt GENAU diese Handles, in Platz 0, 1, 2 ...
     for (uint8_t i = 0; i < n; i++) {
         if (es[i] != NULL) {
@@ -317,7 +367,7 @@ void task_watch(struct kobj *task_obj, struct cap_ref *tx, uint64_t tag) {
     cap_ref_release(&old);
 }
 
-uint32_t task_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+uint32_t task_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
     uint32_t n = 0;
     for (int i = 0; i < MAX_TASKS; i++) {
         struct task *t = &tasks[i];
@@ -518,6 +568,14 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
         struct kobj *p = program_open(name, err, sizeof err);
         if (p == NULL) {
             return fail_soft(t, out, err);
+        }
+        // Etappe 17: das geprüfte Modul bezahlt, wer es öffnet
+        struct kobj *bank = bank_of(t);
+        uint64_t bytes = ((struct program *)p)->bytes;
+        if (!bank_charge(program_charge(p), bank, bytes, p, NULL, NULL)) {
+            kobj_get(p);
+            kobj_put(p);
+            return fail_soft(t, out, bank_full_reason(bank, bytes));
         }
         *out = cap_install(&t->caps, p, CAP_R_READ | CAP_R_TRANSFER);
         if (*out == CAP_HANDLE_NONE) {
@@ -975,8 +1033,8 @@ uint32_t task_ckpt_save(struct ckpt_w *w) {
             continue;
         }
         ckpt_wobj(w, t->prog);
-        ckpt_w32(w, v->mod->mem_size);
-        ckpt_wbytes(w, v->mem, v->mod->mem_size);
+        ckpt_w32(w, v->mem_size);       // Etappe 17: kann gewachsen sein
+        ckpt_wbytes(w, v->mem, v->mem_size);
         ckpt_w32(w, v->sp);
         ckpt_wbytes(w, v->stack, (size_t)v->sp * 8);
         ckpt_w32(w, v->nframes);
@@ -1077,11 +1135,22 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
     v->owner = t;
     t->prog = prog;
     kobj_get(prog);
-    if (ckpt_r32(r) != m->mem_size) {
-        ckpt_fail(r, "Programmspeicher hat eine andere Größe");
+    uint32_t size = ckpt_r32(r);
+    if (size < m->mem_size || size > VM_GROW_MAX || (size - m->mem_size) % BANK_PAGE != 0) {
+        ckpt_fail(r, "Programmspeicher hat eine unmögliche Größe");
         return;
     }
-    ckpt_rbytes(r, v->mem, m->mem_size);
+    if (size != m->mem_size) {          // Etappe 17: er war gewachsen
+        uint8_t *mem = kzalloc(size);
+        if (mem == NULL) {
+            ckpt_fail(r, "kein Speicher für einen gewachsenen Task");
+            return;
+        }
+        kfree(v->mem);
+        v->mem = mem;
+        v->mem_size = size;
+    }
+    ckpt_rbytes(r, v->mem, size);
     v->sp = ckpt_r32(r);
     if (v->sp > VM_STACK_SLOTS) {
         ckpt_fail(r, "Stapel zu hoch");

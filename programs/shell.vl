@@ -2,13 +2,16 @@
 //
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
 //          3 Unterbrechung (Strg+C), 4 Taskliste (ps), 5 Platte (der Teil für Programme),
-//          6 Sicherung (Etappe 15) — hat nur die erste Shell, sonst leer.
+//          6 Sicherung (Etappe 15), 7 die Wurzel-Speicherbank (Etappe 17) — hat nur die erste Shell, sonst leer.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
 // beim Befehl steht:   run NAME [+lesen] [+katalog] [+platte] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
 //   +lesen      die Konsole zusätzlich mit Leserecht (Tastatur)
 //   +katalog    den Katalog — damit darf das Programm selbst Programme starten
 //   +platte     die Platte (Etappe 14), immer in Platz 3 — ohne +katalog bleibt Platz 2 leer
+//   +bank       die eigene Speicherbank des Jobs in Platz 4 (Etappe 17)
+//   +speicher=N so viele KiB bekommt die Bank des Jobs (Standard 4096); alles, was der Job und seine
+//               Kinder anlegen, zählt dort — und endet der Job, zerstört die Shell die Bank: nichts bleibt
 //   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
 //
 // Etappe 12: Die Shell wartet auf mehrere Dinge zugleich — das Ende ihrer Jobs und
@@ -27,12 +30,15 @@ buf name[48];
 
 const JOBS: int = 8;
 
+const STANDARD_KIB: int = 4096;
+
 struct Job {
-    laeuft: bool,           // Platz belegt (das Task-Handle liegt in der Liste, Platz k - 1)
+    laeuft: bool,           // Platz belegt (das Task-Handle liegt in der Liste, Platz k - 1, die Bank in JOBS + k - 1)
     hinten: bool,           // im Hintergrund gestartet
     start: int,             // Startzeit in µs
     namelen: int,
     name: [40]byte,
+    speicher: int,          // Grenze seiner Bank in Bytes (0: keine eigene Bank)
 }
 
 var jobs: [JOBS]Job;        // Job k steht in jobs[k - 1]
@@ -128,6 +134,7 @@ fn hilfe(con: handle) {
     print(con, "  run NAME [+lesen] [+katalog] [+platte] [&]  Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
     print(con, "                               +platte: die Platte (Platz 3)\n");
+    print(con, "                               +bank: die eigene Speicherbank (Platz 4), +speicher=KiB: wie groß sie ist\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
@@ -136,6 +143,7 @@ fn hilfe(con: handle) {
     print(con, "  rechte                     welche Handles hat die Shell selbst?\n");
     print(con, "  platte                     Größe der Platte\n");
     print(con, "  sichern                    die ganze Welt jetzt sichern (sonst alle 30 s von selbst)\n");
+    print(con, "  speicher                   Speicherbänke: was die Shell und jeder Job belegt\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -207,6 +215,7 @@ fn job_ende(con: handle, uhr: handle, jt: handle, k: int) {
     kill(task);         // ein Job umfasst alles, was er gestartet hat: was davon noch läuft, endet mit ihm
     drop(task);
     hput(jt, k - 1, none());            // die Liste gibt ihre Kopie ab
+    bank_weg(jt, k);                    // Etappe 17: und alles, was er angelegt hat
     j.laeuft = false;
     print(con, "  [");
     if j.hinten {
@@ -229,6 +238,16 @@ fn job_ende(con: handle, uhr: handle, jt: handle, k: int) {
     print(con, ", ");
     print_int(con, (now(uhr) - j.start) / 1000);
     print(con, " ms]\n");
+}
+
+// Etappe 17: die Bank des Jobs zerstören — was er und seine Kinder angelegt haben, endet mit ihr
+fn bank_weg(jt: handle, k: int) {
+    let b: handle = hget(jt, JOBS + k - 1);
+    if !is_none(b) {
+        _ = bank_destroy(b);
+        drop(b);
+        hput(jt, JOBS + k - 1, none());
+    }
 }
 
 // Einen laufenden Job beenden (das Handle liegt in der Liste)
@@ -258,7 +277,7 @@ fn nachholen(con: handle, uhr: handle, ev: handle, jt: handle) {
     }
 }
 
-fn jobs_zeigen(con: handle, uhr: handle) {
+fn jobs_zeigen(con: handle, uhr: handle, jt: handle) {
     let leer: bool = true;
     for k in 1..JOBS + 1 {
         let j: &Job = job(k);
@@ -270,7 +289,17 @@ fn jobs_zeigen(con: handle, uhr: handle) {
             job_name_print(con, k);
             print(con, "  läuft seit ");
             print_int(con, (now(uhr) - j.start) / 1000);
-            print(con, " ms\n");
+            print(con, " ms");
+            let b: handle = hget(jt, JOBS + k - 1);
+            if !is_none(b) {
+                print(con, ", Speicher ");
+                print_int(con, bank_used(b) / 1024);
+                print(con, " von ");
+                print_int(con, bank_limit(b) / 1024);
+                print(con, " KiB");
+                drop(b);
+            }
+            print(con, "\n");
         }
     }
     if leer {
@@ -342,6 +371,35 @@ fn ps(con: handle, tl: handle) {
     }
 }
 
+fn speicher_zeigen(con: handle, wurzel: handle, jt: handle) {
+    if kind(wurzel) != T_BANK {
+        print(con, "  diese Shell hat keine Wurzel-Bank\n");
+        return;
+    }
+    print(con, "  Wurzel-Bank: ");
+    print_int(con, bank_used(wurzel) / 1024);
+    print(con, " von ");
+    print_int(con, bank_limit(wurzel) / 1024);
+    print(con, " KiB belegt (davon die Shell selbst und die Bänke ihrer Jobs)\n");
+    for k in 1..JOBS + 1 {
+        if job(k).laeuft {
+            let b: handle = hget(jt, JOBS + k - 1);
+            if !is_none(b) {
+                print(con, "  [");
+                print_int(con, k);
+                print(con, "] ");
+                job_name_print(con, k);
+                print(con, ": ");
+                print_int(con, bank_used(b) / 1024);
+                print(con, " von ");
+                print_int(con, bank_limit(b) / 1024);
+                print(con, " KiB\n");
+                drop(b);
+            }
+        }
+    }
+}
+
 fn kill_job(con: handle, jt: handle, rest: str) {
     let k: int = text.to_int(text.word(rest, 0));
     if k < 1 || k > JOBS {
@@ -357,10 +415,11 @@ fn kill_job(con: handle, jt: handle, rest: str) {
     job_kill(jt, k);        // das Ende kommt als Ereignis und wird vor der nächsten Eingabe gemeldet
 }
 
-fn run(con: handle, uhr: handle, kat: handle, platte: handle, ev_rx: handle, ev_tx: handle, jt: handle, rest: str) {
+fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev_rx: handle, ev_tx: handle,
+       jt: handle, rest: str) {
     let prog: str = text.word(rest, 0);
     if len(prog) == 0 {
-        print(con, "  run NAME [+lesen] [+katalog] [+platte] [&]\n");
+        print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]\n");
         return;
     }
     // Optionen lesen
@@ -368,6 +427,8 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, ev_rx: handle, ev_
     let katalog: bool = false;
     let mit_platte: bool = false;
     let hinten: bool = false;
+    let mit_bank: bool = false;
+    let kib: int = STANDARD_KIB;
     let p: int = text.word_end(rest, text.skip_spaces(rest, 0));
     while true {
         let opt: str = text.word(rest, p);
@@ -383,6 +444,14 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, ev_rx: handle, ev_
             mit_platte = true;
         } else if str_eq(opt, "&") {
             hinten = true;
+        } else if str_eq(opt, "+bank") {
+            mit_bank = true;
+        } else if starts_with(opt, "+speicher=") {
+            kib = text.to_int(opt[10..]);
+            if kib < 64 || kib > 1048576 {
+                print(con, "  +speicher=KiB: zwischen 64 und 1048576\n");
+                return;
+            }
         } else {
             print(con, "  unbekannte Option: ");
             print(con, opt);
@@ -416,21 +485,38 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, ev_rx: handle, ev_
     if lesen {
         maske = maske | R_READ;
     }
-    let konsole: handle = restrict(con, maske);
-    let task: handle = none();
-    if mit_platte && katalog {
-        task = spawn(programm, konsole, uhr, kat, platte);
-    } else if mit_platte {
-        task = spawn(programm, konsole, uhr, none(), platte);     // Platz 2 bleibt leer
-    } else if katalog {
-        task = spawn(programm, konsole, uhr, kat);
-    } else {
-        task = spawn(programm, konsole, uhr);
+    // Etappe 17: eine eigene Bank für den Job (hat die Shell keine Wurzel-Bank: ihre eigene)
+    let jb: handle = none();
+    if kind(wurzel) == T_BANK {
+        jb = bank_sub(wurzel, kib * 1024);
+        if is_none(jb) {
+            drop(programm);
+            zeige_fehler(con, "Speicher");
+            return;
+        }
     }
+    let konsole: handle = restrict(con, maske);
+    let k_kat: handle = none();             // leere Plätze bleiben leer
+    if katalog {
+        k_kat = kat;
+    }
+    let k_platte: handle = none();
+    if mit_platte {
+        k_platte = platte;
+    }
+    let k_bank: handle = none();
+    if mit_bank {
+        k_bank = jb;
+    }
+    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank);
     drop(konsole);
     drop(programm);
     if is_none(task) {
         zeige_fehler(con, "spawn");
+        if !is_none(jb) {
+            _ = bank_destroy(jb);
+            drop(jb);
+        }
         return;
     }
     // Job eintragen: Name, Startzeit — das Ende als Ereignis bestellen, dann das Handle in die Liste
@@ -439,8 +525,13 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, ev_rx: handle, ev_
     j.hinten = hinten;
     j.start = now(uhr);
     j.namelen = copy(j.name[..], prog);
+    j.speicher = kib * 1024;
     notify(task, ev_tx, k);
     hput(jt, k - 1, task);
+    if !is_none(jb) {
+        hput(jt, JOBS + k - 1, jb);
+        drop(jb);
+    }
     if hinten {
         drop(task);
         print(con, "  [");
@@ -476,6 +567,7 @@ fn main() -> int {
     let tl: handle = cap_at(4);         // Taskliste (ps) — ebenso
     let platte: handle = cap_at(5);     // Etappe 14: die Platte — ebenso
     let sicherung: handle = cap_at(6);  // Etappe 15: die Sicherung der Welt — ebenso
+    let wurzel: handle = cap_at(7);     // Etappe 17: die Wurzel-Speicherbank — ebenso
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -483,7 +575,7 @@ fn main() -> int {
     if kind(unt) == T_INTERRUPT {
         notify(unt, ev_tx, 0);
     }
-    let jt: handle = hlist(JOBS);       // Etappe 16: die Task-Handles der Jobs (Platz k - 1 = Job k)
+    let jt: handle = hlist(2 * JOBS);   // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1)
 
     print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
     while true {
@@ -505,6 +597,7 @@ fn main() -> int {
             for k in 1..JOBS + 1 {
                 if job(k).laeuft {
                     job_kill(jt, k);
+                    bank_weg(jt, k);
                 }
             }
             print(con, "Shell beendet.\n");
@@ -515,9 +608,9 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, platte, ev_rx, ev_tx, jt, rest);
+            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, rest);
         } else if str_eq(befehl, "jobs") {
-            jobs_zeigen(con, uhr);
+            jobs_zeigen(con, uhr, jt);
         } else if str_eq(befehl, "ps") {
             ps(con, tl);
         } else if str_eq(befehl, "kill") {
@@ -537,6 +630,9 @@ fn main() -> int {
             }
             if kind(sicherung) == T_CHECKPOINT {
                 zeige_rechte(con, sicherung, "Sicherung");
+            }
+            if kind(wurzel) == T_BANK {
+                zeige_rechte(con, wurzel, "Speicherbank (Wurzel)");
             }
         } else if str_eq(befehl, "sichern") {
             if kind(sicherung) != T_CHECKPOINT {
@@ -573,6 +669,8 @@ fn main() -> int {
             } else {
                 print(con, "  keine Platte\n");
             }
+        } else if str_eq(befehl, "speicher") {
+            speicher_zeigen(con, wurzel, jt);
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;
             print(con, "  ");

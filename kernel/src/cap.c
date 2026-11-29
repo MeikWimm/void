@@ -35,6 +35,7 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_DISK:    return "Platte";
     case KOBJ_CHECKPOINT: return "Sicherung";
     case KOBJ_HLIST:   return "Handle-Liste";
+    case KOBJ_BANK:    return "Speicherbank";
     default:           return "?";
     }
 }
@@ -313,8 +314,18 @@ static bool collect(struct cap_drops *d, struct kobj *o, struct kobj *const *via
     return true;
 }
 
-bool cap_entry_cut(struct cap_entry *e, const struct kobj *w, struct cap_drops *d) {
-    if (e->obj == NULL || !cap_via_has((const struct kobj *const *)e->via, e->nvia, w)) {
+static bool hits(const struct kobj *o, struct kobj *const *via, uint8_t nvia, const struct cap_cut *c) {
+    if (o == NULL) {
+        return false;
+    }
+    if (c->via != NULL && cap_via_has((const struct kobj *const *)via, nvia, c->via)) {
+        return true;
+    }
+    return (c->obj[0] != NULL && o == c->obj[0]) || (c->obj[1] != NULL && o == c->obj[1]);
+}
+
+bool cap_entry_cut(struct cap_entry *e, const struct cap_cut *c, struct cap_drops *d) {
+    if (!hits(e->obj, e->via, e->nvia, c)) {
         return false;
     }
     if (!collect(d, e->obj, e->via, e->nvia)) {
@@ -327,8 +338,8 @@ bool cap_entry_cut(struct cap_entry *e, const struct kobj *w, struct cap_drops *
     return true;
 }
 
-bool cap_ref_cut(struct cap_ref *r, const struct kobj *w, struct cap_drops *d) {
-    if (r->obj == NULL || !cap_via_has((const struct kobj *const *)r->via, r->nvia, w)) {
+bool cap_ref_cut(struct cap_ref *r, const struct cap_cut *c, struct cap_drops *d) {
+    if (!hits(r->obj, r->via, r->nvia, c)) {
         return false;
     }
     if (!collect(d, r->obj, r->via, r->nvia)) {

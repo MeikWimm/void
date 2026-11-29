@@ -498,6 +498,21 @@ const VIEWS = {
           ["slice(p, erster, anzahl)", "–", "Handle auf den Ausschnitt: dessen Sektor 0 ist Sektor „erster“; gleiche Rechte und Widerrufer"]]
         .map(r => $("tr", {}, ...r.map((c, k) => $("td", k === 0 ? { class: "m" } : {}, c))))),
     ...VIEWS.tasks()],
+  bank: () => {
+    const b = TRACE.bank;
+    return [$("h3", {}, "Speicherbänke"),
+      b ? stats([["Wurzel: Grenze", fmt(Math.round(b.root_limit / 1024)) + " KiB"], ["Wurzel: belegt", fmt(Math.round(b.root_used / 1024)) + " KiB"],
+                 ["angelegt", fmt(b.created)], ["zerstört", fmt(b.destroyed)], ["abgelehnt", fmt(b.refused)],
+                 ["gewachsene Seiten", fmt(b.grown_pages)]]) : $("p", { class: "dim" }, "keine Zahlen im Trace"),
+      $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "was passiert")),
+        ...[["b2 = bank_sub(b, bytes)", "Unter-Bank: reserviert bytes aus b"],
+            ["spawn_in(b2, p, ...)", "neuer Task in b2 — er und alles, was er anlegt, zählt dort"],
+            ["grow(seiten)", "eigenen Programmspeicher verlängern, bezahlt aus der eigenen Bank (-1: voll)"],
+            ["new [n]T", "VL: ein Feld im gewachsenen Speicher (Länge 0: die Bank ist voll)"],
+            ["bank_destroy(b2)", "alles aus b2 endet: Tasks beendet, Handles auf ihre Objekte überall abgeschnitten"]]
+          .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
+      ...VIEWS.tasks()];
+  },
   hlist: () => {
     const h = TRACE.hlist;
     return [$("h3", {}, "Handle-Listen"),

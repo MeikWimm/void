@@ -86,6 +86,7 @@ struct vm_ctl {
 struct vm_task {
     struct vm_module *mod;
     uint8_t          *mem;
+    uint32_t          mem_size;         // Etappe 17: kann wachsen (mem.grow), anfangs die des Programms
     uint64_t         *stack;
     uint32_t          sp;
     struct vm_frame  *frames;
@@ -139,6 +140,9 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
 extern const char SPAWN_ERR_EMPTY[];
 const char *task_spawn_vm(struct vm_task *parent, cap_handle prog, const cap_handle *hs, uint8_t n,
                           cap_handle *out);
+/* Etappe 17: spawn in eine bestimmte Speicherbank (bank_h = leeres Handle: die eigene) — task.spawnb */
+const char *task_spawn_in(struct vm_task *parent, cap_handle bank_h, cap_handle prog, const cap_handle *hs,
+                          uint8_t n, cap_handle *out);
 bool        vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len);
 
 /* Eine Anweisung als Text (für Schritt-Modus und Fehlermeldungen); Rückgabe: Länge in Byte. */

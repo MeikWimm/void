@@ -1,0 +1,44 @@
+// Lauftest Etappe 17: new [n]T legt Felder im gewachsenen Speicher an (vbcrun: ohne Bank, bis 16 MiB)
+import "std.vl";
+
+struct Punkt {
+    x: int,
+    y: int,
+}
+
+fn summe(xs: []int) -> int {
+    let s: int = 0;
+    for i in 0..len(xs) {
+        s += xs[i];
+    }
+    return s;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let vorher: int = mem_size();
+    let a: []int = new [1000]int;
+    for i in 0..len(a) {
+        a[i] = i;
+    }
+    let ps: []Punkt = new [3]Punkt;
+    let p: &Punkt = &ps[2];
+    p.y = 7;
+    let b: []byte = new [5]byte;
+    let n: int = copy(b, "hallo welt");
+    print_int(con, summe(a));
+    print(con, " ");
+    print_int(con, ps[2].y + ps[0].x);
+    print(con, " ");
+    print(con, text(b[..n]));
+    print(con, " ");
+    print_int(con, (mem_size() - vorher) / PAGE);
+    print(con, " ");
+    let riesig: []int = new [100000000]int;     // mehr, als ein Programm haben darf: Länge 0
+    print_int(con, len(riesig));
+    print(con, " ");
+    let neg: []int = new [0 - 1]int;
+    print_int(con, len(neg));
+    print(con, "\n");
+    return a[999] - 999 + ps[1].x;
+}

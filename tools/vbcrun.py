@@ -15,7 +15,7 @@ import sys
 MASK = (1 << 64) - 1
 NONE = MASK
 IMM = {0x10: 8, 0x20: 1, 0x21: 1, 0x22: 1, 0x50: 4, 0x51: 4, 0x52: 4, 0x53: 4, 0x60: 1, 0x61: 1, 0x62: 1,
-       0x65: 1, 0x66: 1, 0x68: 2, 0x70: 1, 0x05: 1, 0x71: 2, 0x76: 2, 0x77: 1, 0x79: 1}
+       0x65: 1, 0x66: 1, 0x68: 2, 0x70: 1, 0x05: 1, 0x71: 2, 0x76: 2, 0x77: 1, 0x79: 1, 0x86: 1}
 TRAPS = {1: "Index außerhalb des Puffers", 2: "abort() aufgerufen", 3: "Index außerhalb des Textes",
          4: "Index außerhalb des Feldes", 5: "Bereich ungültig (a..b)",
          6: "Handle ist von der falschen Art für diese Operation"}
@@ -232,6 +232,14 @@ class VM:
                     st.append(0)
                 else:
                     raise Trap("nicht nachgebaut: cap.call %d %d" % (im[0], im[1]))
+            elif op == 0x85:                # mem.grow: höchstens 16 MiB (wie im Kernel; hier ohne Bank)
+                pages = st.pop()
+                old = len(self.mem)
+                if pages > (16 << 20) // 4096 or old + pages * 4096 > (16 << 20):
+                    st.append(MASK)
+                else:
+                    self.mem += bytes(pages * 4096)
+                    st.append(old // 4096)
             elif op == 0x7A:
                 st.append(NONE)
             elif op == 0x75:

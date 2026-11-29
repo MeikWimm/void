@@ -4,6 +4,7 @@
 #include "trace.h"
 #include "ckpt.h"
 #include "hlist.h"
+#include "bank.h"
 
 /*
  * Nachrichtenkanäle.
@@ -51,6 +52,7 @@ struct chan {
     uint64_t    sent, received;
     struct chan *prev, *next;   // Etappe 13: alle Kanäle — der Widerruf sucht auch in wartenden Nachrichten
     uint32_t    ckpt_idx;       // Etappe 15: Nummer in der Sicherung
+    struct bank_charge ch;      // Etappe 17: aus der Bank dessen bezahlt, der ihn angelegt hat
 };
 
 static struct chan *all;
@@ -58,6 +60,7 @@ static struct chan *all;
 static void kernel_refill(struct chan *c);
 
 static void chan_free(struct chan *c) {
+    bank_uncharge(&c->ch);
     if (c->prev != NULL) c->prev->next = c->next;
     else all = c->next;
     if (c->next != NULL) c->next->prev = c->prev;
@@ -110,8 +113,17 @@ cap_handle chan_new(struct vm_task *t, const char **err) {
     c->tx = (struct kobj){ .type = KOBJ_CHANNEL, .name = "Kanal (Senden)", .release = tx_release, .data = c };
     c->rx_alive = true;
     c->tx_alive = false;        // erst sender() legt ein Sendeende an
+    // Etappe 17: bezahlt aus der Bank des Anlegers — ist sie voll, gibt es ein leeres Handle (err.text)
+    struct kobj *bank = bank_of(t);
+    if (!bank_charge(&c->ch, bank, sizeof *c, &c->rx, &c->tx, NULL)) {
+        ksnprintf(t->last_err, sizeof t->last_err, "chan.new: %s", bank_full_reason(bank, sizeof *c));
+        kfree(c);
+        *err = NULL;
+        return CAP_HANDLE_NONE;
+    }
     cap_handle h = cap_install(&t->caps, &c->rx, CAP_R_READ | CAP_R_TRANSFER);
     if (h == CAP_HANDLE_NONE) {
+        bank_uncharge(&c->ch);
         kfree(c);
         *err = "chan.new: Handle-Tabelle ist voll";
         return CAP_HANDLE_NONE;
@@ -332,6 +344,11 @@ bool chan_kernel_has(const struct kobj *tx, uint64_t tag) {
     return false;
 }
 
+struct bank_charge *chan_charge(struct kobj *o) {
+    struct chan *c = o->data;
+    return o == &c->rx ? &c->ch : NULL;     // ein Kanal, eine Abrechnung: am Empfangsende
+}
+
 bool chan_kernel_alive(const struct kobj *tx) {
     return ((const struct chan *)tx->data)->rx_alive;
 }
@@ -378,7 +395,7 @@ bool chan_wakeable(struct vm_task *t) {
     return c->count < QUEUE || !c->rx_alive;
 }
 
-uint32_t chan_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+uint32_t chan_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
     uint32_t n = 0;
     for (struct chan *c = all; c != NULL; c = c->next) {
         for (uint32_t k = 0; k < c->count; k++) {

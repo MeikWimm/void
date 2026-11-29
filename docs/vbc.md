@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -101,6 +101,8 @@ Immediates folgen direkt dem Opcode.
 | `0x81` | `cap.revoker` | | `[] → [h]` neuer Widerrufer (lesen, schreiben, weitergeben) |
 | `0x82` | `cap.wrap` | | `[h, h Widerrufer] → [h']` Kopie von h, die zusätzlich an diesem Widerrufer hängt (Leserecht auf ihn) |
 | `0x83` | `list.new` | | `[i n] → [h]` neue Handle-Liste mit n leeren Plätzen (1–256, sonst Abbruch), Rechte lesen, schreiben, weitergeben; kein Speicher, Tabelle voll oder alle Listen zusammen schon 8192 Plätze: das leere Handle (`err.text`) |
+| `0x85` | `mem.grow` | | `[i Seiten] → [i]` eigenen Speicher um so viele Seiten (4096 Bytes, mit Nullen) verlängern, bezahlt aus der eigenen Speicherbank; Ergebnis: alte Größe in Seiten, -1 = Bank voll oder über 16 MiB (`err.text`) |
+| `0x86` | `task.spawnb` | u8 n | `[Bank, Programm, h × n] → [Task]` wie `task.spawn`, aber der neue Task bezahlt aus dieser Bank (Schreibrecht; das leere Handle: die eigene) |
 | `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
@@ -148,6 +150,10 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Platte | 3 | `flush` | – | 0, wenn der Schreibcache des Geräts geleert ist (erst dann übersteht das Geschriebene auch einen Stromausfall); -2 Fehler (braucht Schreibrecht) |
 | Sicherung | 0 | `checkpoint` | – | die ganze Welt sichern (wartet): 1 gesichert; 2 = die Welt wurde aus genau dieser Sicherung wiederhergestellt (nach einem Neustart kommt der Task hier mit 2 heraus); -1 ging nicht (braucht Schreibrecht) |
 | Sicherung | 1 | `last` | – | Nummer der letzten Sicherung (0 = noch keine) |
+| Speicherbank | 0 | `limit` | – | Grenze in Bytes (Leserecht) |
+| Speicherbank | 1 | `used` | – | so viel ist aus ihr bezahlt, samt Reservierungen der Unter-Bänke (Leserecht) |
+| Speicherbank | 2 | `destroy` | – | alles aus ihr endet: Anzahl beendeter Tasks; -1 = die eigene Bank des Aufrufers oder eine darüber (Schreibrecht) |
+| Speicherbank | callh 0 | `sub` | bytes | Unter-Bank: reserviert bytes (plus Verwaltung); das leere Handle, wenn es nicht reicht (Schreibrecht) |
 | Handle-Liste | 0 | `len` | – | Anzahl Plätze; braucht kein Recht |
 | Handle-Liste | callh 0 | `get` | i | Kopie des Handles in Platz i in der eigenen Tabelle (Leserecht; leerer Platz: das leere Handle, widerrufener: ein Grabstein); Platz außerhalb oder Tabelle voll: Abbruch |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
@@ -221,6 +227,18 @@ Kreise, wie bei Nachrichten. Der Widerruf sucht alle Listen mit ab: ein abgeschn
 liefert bei `get` einen Grabstein. Eine Liste lebt, solange jemand ein Handle auf sie hat (auch in
 einer Nachricht); wird sie freigegeben, gibt sie ihren Inhalt ab. Die Verklemmungs-Suche zählt den
 Inhalt einer Liste zu dem, was ihr Halter (mit Leserecht) hat. Die Sicherung nimmt Listen samt Inhalt mit.
+
+**Speicherbänke** (Etappe 17, Typ 13): Was ein Task anlegt — sein Speicher (auch gewachsener), Kanäle,
+Handle-Listen, Widerrufer, Programme aus `open` — ist aus der Bank bezahlt, in der er läuft (die
+seines Erzeugers, oder die bei `task.spawnb` angegebene). Ist sie voll, liefern `chan.new`,
+`cap.revoker`, `list.new`, `open`, `task.spawn` und `sub` das leere Handle (Grund: `err.text`), `mem.grow` -1.
+`destroy` beendet alle Tasks, die aus der Bank (oder einer Unter-Bank) bezahlt sind, und schneidet
+jedes Handle auf ihre übrigen Objekte ab — in allen Tabellen, Nachrichten, Listen und Bindungen,
+genau wie der Widerruf; Widerrufer aus der Bank werden dabei umgelegt. Danach ist nichts mehr übrig,
+und der Speicher geht an die Bank darüber zurück. Die eigene Bank (oder eine darüber) kann man nicht
+zerstören (-1): das wäre Selbstmord mitten in einer Anweisung. Ein Handle auf eine Bank zu schließen
+zerstört sie nicht — sie lebt, solange etwas aus ihr bezahlt ist. Die Wurzel-Bank (drei Viertel des
+freien Speichers beim Start) hat nur die erste Shell (Platz 7, nicht weitergebbar).
 
 **Ende von Tasks**: `kill` beendet einen Task samt allem, was er (direkt oder indirekt) gestartet
 hat — sonst blieben Waisen, die niemand mehr beenden kann. Dafür merkt sich jeder Task seine

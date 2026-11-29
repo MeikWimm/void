@@ -34,7 +34,7 @@ void event_post(struct kobj *tx, uint64_t tag);
 /* Etappe 13: Bindung (Sendeende + Widerrufer) benachrichtigen und auflösen. */
 void event_post_ref(struct cap_ref *r, uint64_t tag);
 /* Bindungen abschneiden, die an Widerrufer w hängen. */
-uint32_t event_revoke_sweep(const struct kobj *w, struct cap_drops *d);
+uint32_t event_revoke_sweep(const struct cap_cut *w, struct cap_drops *d);
 
 /* Strg+C: an die Bindung schicken. false = niemand hört zu, oder der Zuhörer wartet gerade nicht
    auf seinen Kanal (er tippt oder läuft) — dann ist es ein normales Zeichen (3). */

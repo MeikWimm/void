@@ -1,0 +1,28 @@
+// anbau — zählt in einem Feld im GEWACHSENEN Speicher (Etappe 17): new [n]T holt den Platz mit
+// mem.grow aus der Bank des Jobs. Auch dieser Speicher überlebt einen Neustart (sichern).
+//   run anbau &      sichern      ... neu starten ...      der Takt zählt weiter
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let feld: []int = new [20000]int;       // 160 KiB, gleich hinter dem Programmspeicher
+    if len(feld) == 0 {
+        print(con, "  anbau: kein Speicher\n");
+        return 1;
+    }
+    while true {
+        sleep(uhr, 1000);
+        feld[19999] += 1;
+        feld[feld[19999] % 19999] = feld[19999];
+        if feld[19999] % 3 == 0 {
+            print(con, "anbau: Takt ");
+            print_int(con, feld[19999]);
+            print(con, " (im gewachsenen Speicher, ");
+            print_int(con, mem_size() / 1024);
+            print(con, " KiB)\n");
+        }
+    }
+    return 0;
+}

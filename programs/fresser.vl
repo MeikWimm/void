@@ -1,0 +1,29 @@
+// fresser — legt Speicher an, bis seine Bank voll ist (Etappe 17, gestartet von speicher).
+// Handles: 0 Konsole, 1 Uhr, 2 ein Sendeende (dorthin meldet er sich).
+
+import "std.vl";
+
+var meldung: [64]byte;
+
+fn main() -> int {
+    let tx: handle = cap(2);
+    let uhr: handle = cap(1);
+    let bloecke: int = 0;
+    while true {
+        let feld: []int = new [4096]int;    // 32 KiB aus der eigenen Bank
+        if len(feld) == 0 {
+            break;                          // die Bank ist voll
+        }
+        feld[4095] = bloecke;
+        bloecke += 1;
+    }
+    let eigen: handle = channel();          // auch der Kanal ist aus der Bank bezahlt
+    let n: int = copy(meldung[..], "fresser: ");
+    n += fmt_int(meldung[n..], bloecke);
+    n += copy(meldung[n..], " Felder zu 32 KiB, dann war die Bank voll");
+    _ = send(tx, text(meldung[..n]), sender(eigen));
+    while true {
+        sleep(uhr, 1000);                   // wartet — bis jemand seine Bank zerstört
+    }
+    return 0;
+}

@@ -39,12 +39,16 @@ const char *revoke_call(struct vm_task *t, struct cap_entry *e, uint8_t op, cons
    die nicht zu einem Task gehört (Startprogramme, Schritt-Seite) — wird mit durchsucht. */
 struct kobj *revoker_create(void);
 uint32_t     revoke_now(struct kobj *w, struct cap_table *extra);   // -> abgeschnittene Handles
+/* Etappe 17: allgemein abschneiden, was c trifft (revoke_now ist der Fall "hängt an w") */
+uint32_t     revoke_cut(const struct cap_cut *c, struct cap_table *extra);
 uint32_t     revoker_id(const struct kobj *w);
 
 struct revoke_stats {
     uint64_t created, revoked, cut, passes;
 };
 const struct revoke_stats *revoke_stats(void);
+struct bank_charge;
+struct bank_charge *revoker_charge(struct kobj *o);   // Etappe 17
 
 /* Etappe 15: sichern und laden (ckpt.c) */
 bool         revoker_is_revoked(const struct kobj *w);

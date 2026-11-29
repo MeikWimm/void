@@ -1,0 +1,38 @@
+// wachsen — der eigene Speicher wächst, bis die Bank voll ist (Etappe 17).
+//   run wachsen +bank +speicher=512
+// Handles: 0 Konsole, 1 Uhr, 4 die eigene Bank (mit +bank).
+
+import "std.vl";
+
+buf grund[96];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let bank: handle = cap_at(4);
+    let anfang: int = mem_size();
+    if kind(bank) == T_BANK {
+        // Die eigene Bank zerstören hieße: sich selbst beenden — das lehnt der Kernel ab
+        print(con, "  wachsen: bank_destroy(eigene Bank) = ");
+        print_int(con, bank_destroy(bank));
+        print(con, "\n");
+    }
+    let seiten: int = 0;
+    while grow(16) >= 0 {                   // je 64 KiB
+        seiten += 16;
+    }
+    print(con, "  wachsen: ");
+    print_int(con, anfang / 1024);
+    print(con, " KiB am Anfang, ");
+    print_int(con, seiten * PAGE / 1024);
+    print(con, " KiB dazu, dann: ");
+    write_bytes(con, grund, last_error(grund, size(grund)));
+    print(con, "\n");
+    if kind(bank) == T_BANK {
+        print(con, "  wachsen: Bank ");
+        print_int(con, bank_used(bank) / 1024);
+        print(con, " von ");
+        print_int(con, bank_limit(bank) / 1024);
+        print(con, " KiB\n");
+    }
+    return 0;
+}

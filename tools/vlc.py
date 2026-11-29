@@ -81,7 +81,7 @@ def suggest(name, candidates):
 
 # ============================================================ Lexer
 
-KEYWORDS = {"fn", "let", "const", "buf", "var", "struct", "pub", "if", "else", "while", "for", "in",
+KEYWORDS = {"fn", "let", "const", "buf", "var", "struct", "pub", "if", "else", "while", "for", "in", "new",
             "break", "continue", "return", "true", "false", "import", "as",
             "int", "bool", "handle", "ptr", "str", "byte"}
 PRIM_NAMES = ("int", "bool", "handle", "ptr", "str", "byte")
@@ -426,6 +426,12 @@ class Parser:
             return Node("not", t, e=self.unary())
         if self.accept("&"):
             return Node("addr_of", t, e=self.unary())
+        if self.accept("new"):
+            # new [n]T: ein Feld mit n Elementen im gewachsenen Programmspeicher (Etappe 17)
+            self.expect("[")
+            n = self.expr()
+            self.expect("]")
+            return Node("new", t, count=n, elem=self.type_())
         return self.postfix()
 
     def postfix(self):
@@ -678,6 +684,14 @@ BUILTINS = {
     "hput":     (["handle", "int", "handle"], None),  # hput(liste, i, h): Kopie von h in Platz i (none() leert ihn)
     "hget":     (["handle", "int"], "handle"),  # Kopie aus Platz i in die eigene Tabelle (leer: none())
     "hlen":     (["handle"], "int"),            # Anzahl Plätze
+    # Etappe 17: Speicherbänke
+    "grow":     (["int"], "int"),               # eigenen Speicher um n Seiten (4 KiB) verlängern -> alte Seiten, -1
+    "mem_size": ([], "int"),                    # so groß ist der eigene Speicher gerade (Bytes)
+    "bank_limit": (["handle"], "int"),          # Grenze einer Bank (Bytes)
+    "bank_used": (["handle"], "int"),           # so viel ist aus ihr bezahlt
+    "bank_sub": (["handle", "int"], "handle"),  # Unter-Bank mit so vielen Bytes (leer, wenn es nicht reicht)
+    "bank_destroy": (["handle"], "int"),        # alles daraus beenden -> beendete Tasks, -1 = eigene Bank
+    "spawn_in": (None, "handle"),               # spawn_in(bank, programm, h1, ..., h8)
 }
 BUILTIN_CODE = {
     "write": ["cap.call write 2", "drop"], "write_bytes": ["cap.call write 2", "drop"],
@@ -699,6 +713,9 @@ BUILTIN_CODE = {
     "slice": ["cap.callh 0 2"], "disk_flush": ["cap.call 3 0"],
     "checkpoint": ["cap.call 0 0"], "last_checkpoint": ["cap.call 1 0"],
     "hlist": ["list.new"], "hput": ["list.put"], "hget": ["cap.callh 0 1"], "hlen": ["cap.call 0 0"],
+    "grow": ["mem.grow"], "mem_size": ["mem.size"],
+    "bank_limit": ["cap.call 0 0"], "bank_used": ["cap.call 1 0"], "bank_sub": ["cap.callh 0 1"],
+    "bank_destroy": ["cap.call 2 0"],
 }
 # Welche Art von Objekt erwartet eine eingebaute Funktion als erstes Argument? (T_* von unten)
 # Nur für cap.call: dort bedeutet dieselbe Operationsnummer bei jedem Objekttyp etwas anderes (hlen auf
@@ -714,15 +731,76 @@ BUILTIN_KIND = {
     "disk_size": 10, "disk_read": 10, "disk_write": 10, "disk_flush": 10,
     "checkpoint": 11, "last_checkpoint": 11,
     "hlen": 12,
+    "bank_limit": 13, "bank_used": 13, "bank_destroy": 13,
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
-                  "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "T_HLIST": 12, "SECTOR": 512}
+                  "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "T_HLIST": 12, "T_BANK": 13,
+                  "SECTOR": 512, "PAGE": 4096}
 
 # Trap-Gründe (kernel/src/vm.c): 1 Puffer, 2 abort, 3 Text, 4 Feld/Ausschnitt, 5 Bereich a..b
 TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE, TRAP_KIND = 1, 3, 4, 5, 6
 RET2 = "g___ret2"       # zweiter Rückgabewert (Länge), wenn eine Funktion str oder []T zurückgibt
+HEAP = "g___heap"       # Etappe 17: hier beginnt der freie Teil des gewachsenen Speichers (0 = noch nie benutzt)
+GROW_MAX = 16 << 20     # so groß darf ein Programmspeicher höchstens werden (kernel/include/bank.h)
+# Die Hilfsfunktion für new [n]T: bytes -> Adresse (8-Byte-ausgerichtet) oder -1. Holt sich mit
+# mem.grow so viele Seiten, wie fehlen — bezahlt aus der eigenen Speicherbank. Freigegeben wird
+# nichts: der Speicher gehört dem Task, bis er endet.
+ALLOC_FN = """func __alloc (bytes: i) -> i
+  local p: i
+  local ende: i
+  local.get bytes
+  push %d
+  gt_u
+  if
+  push -1
+  return
+  end
+  push %s
+  load64
+  local.tee p
+  eqz
+  if
+  mem.size
+  push 7
+  add
+  push -8
+  and
+  local.set p
+  end
+  local.get p
+  local.get bytes
+  add
+  push 7
+  add
+  push -8
+  and
+  local.tee ende
+  mem.size
+  gt_u
+  if
+  local.get ende
+  mem.size
+  sub
+  push 4095
+  add
+  push 12
+  shr_u
+  mem.grow
+  push -1
+  eq
+  if
+  push -1
+  return
+  end
+  end
+  push %s
+  local.get ende
+  store64
+  local.get p
+endfunc
+""" % (GROW_MAX, HEAP, HEAP)
 
 
 # ============================================================ Module und Namen
@@ -772,6 +850,7 @@ class Compiler:
         self.globals = []       # (Datenname, Größe, Bytes oder None)
         self.fn_out = {}        # Name -> (Zeilen, aufgerufene Funktionen, benutzte Texte)
         self.uses_ret2 = False
+        self.uses_alloc = False
         self.lib = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "programs", "lib")
 
     def err(self, tok, msg, hints=()):
@@ -1141,11 +1220,13 @@ class Compiler:
                 out.append('data %s "%s"' % (name, "".join("\\x%02x" % c for c in init)))
         if self.uses_ret2:
             out.append("data %s zero 8" % RET2)
+        if self.uses_alloc:
+            out.append("data %s zero 8" % HEAP)
         for b, name in self.strings.items():
             if name in used:
                 out.append('data %s "%s"' % (name, "".join(
                     chr(c) if 0x20 <= c < 0x7F and chr(c) not in '"\\' else "\\x%02x" % c for c in b)))
-        body = []
+        body = [ALLOC_FN] if self.uses_alloc else []
         for s in self.funcs:
             if s.mangled in live:
                 body += self.fn_out[s.mangled][0]
@@ -1580,6 +1661,20 @@ class Compiler:
             self.err(e.tok, "Verweise (&) gibt es nur auf Strukturen, nicht auf %s" % r.ty)
         if k == "call":
             return R(self.call(e))
+        if k == "new":
+            elem = self.rtype(e.elem, self.mod)
+            if not is_mem(elem):
+                self.err(e.elem.tok, "new [n]%s geht nicht" % elem, [self.mem_hint(elem)])
+            size = size_of(elem)
+            self.want(e.count, self.rvalue(e.count), INT)
+            tn, tp = self.temp(), self.temp()
+            self.uses_alloc = True
+            # zu viele (oder negativ) -> wie "kein Platz": Ausschnitt der Länge 0
+            self.emit("local.tee " + tn, "push %d" % (GROW_MAX // size), "gt_u",
+                      "if -> i", "push -1", "else", "local.get " + tn, "push %d" % size, "mul", "call __alloc", "end",
+                      "local.tee " + tp, "push -1", "eq", "if -> i", "push 0", "else", "local.get " + tp, "end",
+                      "local.get " + tp, "push -1", "eq", "if -> i", "push 0", "else", "local.get " + tn, "end")
+            return R(Slice(elem))
         raise AssertionError(k)
 
     def index(self, e):
@@ -1806,6 +1901,13 @@ class Compiler:
             for a in e.args:
                 self.want(a, self.rvalue(a), HANDLE)
             self.emit("task.spawn %d" % (len(e.args) - 1))
+            return HANDLE
+        if name == "spawn_in":
+            if not 2 <= len(e.args) <= 10:
+                self.err(e.tok, "spawn_in(bank, programm, h1, ..., h8): eine Bank, ein Programm und höchstens 8 Handles")
+            for a in e.args:
+                self.want(a, self.rvalue(a), HANDLE)
+            self.emit("task.spawnb %d" % (len(e.args) - 2))
             return HANDLE
         if name == "send":
             if not 2 <= len(e.args) <= 6:

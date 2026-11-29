@@ -1,0 +1,79 @@
+// speicher — Speicherbänke (Etappe 17): wer anlegt, bezahlt; zerstört man die Bank, endet alles daraus.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog, 4 eine Speicherbank (lesen, schreiben).
+//   run speicher +katalog +bank      (die Shell gibt dann die Bank des Jobs)
+//
+// Wir legen eine Unter-Bank mit 256 KiB an und starten "fresser" darin. Er legt Felder an, bis die
+// Bank voll ist (new [n]T liefert dann Länge 0), schickt uns das Sendeende eines eigenen Kanals und
+// wartet. Dann zerstören wir die Bank: fresser endet, sein Kanal ist weg — auch unser Handle darauf —,
+// und der Speicher ist wieder frei. Nichts bleibt übrig, ohne dass fresser mitspielen muss.
+
+import "std.vl";
+
+buf post[64];
+
+fn kib(con: handle, bytes: int) {
+    print_int(con, bytes / 1024);
+    print(con, " KiB");
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    let bank: handle = cap_at(4);
+    if kind(kat) != T_CATALOG || kind(bank) != T_BANK {
+        print(con, "  speicher braucht Katalog und Bank: run speicher +katalog +bank\n");
+        return 1;
+    }
+    let vorher: int = bank_used(bank);
+    let job: handle = bank_sub(bank, 256 * 1024);
+    if is_none(job) {
+        print(con, "  speicher: keine Unter-Bank: ");
+        write_bytes(con, post, last_error(post, size(post)));
+        print(con, "\n");
+        return 2;
+    }
+    print(con, "  speicher: Unter-Bank mit ");
+    kib(con, bank_limit(job));
+    print(con, " aus unserer Bank (dort jetzt ");
+    kib(con, bank_used(bank) - vorher);
+    print(con, " mehr belegt)\n");
+
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let prog: handle = open(kat, "fresser");    // das geprüfte Programm zahlen wir (wir öffnen es)
+    let f: handle = spawn_in(job, prog, con, uhr, tx);
+    drop(tx);
+    drop(prog);
+    let n: int = recv(rx, post, size(post));
+    print(con, "  speicher: <- ");
+    write_bytes(con, post, n);
+    print(con, "\n");
+    let fremd: handle = take(rx, 0);        // das Sendeende eines Kanals, den fresser angelegt hat
+    print(con, "  speicher: die Bank des Jobs ist voll: ");
+    kib(con, bank_used(job));
+    print(con, " von ");
+    kib(con, bank_limit(job));
+    print(con, "\n");
+
+    let beendet: int = bank_destroy(job);
+    print(con, "  speicher: Bank zerstört — ");
+    print_int(con, beendet);
+    print(con, " Task beendet (fresser: Zustand ");
+    print_int(con, status(f));
+    print(con, "), sein Kanal ist weg: is_none = ");
+    if is_none(fremd) {
+        print(con, "wahr");
+    } else {
+        print(con, "falsch");
+    }
+    print(con, "\n");
+    drop(fremd);
+    drop(f);
+    drop(job);
+    drop(rx);                               // auch unser eigener Kanal ist aus unserer Bank bezahlt
+    print(con, "  speicher: in unserer Bank wieder ");
+    kib(con, bank_used(bank) - vorher);
+    print(con, " mehr als vorher belegt — nichts ist übrig\n");
+    return 0;
+}

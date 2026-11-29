@@ -17,6 +17,7 @@
 #include "task.h"
 #include "revoke.h"
 #include "hlist.h"
+#include "bank.h"
 #include "pci.h"
 #include "blk.h"
 #include "disk.h"
@@ -58,6 +59,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_CHANNELS] = "Kanäle: Nachrichten mit Text und Handles",
     [PH_REVOKE]   = "Widerruf: Handles verleihen und zurücknehmen",
     [PH_HLIST]    = "Handle-Listen: ein Schlüsselbund im Kernel",
+    [PH_BANK]     = "Speicherbänke: wer anlegt, bezahlt",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
     [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
@@ -69,7 +71,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -224,6 +226,16 @@ static const char *const intros[PH_COUNT] = {
         "holt eine Kopie in die eigene Tabelle (Leserecht). Die Liste ist selbst ein Handle: nur lesen\n"
         "ergibt einen Bund zum Herausnehmen, nur schreiben einen Briefkasten. Der Widerruf reicht hinein,\n"
         "die Sicherung nimmt sie mit. Listen in Listen und Empfangsenden darin gibt es nicht: keine Kreise.\n",
+    [PH_BANK] =
+        "Bisher bezahlte niemand für Speicher: jeder Task bekam, was sein Programm brauchte, und jeder\n"
+        "Kanal, jede Liste kam einfach aus dem Kernel-Heap — ein einziges Programm konnte alles belegen.\n"
+        "Jetzt kommt alles, was ein Task anlegt, aus SEINER SPEICHERBANK (nach den Space Banks von EROS):\n"
+        "sein Programmspeicher, auch wenn er wächst (mem.grow), seine Kanäle, Listen, Widerrufer,\n"
+        "geöffneten Programme. Eine Bank hat eine Grenze; ist sie voll, liefert das Anlegen ein leeres\n"
+        "Handle. sub(b, bytes) reserviert eine Unter-Bank, spawn_in(b, ...) startet einen Task darin.\n"
+        "Und destroy(b) zerstört sie: ALLES, was aus ihr kommt, endet sofort — ihre Tasks werden beendet,\n"
+        "jedes Handle auf ihre Objekte wird überall abgeschnitten, wie beim Widerruf. Dann ist garantiert\n"
+        "nichts übrig, und der Speicher geht an die Bank darüber zurück. Die Shell gibt jedem Job eine.\n",
     [PH_PCI] =
         "Tastatur, Timer und APIC sind \"schon immer\" an festen Adressen. Alles andere steckt am PCI-Bus,\n"
         "und der Kernel muss erst nachsehen, was da ist: jedes Gerät hat einen Konfigurationsraum mit\n"
@@ -255,9 +267,10 @@ static const char *const intros[PH_COUNT] = {
         "letzte gute Sicherung. Programme bekommen nur den Rest der Platte (einen Ausschnitt).\n",
     [PH_SHELL] =
         "Gleich startet die Shell — ein ganz normales VL-Programm (programs/shell.vl) ohne Sonderrechte.\n"
-        "Sie bekommt vom Kernel sieben Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
+        "Sie bekommt vom Kernel acht Handles: Konsole (lesen, schreiben, weitergeben), Uhr, Katalog, die\n"
         "Unterbrechung (Strg+C) und die Taskliste (ps) — beide nur lesen, nicht weitergeben —, die Platte\n"
-        "(nur den Teil für Programme) und die Sicherung (sichern; nicht weitergeben).\n"
+        "(nur den Teil für Programme), die Sicherung (sichern; nicht weitergeben) und die Wurzel-Speicherbank\n"
+        "(Etappe 17: jeder Job bekommt eine Unter-Bank daraus — endet er, zerstört die Shell sie).\n"
         "Startet sie ein Programm, gibt sie ihm nur, was im Befehl steht:\n"
         "    run hello                Konsole zum Schreiben + Uhr (beide mit Weitergaberecht)\n"
         "    run echo +lesen          ... und die Tastatur\n"
@@ -1218,6 +1231,20 @@ static void page_hlist(void) {
             hs->created, hs->freed, hs->puts, hs->gets, hs->cut);
 }
 
+static void page_bank(void) {
+    const struct bank_stats *bs = bank_stats();
+    section("Die Wurzel-Bank");
+    kprintf("  Grenze %lu KiB (drei Viertel des freien Speichers beim Start), belegt %lu KiB\n",
+            bs->root_limit / 1024, bs->root_used / 1024);
+    kprintf("  Ein Task kostet seinen Programmspeicher + %lu KiB (Stapel, Rahmen, Verwaltung);\n"
+            "  mem.grow verlängert den Programmspeicher in Seiten zu %u Bytes, bis %u MiB.\n",
+            (bank_task_bytes(0) + 1023) / 1024, BANK_PAGE, VM_GROW_MAX >> 20);
+    section("Bisher");
+    kprintf("  %lu Bank/Bänke angelegt, %lu zerstört, %u leben noch; %lu Mal reichte eine Bank nicht,\n"
+            "  %lu Seiten Programmspeicher dazugewachsen\n",
+            bs->created, bs->destroyed, (unsigned)bs->alive, bs->refused, bs->grown_pages);
+}
+
 static const char *task_state_name(enum task_state s) {
     switch (s) {
     case TASK_DONE:    return "fertig";
@@ -1326,6 +1353,7 @@ void explain_step(enum phase p) {
     case PH_CHANNELS: page_tasks();    break;      // dieselbe Tabelle: jetzt mit kanal und grossdienst
     case PH_REVOKE:   page_revoke(); page_tasks(); break;
     case PH_HLIST:    page_hlist(); page_tasks(); break;
+    case PH_BANK:     page_bank(); page_tasks(); break;
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
     case PH_PERSIST:  page_persist();  break;
@@ -1570,6 +1598,9 @@ void explain_export(bool crashed) {
     const struct revoke_stats *rs = revoke_stats();
     jf(",\"revoke\":{\"created\":%lu,\"revoked\":%lu,\"cut\":%lu,\"passes\":%lu}", rs->created, rs->revoked,
        rs->cut, rs->passes);
+    const struct bank_stats *bks = bank_stats();
+    jf(",\"bank\":{\"created\":%lu,\"destroyed\":%lu,\"refused\":%lu,\"grown_pages\":%lu,\"root_limit\":%lu,\"root_used\":%lu}",
+       bks->created, bks->destroyed, bks->refused, bks->grown_pages, bks->root_limit, bks->root_used);
     const struct hlist_stats *hls = hlist_stats();
     jf(",\"hlist\":{\"created\":%lu,\"freed\":%lu,\"puts\":%lu,\"gets\":%lu,\"cut\":%lu,\"alive\":%lu}",
        hls->created, hls->freed, hls->puts, hls->gets, hls->cut, (uint64_t)hls->alive);

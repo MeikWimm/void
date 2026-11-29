@@ -73,7 +73,7 @@ void event_post_ref(struct cap_ref *r, uint64_t tag) {
     cap_ref_release(&c);                    // ... die Widerrufer gibt es hier ab
 }
 
-uint32_t event_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+uint32_t event_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
     if (cap_ref_cut(&intr, w, d)) {
         st.listening = false;               // Strg+C ist wieder ein Zeichen
         return 1;

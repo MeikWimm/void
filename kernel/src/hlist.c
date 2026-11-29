@@ -1,5 +1,6 @@
 #include "hlist.h"
 #include "chan.h"
+#include "bank.h"
 #include "ckpt.h"
 #include "heap.h"
 #include "kstring.h"
@@ -24,6 +25,7 @@ struct hlist {
     uint32_t      n, id;
     uint32_t      ckpt_idx;     // Nummer in der Sicherung
     struct hlist *prev, *next;  // alle Listen: Widerruf und Sicherung
+    struct bank_charge ch;      // Etappe 17: aus der Bank dessen bezahlt, der sie angelegt hat
     struct slot   s[];
 };
 
@@ -56,6 +58,7 @@ static void unlink(struct hlist *l) {
 static void release(struct kobj *o) {
     struct hlist *l = o->data;
     TRACE(TC_VM, "Handle-Liste %lu freigegeben", (uint64_t)l->id);
+    bank_uncharge(&l->ch);
     unlink(l);
     // Erst aushängen, dann die Verweise abgeben: ein put kann weitere Objekte freigeben
     for (uint32_t i = 0; i < l->n; i++) {
@@ -108,6 +111,14 @@ cap_handle hlist_new(struct vm_task *t, uint64_t n, const char **err) {
     struct kobj *o = hlist_create((uint32_t)n);
     if (o == NULL) {
         ksnprintf(t->last_err, sizeof t->last_err, "list.new: kein Speicher");
+        return CAP_HANDLE_NONE;
+    }
+    struct kobj *bank = bank_of(t);
+    uint64_t bytes = sizeof(struct hlist) + n * sizeof(struct slot);
+    if (!bank_charge(&((struct hlist *)o->data)->ch, bank, bytes, o, NULL, NULL)) {
+        ksnprintf(t->last_err, sizeof t->last_err, "list.new: %s", bank_full_reason(bank, bytes));
+        kobj_get(o);
+        kobj_put(o);
         return CAP_HANDLE_NONE;
     }
     cap_handle h = cap_install(&t->caps, o, CAP_R_ALL);
@@ -226,7 +237,7 @@ const char *hlist_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, cons
     return "Handle-Liste kennt diese Operation nicht";
 }
 
-uint32_t hlist_revoke_sweep(const struct kobj *w, struct cap_drops *d) {
+uint32_t hlist_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
     uint32_t n = 0;
     for (struct hlist *l = all; l != NULL; l = l->next) {
         for (uint32_t i = 0; i < l->n; i++) {
@@ -264,6 +275,10 @@ bool hlist_any_ref(const struct kobj *o, bool (*ok)(const struct cap_ref *r, con
         }
     }
     return false;
+}
+
+struct bank_charge *hlist_charge(struct kobj *o) {
+    return &((struct hlist *)o->data)->ch;
 }
 
 const struct hlist_stats *hlist_stats(void) {

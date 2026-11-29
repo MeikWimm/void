@@ -13,6 +13,7 @@
 #include "disk.h"
 #include "ckpt.h"
 #include "hlist.h"
+#include "bank.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -32,6 +33,7 @@ enum {
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
     OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
     OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82, OP_LISTNEW = 0x83, OP_LISTPUT = 0x84,
+    OP_MEMGROW = 0x85, OP_SPAWNB = 0x86,
 };
 
 volatile bool vm_preempt;
@@ -70,6 +72,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_CAPWRAP)         return "cap.wrap";
     if (op == OP_LISTNEW)         return "list.new";
     if (op == OP_LISTPUT)         return "list.put";
+    if (op == OP_MEMGROW)         return "mem.grow";
+    if (op == OP_SPAWNB)          return "task.spawnb";
     return NULL;
 }
 
@@ -85,7 +89,7 @@ static int imm_len(uint8_t op) {
     case OP_CAPGET:                                 return 1;
     case OP_TRAP:                                   return 1;
     case OP_CAPCALL: case OP_CAPCALLH:              return 2;
-    case OP_SPAWN: case OP_CHANSEND:                return 1;
+    case OP_SPAWN: case OP_CHANSEND: case OP_SPAWNB: return 1;
     default:                                        return vm_op_name(op) ? 0 : -1;
     }
 }
@@ -117,7 +121,7 @@ uint32_t vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len,
         break;
     }
     case OP_CAPCALL: case OP_CAPCALLH: ksnprintf(buf, size, "%s op=%u n=%u", name, im[0], im[1]); break;
-    case OP_SPAWN: case OP_CHANSEND: ksnprintf(buf, size, "%s %u", name, im[0]); break;
+    case OP_SPAWN: case OP_CHANSEND: case OP_SPAWNB: ksnprintf(buf, size, "%s %u", name, im[0]); break;
     default:         ksnprintf(buf, size, "%s", name); break;
     }
     return 1 + (uint32_t)il;
@@ -333,6 +337,15 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
             PUSH(VM_TYPE_H);
             break;
         }
+        case OP_SPAWNB: {     // [Bank, Programm, h1 .. hn] -> [Task]
+            if (im[0] > 8) VERR("höchstens 8 Handles für den neuen Task");
+            for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
+            POP(VM_TYPE_H);
+            POP(VM_TYPE_H);
+            PUSH(VM_TYPE_H);
+            break;
+        }
+        case OP_MEMGROW: POP(VM_TYPE_I); PUSH(VM_TYPE_I); break;                       // [Seiten] -> [alte Seiten | -1]
         case OP_CHANNEW: PUSH(VM_TYPE_H); break;
         case OP_CAPNONE: PUSH(VM_TYPE_H); break;                                        // [] -> [leeres Handle]
         case OP_ERRTEXT: POP(VM_TYPE_I); POP(VM_TYPE_I); PUSH(VM_TYPE_I); break;      // [Adresse, max] -> [Länge]
@@ -499,6 +512,7 @@ struct vm_task *vm_task_new(struct vm_module *m) {
     t->mod = m;
     t->disk_slot = -1;
     t->mem = kzalloc(m->mem_size ? m->mem_size : 1);
+    t->mem_size = m->mem_size;
     t->stack = kzalloc(sizeof(uint64_t) * VM_STACK_SLOTS);
     t->frames = kmalloc(sizeof(struct vm_frame) * VM_MAX_FRAMES);
     t->ctl = kmalloc(sizeof(struct vm_ctl) * VM_MAX_CTL);
@@ -648,7 +662,7 @@ static void console_write_untrusted(struct vm_task *t, const uint8_t *s, uint64_
 }
 
 static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
-    return adr <= t->mod->mem_size && len <= t->mod->mem_size - adr;
+    return adr <= t->mem_size && len <= t->mem_size - adr;
 }
 
 bool vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
@@ -668,6 +682,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
         case KOBJ_CHANNEL: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;    // take, sender
         case KOBJ_DISK:    return op == 0 ? 0 : RIGHTS_UNKNOWN;                        // slice (Rechte bleiben)
         case KOBJ_HLIST:   return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // get
+        case KOBJ_BANK:    return op == 0 ? CAP_R_WRITE : RIGHTS_UNKNOWN;              // sub
         default:           return RIGHTS_UNKNOWN;
         }
     }
@@ -682,6 +697,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 || op == 3 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write, flush
     case KOBJ_CHECKPOINT: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;  // checkpoint, last
     case KOBJ_HLIST:   return op == 0 ? 0 : RIGHTS_UNKNOWN;                                    // len
+    case KOBJ_BANK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // limit, used, destroy
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -758,6 +774,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return ckpt_call(t, e, op, a, n, out);
     case KOBJ_HLIST:
         return hlist_call(t, e, op, a, n, out);
+    case KOBJ_BANK:
+        return bank_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -887,7 +905,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             break;
         }
-        case OP_MEMSIZE: S[t->sp++] = m->mem_size; break;
+        case OP_MEMSIZE: S[t->sp++] = t->mem_size; break;
 
         case OP_BLOCK: case OP_LOOP: case OP_IF: {
             if (op == OP_IF && S[--t->sp] == 0) {
@@ -1040,6 +1058,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                 if (why == NULL) {
                     why = e->obj->type == KOBJ_DISK  ? disk_callh(t, e, im[0], args, n, &out)
                         : e->obj->type == KOBJ_HLIST ? hlist_callh(t, e, im[0], args, n, &out)
+                        : e->obj->type == KOBJ_BANK  ? bank_callh(t, e, im[0], args, n, &out)
                                                      : kobj_callh(t, e, im[0], args, n, &out);
                 }
             }
@@ -1055,9 +1074,9 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             break;
         }
         case OP_CHANNEW: {
-            const char *why;
+            const char *why = NULL;
             cap_handle h = chan_new(t, &why);
-            if (h == CAP_HANDLE_NONE) {
+            if (why != NULL) {                  // Etappe 17: Bank voll -> leeres Handle, kein Abbruch
                 return trap(t, why, fr->func, pc);
             }
             S[t->sp++] = h;
@@ -1077,6 +1096,21 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             t->sp -= n + 3;
             S[t->sp++] = res;
+            break;
+        }
+        case OP_SPAWNB: {           // [Bank, Programm, h1 .. hn] -> [Task in dieser Bank]
+            uint8_t n = im[0];
+            cap_handle out;
+            const char *why = task_spawn_in(t, S[t->sp - n - 2], S[t->sp - n - 1], &S[t->sp - n], n, &out);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp -= n + 2;
+            S[t->sp++] = out;
+            break;
+        }
+        case OP_MEMGROW: {          // [Seiten] -> [alte Größe in Seiten, -1 = geht nicht]
+            S[t->sp - 1] = (uint64_t)bank_grow(t, S[t->sp - 1]);
             break;
         }
         case OP_SPAWN: {
@@ -1127,9 +1161,9 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             break;
         }
         case OP_CAPREVOKER: {
-            const char *why;
+            const char *why = NULL;
             cap_handle h = revoke_new(t, &why);
-            if (h == CAP_HANDLE_NONE) {
+            if (why != NULL) {
                 return trap(t, why, fr->func, pc);
             }
             S[t->sp++] = h;

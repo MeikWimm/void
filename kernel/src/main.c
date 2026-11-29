@@ -21,6 +21,7 @@
 #include "timer.h"
 #include "trace.h"
 #include "vmboot.h"
+#include "bank.h"
 #include "cap.h"
 #include "task.h"
 #include "vmm.h"
@@ -158,7 +159,8 @@ static uint32_t disk_rights(void) {
 
 /* shell: die erste Shell — sie bekommt zusätzlich Strg+C, die Taskliste und die Platte (Platz 3–5).
    disk: Platte in Platz 3 (für das Vorführprogramm beim Start). */
-static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt, bool disk) {
+static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt, bool disk,
+                                       bool bank) {
     char err[128];
     struct kobj *prog = program_open(name, err, sizeof err);
     if (prog == NULL) {
@@ -173,6 +175,8 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         return TASK_FREE;
     }
     int id = t->id;
+    // Etappe 17: die ersten Tasks bezahlen aus der Wurzel-Bank (alles, was sie anlegen, ebenso)
+    bank_charge(task_charge(t), kobj_bank_root(), bank_task_bytes(t->vm->mem_size), NULL, NULL, t);
     cap_grant(&t->vm->caps, 0, kobj_console(), console_rights);
     cap_grant(&t->vm->caps, 1, kobj_clock(), CAP_R_READ | CAP_R_TRANSFER);
     cap_grant(&t->vm->caps, 2, kobj_catalog(), CAP_R_READ | CAP_R_TRANSFER);
@@ -190,10 +194,15 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         if (ckpt_available()) {
             cap_grant(&t->vm->caps, 6, kobj_checkpoint(), CAP_R_READ | CAP_R_WRITE);
         }
+        // Etappe 17: die Wurzel-Bank — die Shell gibt jedem Job eine Unter-Bank daraus (nicht weitergeben)
+        cap_grant(&t->vm->caps, 7, kobj_bank_root(), CAP_R_READ | CAP_R_WRITE);
         ckpt_world_begin(id);       // die Welt der Shell: ab jetzt wird gesichert
     }
     if (disk && kobj_disk(0) != NULL) {
         cap_grant(&t->vm->caps, 3, kobj_disk_demo(), disk_rights());
+    }
+    if (bank) {
+        cap_grant(&t->vm->caps, 4, kobj_bank_root(), CAP_R_READ | CAP_R_WRITE);   // Etappe 17: Vorführung (wie run … +bank)
     }
     return run_world(id);
 }
@@ -370,33 +379,40 @@ __attribute__((noreturn)) void kmain(void) {
     // --- Etappe 7: Tasks ohne fork, Scheduler ---------------------------------
     trace_phase(PH_TASKS);
     kprintf("\n" ANSI_BOLD "Tasks" ANSI_RESET " (Scheduler, präemptiv über den Timer)\n");
+    bank_init();            // Etappe 17: die Wurzel-Bank — so viel Speicher bekommen alle Tasks zusammen
     task_init();
-    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
+    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false);
     explain_step(PH_TASKS);
 
     // --- Etappe 8: Nachrichten zwischen Tasks ----------------------------------
     trace_phase(PH_CHANNELS);
     kprintf("\n" ANSI_BOLD "Kanäle" ANSI_RESET " (Nachrichten mit Text und Handles)\n");
-    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
+    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false);
     explain_step(PH_CHANNELS);
 
     // --- Etappe 13: Widerruf ----------------------------------------------------
     trace_phase(PH_REVOKE);
     kprintf("\n" ANSI_BOLD "Widerruf" ANSI_RESET " (Handles verleihen und zurücknehmen)\n");
-    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
+    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false);
     explain_step(PH_REVOKE);
 
     // --- Etappe 16: Handle-Listen -----------------------------------------------
     trace_phase(PH_HLIST);
     kprintf("\n" ANSI_BOLD "Handle-Listen" ANSI_RESET " (Handles aufbewahren — mehr, als die eigene Tabelle fasst)\n");
-    run_first_task("bund", CAP_R_WRITE | CAP_R_TRANSFER, false, false);
+    run_first_task("bund", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false);
     explain_step(PH_HLIST);
+
+    // --- Etappe 17: Speicherbänke ---------------------------------------------------
+    trace_phase(PH_BANK);
+    kprintf("\n" ANSI_BOLD "Speicherbänke" ANSI_RESET " (wer anlegt, bezahlt — zerstört man die Bank, endet alles daraus)\n");
+    run_first_task("speicher", CAP_R_WRITE | CAP_R_TRANSFER, false, false, true);
+    explain_step(PH_BANK);
 
     // --- Etappe 14: die Platte als Capability --------------------------------------
     trace_phase(PH_DISK);
     kprintf("\n" ANSI_BOLD "Platte" ANSI_RESET " (ein Handle, Ausschnitte davon, Rechte)\n");
     if (kobj_disk(0) != NULL) {
-        run_first_task("platte", CAP_R_WRITE | CAP_R_TRANSFER, false, true);
+        run_first_task("platte", CAP_R_WRITE | CAP_R_TRANSFER, false, true, false);
     } else {
         kprintf("  keine Platte — Vorführung übersprungen (QEMU: -drive ... -device virtio-blk-pci)\n");
     }
@@ -450,7 +466,7 @@ __attribute__((noreturn)) void kmain(void) {
         kprintf(ANSI_YELLOW "(die geladene Shell ist abgebrochen — starte eine frische)" ANSI_RESET "\n");
     }
     for (int tries = 0; tries < 10; tries++) {
-        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true, false);
+        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true, false, false);
         if (how == TASK_DONE || how == TASK_FREE) {
             break;
         }

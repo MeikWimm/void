@@ -57,6 +57,7 @@ OPS = {
     "ev.bind": (0x7C, ""), "cap.at": (0x7D, ""), "cap.slot": (0x80, ""),
     "cap.revoker": (0x81, ""), "cap.wrap": (0x82, ""),
     "list.new": (0x83, ""), "list.put": (0x84, ""),
+    "mem.grow": (0x85, ""), "task.spawnb": (0x86, "u8"),
 }
 CAP_OPS = {"write": 0, "getc": 1, "now": 0}
 CONSTS_BUILTIN = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2}

@@ -627,6 +627,100 @@ def t_vl2(vm):
     vm.expect_not(NO_CRASH)
 
 
+def check_speicher(t):
+    for want in (r"speicher: Unter-Bank mit 256 KiB aus unserer Bank",
+                 r"speicher: <- fresser: \d+ Felder zu 32 KiB, dann war die Bank voll",
+                 r"speicher: Bank zerstört — 1 Task beendet \(fresser: Zustand 3\), sein Kanal ist weg: is_none = wahr",
+                 r"speicher: in unserer Bank wieder 0 KiB mehr als vorher belegt — nichts ist übrig"):
+        if not re.search(want, t):
+            raise Failed("speicher: %r fehlt in %r" % (want, t[-900:]))
+
+
+def root_used(vm):
+    m = re.search(r"Wurzel-Bank: (\d+) von (\d+) KiB", out(vm, "speicher"))
+    if not m:
+        raise Failed("der Befehl speicher zeigt die Wurzel-Bank nicht")
+    return int(m.group(1))
+
+
+@test("speicher", "")
+def t_speicher(vm):
+    """Etappe 17: Speicherbänke — beim Start, Bank pro Job, wachsen bis zur Grenze, nichts bleibt übrig."""
+    boot_to_shell(vm)
+    t = vm.text()
+    check_speicher(t[t.index("Speicherbänke"):])
+    if "Speicherbank (Wurzel): lesen schreiben" not in out(vm, "rechte"):
+        raise Failed("die Shell hat keine Wurzel-Bank")
+    r0 = root_used(vm)
+    t = out(vm, "run speicher +katalog +bank", timeout=30)
+    check_speicher(t)
+    if "[speicher beendet, Exit-Code 0" not in t:
+        raise Failed("speicher endete nicht normal: %r" % t[-600:])
+    t = out(vm, "run wachsen +bank +speicher=512", timeout=30)
+    if "wachsen: bank_destroy(eigene Bank) = -1" not in t:
+        raise Failed("die eigene Bank ließ sich zerstören?! %r" % t[-600:])
+    m = re.search(r"wachsen: (\d+) KiB am Anfang, (\d+) KiB dazu, dann: mem\.grow: Speicherbank voll", t)
+    if not m or not 256 <= int(m.group(2)) < 512:
+        raise Failed("wachsen: %r" % t[-600:])
+    m = re.search(r"wachsen: Bank (\d+) von 512 KiB", t)
+    if not m or int(m.group(1)) < 400:
+        raise Failed("wachsen: Bank fast voll erwartet: %r" % t[-600:])
+    t = out(vm, "run wachsen +speicher=1", timeout=30)
+    if "+speicher=KiB: zwischen 64 und 1048576" not in t:
+        raise Failed("+speicher=1 wurde angenommen")
+    # Hintergrund-Jobs zählen in ihren Bänken; nach ihrem Ende ist die Wurzel wieder wie vorher
+    vm.line("run uhrwerk &")
+    vm.line("run anbau &")
+    time.sleep(1.5)
+    t = out(vm, "speicher")
+    if not re.search(r"\[1\] uhrwerk: \d+ von 4096 KiB", t) or not re.search(r"\[2\] anbau: (\d+) von 4096 KiB", t):
+        raise Failed("speicher zeigt die Bänke der Jobs nicht: %r" % t)
+    if int(re.search(r"\[2\] anbau: (\d+) von", t).group(1)) < 160:
+        raise Failed("anbau: der gewachsene Speicher zählt nicht in seiner Bank: %r" % t)
+    if not re.search(r"\[1\] uhrwerk  läuft seit \d+ ms, Speicher \d+ von 4096 KiB", out(vm, "jobs")):
+        raise Failed("jobs zeigt den Speicher nicht")
+    vm.line("kill 1")
+    vm.line("kill 2")
+    time.sleep(0.5)
+    vm.line("jobs")
+    r1 = root_used(vm)
+    if r1 != r0:
+        raise Failed("nach allen Jobs ist in der Wurzel-Bank %d statt %d KiB belegt" % (r1, r0))
+    vm.expect_not(NO_CRASH)
+
+
+@test("welt-anbau", "")
+def t_welt_anbau(vm):
+    """Etappe 17: gewachsener Speicher und Job-Bänke überleben sichern + Neustart."""
+    boot_to_shell(vm)
+    vm.line("run anbau &")
+    m = vm.expect(r"anbau: Takt (\d+) \(im gewachsenen Speicher, (\d+) KiB\)\n", 30)
+    size = int(m.group(2))
+    t = vm.line("sichern")
+    if "gesichert: Sicherung Nr. 1" not in t:
+        raise Failed("sichern ging nicht: %r" % t[-400:])
+    takt = max(int(x) for x in re.findall(r"anbau: Takt (\d+)", vm.text()))
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"wiederhergestellt aus Sicherung Nr\. 1", 120)
+        vm2.expect(r"void> ", 30)
+        m = vm2.expect(r"anbau: Takt (\d+) \(im gewachsenen Speicher, (\d+) KiB\)\n", 30)
+        if int(m.group(1)) <= takt - 3 or int(m.group(2)) != size:
+            raise Failed("anbau nach dem Laden: Takt %s (vorher %d), %s KiB (vorher %d)" % (
+                m.group(1), takt, m.group(2), size))
+        t = out(vm2, "speicher")
+        if not re.search(r"\[1\] anbau: (\d+) von 4096 KiB", t):
+            raise Failed("die Bank des Jobs ist nach dem Laden weg: %r" % t)
+        vm2.line("kill 1")
+        time.sleep(0.5)
+        t = out(vm2, "jobs")
+        if "keine Jobs" not in t:
+            raise Failed("kill nach dem Laden: %r" % t)
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
+
+
 @test("jobs", "")
 def t_jobs(vm):
     """Etappe 12: run ... &, jobs, kill N; fertige Hintergrund-Jobs werden vor der nächsten Eingabe gemeldet."""

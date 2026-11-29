@@ -22,7 +22,9 @@ struct kobj *chan_tx_of(const struct kobj *end);                 // Sendeende-Ob
 struct kobj *chan_rx_of(const struct kobj *end);                 // Empfangsende-Objekt des Kanals
 bool         chan_carries(const struct kobj *rx, const struct kobj *o, uint32_t need);  // trägt eine wartende Nachricht o (mit diesen Rechten)?
 /* Etappe 13: in allen wartenden Nachrichten abschneiden, was an Widerrufer w hängt */
-uint32_t    chan_revoke_sweep(const struct kobj *w, struct cap_drops *d);
+struct bank_charge;
+struct bank_charge *chan_charge(struct kobj *o);    // Etappe 17 (nur am Empfangsende)
+uint32_t    chan_revoke_sweep(const struct cap_cut *w, struct cap_drops *d);
 /* Etappe 15: sichern und laden (ckpt.h) */
 struct ckpt_w;
 struct ckpt_r;
