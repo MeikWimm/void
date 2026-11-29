@@ -132,24 +132,32 @@ __attribute__((noreturn)) static void echo_loop(void) {
  * Den ersten Task starten — der einzige, den der Kernel selbst erzeugt. Er bekommt
  * Konsole, Uhr und Katalog; alles Weitere startet er selbst (ohne fork: mit spawn).
  */
-static void run_first_task(const char *name, uint32_t console_rights) {
+static enum task_state run_first_task(const char *name, uint32_t console_rights) {
     char err[128];
     struct kobj *prog = program_open(name, err, sizeof err);
     if (prog == NULL) {
         kprintf(ANSI_YELLOW "  %s lässt sich nicht starten: %s" ANSI_RESET "\n", name, err);
-        return;
+        return TASK_FREE;
     }
     kobj_get(prog);
     struct task *t = task_create(prog, 0);
     kobj_put(prog);         // der Task hält jetzt selbst einen Verweis
     if (t == NULL) {
         kprintf(ANSI_YELLOW "  %s: kein Platz für einen Task" ANSI_RESET "\n", name);
-        return;
+        return TASK_FREE;
     }
+    int id = t->id;
     cap_grant(&t->vm->caps, 0, kobj_console(), console_rights);
     cap_grant(&t->vm->caps, 1, kobj_clock(), CAP_R_READ | CAP_R_TRANSFER);
     cap_grant(&t->vm->caps, 2, kobj_catalog(), CAP_R_READ | CAP_R_TRANSFER);
     sched_run();
+    // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)
+    for (size_t i = task_history_count(); i-- > 0;) {
+        if (task_history(i)->id == id) {
+            return task_history(i)->state;
+        }
+    }
+    return TASK_DONE;
 }
 
 __attribute__((noreturn)) void kmain(void) {
@@ -327,7 +335,15 @@ __attribute__((noreturn)) void kmain(void) {
     kprintf("\n" ANSI_GREEN "Etappe 9 ok." ANSI_RESET " Alle Etappen laufen.\n");
 
     // --- Etappe 9: die Shell — ab hier gehört der Rechner ihr ----------------
-    run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+    // Bricht die Shell ab (etwa weil kein Task-Platz mehr frei war), startet der Kernel sie neu —
+    // nur "ende" beendet sie wirklich.
+    for (int tries = 0; tries < 10; tries++) {
+        enum task_state how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+        if (how == TASK_DONE || how == TASK_FREE) {
+            break;
+        }
+        kprintf(ANSI_YELLOW "(Shell abgebrochen — starte sie neu)" ANSI_RESET "\n");
+    }
     kprintf(ANSI_GRAY "(Shell beendet — zurück zur einfachen Eingabe)" ANSI_RESET "\n");
     echo_loop();
 }

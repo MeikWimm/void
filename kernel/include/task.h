@@ -47,9 +47,9 @@ struct kobj *program_open(const char *name, char *err, size_t errlen);
 /* Task aus einem Programm-Objekt starten; die Handles legt der Aufrufer danach mit cap_grant an. */
 struct task *task_create(struct kobj *prog, int parent);
 
-/* Scheduler: läuft, bis kein Task mehr bereit oder blockiert ist. */
+/* Scheduler: läuft, bis kein Task mehr bereit oder blockiert ist. Der Timer-Interrupt setzt
+   dafür nur vm_preempt (timer.c) — gewechselt wird hier, zwischen zwei Anweisungen. */
 void        sched_run(void);
-void        sched_tick(void);       // vom Timer-Interrupt
 
 /* Für Schritt-Modus und Viewer: Verlauf aller Tasks seit dem Start */
 #define TASK_HISTORY 32

@@ -81,7 +81,9 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
 
 static void record(struct task *t) {
     if (nhistory >= TASK_HISTORY) {
-        return;
+        // voll: den ältesten Eintrag vergessen, damit die letzten Tasks immer zu sehen sind
+        memmove(&history[0], &history[1], sizeof history[0] * (TASK_HISTORY - 1));
+        nhistory--;
     }
     struct task_record *r = &history[nhistory++];
     r->id = t->id;
@@ -152,7 +154,7 @@ static void task_finish(struct task *t, enum task_state how) {
         t->prog = NULL;
     }
     record(t);
-    TRACE(TC_VM, "Task %lu beendet (Zustand %lu, Exit-Code %lu)", (uint64_t)t->id, (uint64_t)how,
+    TRACE(TC_VM, "Task %lu beendet (Zustand %lu, Exit-Code %ld)", (uint64_t)t->id, (uint64_t)how,
           (uint64_t)t->exit_code);
     kobj_put(&t->obj);              // der Verweis des Schedulers; Handles anderer halten es am Leben
 }
@@ -281,10 +283,6 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
 
 /* ===== Scheduler ============================================================ */
 
-void sched_tick(void) {
-    vm_preempt = true;
-}
-
 static bool wakeable(struct task *t) {
     switch (t->vm->block) {
     case BLOCK_KEY:  return input_available();
@@ -366,8 +364,14 @@ void sched_run(void) {
         }
         if (t == NULL) {
             // Alle warten: schlafen bis zum nächsten Interrupt (Timer, Taste) — ohne verlorenes Aufwachen
+            // Nur nach Eingaben sehen, wenn jemand darauf wartet — sonst bliebe ein Zeichen in
+            // input.c hängen, statt im Puffer der Hardware auf seinen Leser zu warten.
+            bool key_wanted = false;
+            for (int i = 0; i < MAX_TASKS; i++) {
+                key_wanted |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY;
+            }
             __asm__ volatile ("cli");
-            if (!input_available()) {
+            if (!key_wanted || !input_available()) {
                 __asm__ volatile ("sti; hlt");
             } else {
                 __asm__ volatile ("sti");

@@ -612,6 +612,9 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         if (op == 1 && n == 1) {            // sleep(ms)
             // Wiederholt nach dem Aufwachen: dann steht der Zeitpunkt schon fest
             if (t->block != BLOCK_TIME) {
+                if ((int64_t)a[0] < 0 || a[0] > 24ull * 3600 * 1000) {
+                    return "sleep: höchstens einen Tag, und nicht negativ";
+                }
                 t->block = BLOCK_TIME;
                 t->block_until = timer_now_us() + a[0] * 1000;
                 return VM_WOULD_BLOCK;

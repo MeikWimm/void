@@ -1,5 +1,5 @@
 // tasks — startet andere Programme als eigene Tasks.
-// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr (lesen, weitergeben), 2 Katalog (lesen).
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr (lesen, weitergeben), 2 Katalog (lesen, weitergeben).
 // Kein fork: jeder neue Task bekommt GENAU die Handles, die hier bei spawn stehen.
 
 import "std.vl";
