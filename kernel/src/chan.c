@@ -96,7 +96,6 @@ cap_handle chan_new(struct vm_task *t, const char **err) {
         *err = "chan.new: Handle-Tabelle ist voll";
         return CAP_HANDLE_NONE;
     }
-    TRACE(TC_VM, "Kanal angelegt");
     return h;
 }
 
