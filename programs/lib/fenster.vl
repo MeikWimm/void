@@ -23,12 +23,14 @@ pub const OP_NEU: int = 1;          // Zugang: Breite, Höhe (je 2 Bytes), Titel
 pub const OP_ZEIGEN: int = 2;       // Fenster: x, y, b, h (je 2 Bytes) — dieser Teil der Leinwand hat sich geändert
 pub const OP_TITEL: int = 3;        // Fenster: neuer Titel
 pub const OP_SCHLIESSEN: int = 4;   // Fenster
+pub const OP_PROTOKOLL: int = 5;    // Verwalter-Zugang (die Shell): das Protokoll-Fenster wieder zeigen
 
 // Ereignisse vom Dienst (Feld art)
 pub const MAUS: int = 1;            // x, y (in der Leinwand), tasten (Bit 0 links, 1 rechts, 2 Mitte)
 pub const SCHLIESSEN: int = 2;      // der Schließknopf wurde gedrückt — das Programm entscheidet
 pub const NEU_ZEICHNEN: int = 3;    // nach dem Laden einer Sicherung ist die Leinwand leer: neu malen
-pub const TASTE: int = 4;           // (Etappe 20b) x = das Zeichen
+pub const TASTE: int = 4;           // eine Taste, x = das Zeichen (Unicode) — nur das vordere Fenster
+                                    // (bei einem Terminal-Fenster legt der Dienst sie gleich in dessen Eingabe)
 
 // Fehler (negativ)
 pub const UNGUELTIG: int = 0 - 1;   // Leinwand oder Kanal unbrauchbar, Titel zu lang, Leinwand zu schmal
@@ -81,6 +83,21 @@ fn zahl16(p: int, v: int) {
 // Fenster für die Leinwand l öffnen, mit diesem Titel; Ereignisse kommen an rx (ein eigenes
 // Empfangsende). Rückgabe: das Fenster — leer bei Fehler (letzter_fehler() sagt warum).
 pub fn oeffnen(zugang: handle, l: handle, titel: str, rx: handle) -> handle {
+    return neu(zugang, l, none(), titel, rx);
+}
+
+// Etappe 20b: ein Fenster für ein Terminal t (t = terminal(l)). Tasten legt der Dienst gleich in die
+// Eingabe des Terminals (er bekommt es dafür nur mit Schreibrecht — lesen, was getippt wird, kann er
+// nicht), und was das Terminal schreibt, zeigt er von selbst. Das Programm benutzt t wie eine Konsole.
+pub fn oeffnen_terminal(zugang: handle, l: handle, t: handle, titel: str, rx: handle) -> handle {
+    if kind(t) != T_CONSOLE {
+        fe_letzter = UNGUELTIG;
+        return none();
+    }
+    return neu(zugang, l, t, titel, rx);
+}
+
+fn neu(zugang: handle, l: handle, term: handle, titel: str, rx: handle) -> handle {
     fe_letzter = STUMM;
     if is_none(zugang) || kind(zugang) != T_CHANNEL {
         return none();
@@ -105,12 +122,20 @@ pub fn oeffnen(zugang: handle, l: handle, titel: str, rx: handle) -> handle {
     let tx: handle = sender(antwort);
     let blick: handle = restrict(l, R_READ | R_TRANSFER);      // zeigen ja, bemalen nein
     let ereignisse: handle = sender(rx);
+    let eingabe: handle = none();
+    if !is_none(term) {
+        eingabe = restrict(term, R_WRITE | R_TRANSFER);         // Tasten hineinlegen ja, mitlesen nein
+    }
     // try_send: nie warten — sonst bräche das Programm ab, wenn der Desktop währenddessen beendet wird
     // (Test-Fund). Ist seine Schlange voll, kurz warten (recv_for auf den eigenen Antwort-Kanal, auf dem
     // noch nichts kommen kann) und noch einmal — höchstens 3 s
     let r: int = 0 - 2;
     for _versuch in 0..300 {
-        r = try_send(zugang, text(fe_frage, 5 + len(titel)), tx, blick, ereignisse);
+        if is_none(eingabe) {
+            r = try_send(zugang, text(fe_frage, 5 + len(titel)), tx, blick, ereignisse);
+        } else {
+            r = try_send(zugang, text(fe_frage, 5 + len(titel)), tx, blick, ereignisse, eingabe);
+        }
         if r != 0 - 2 {
             break;
         }
@@ -119,6 +144,7 @@ pub fn oeffnen(zugang: handle, l: handle, titel: str, rx: handle) -> handle {
     drop(tx);
     drop(blick);
     drop(ereignisse);
+    drop(eingabe);
     let f: handle = none();
     fe_letzter = STUMM;
     if r == 0 && recv(antwort, fe_antwort, size(fe_antwort)) >= 8 {
@@ -188,4 +214,12 @@ pub fn warten(rx: handle, e: &Ereignis, ms: int) -> int {
     e.y = load64(fe_antwort + 16);
     e.tasten = load64(fe_antwort + 24);
     return 1;
+}
+
+// Etappe 20b (nur mit dem Verwalter-Zugang der Shell): das Protokoll-Fenster wieder zeigen
+pub fn protokoll(zugang: handle) {
+    if !is_none(zugang) && kind(zugang) == T_CHANNEL {
+        fe_frage[0] = OP_PROTOKOLL;
+        _ = try_send(zugang, text(fe_frage, 1));
+    }
 }

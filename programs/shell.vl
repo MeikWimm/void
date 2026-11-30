@@ -36,14 +36,19 @@
 // schließt ihr eigenes Handle darauf: danach hat nur noch der Dienst die Karte. Die Shell behält
 // einen Zugang, verteilt Zugänge (run … +netz[=PORT]) und kann selbst ping, sende und netz.
 //
-// Etappe 20: Mit "desktop" startet sie den Fenster-Dienst (programs/desktop.vl) und gibt ihm Bildschirm
-// und Zeiger; "desktop ende" zerstört seine Bank, und die Text-Konsole ist wieder da. Programme
-// bekommen mit run … +fenster einen Zugang zum Desktop (Platz 7). Die Shell selbst bleibt Text (20a).
+// Etappe 20: Mit "desktop" startet sie den Fenster-Dienst (programs/desktop.vl) und gibt ihm Bildschirm,
+// Zeiger und (Etappe 20b) die Tastatur; "desktop ende" zerstört seine Bank, und die Text-Konsole ist
+// wieder da. Programme bekommen mit run … +fenster einen Zugang zum Desktop (Platz 7).
+// Etappe 20b: Hat die erste Shell einen Bildschirm (nicht text=1), startet sie den Desktop gleich und
+// zieht selbst in ein Fenster: ein Terminal (eine Konsole auf einer Leinwand). Die Kernel-Konsole leitet
+// sie dorthin um (console_to): was sie schreibt, geht auch seriell hinaus, und was seriell kommt, landet
+// in ihrem Terminal — so bleibt sie aus dem Terminal von make run bedienbar.
 
 import "std.vl";
 import "text.vl" as text;
 import "schublade.vl" as sch;
 import "ip.vl" as ip;
+import "fenster.vl" as fe;
 
 buf zeile[160];
 buf name[48];
@@ -67,14 +72,15 @@ const ABLAGE_KIB: int = 1024;
 const NETZ_BANK: int = 2 * JOBS + 1;    // Platz in jt: die Bank des Netz-Dienstes (Etappe 19)
 const NETZ_KIB: int = 512;
 const DESK_BANK: int = 2 * JOBS + 2;    // Platz in jt: die Bank des Fenster-Dienstes (Etappe 20)
-const DESK_KIB: int = 512;
+const DESK_KIB: int = 1024;
+const DESK_ZUGANG: int = 2 * JOBS + 4;  // der Zugang, den Programme bekommen (run … +fenster)
 const DESK_TASK: int = 2 * JOBS + 3;    // ... und sein Task (läuft er noch?)
 buf desk_post[16];
 var netz_info: ip.Info;
 var netz_von: ip.Absender;
 var eintrag_info: sch.Eintrag;
 buf daten[1024];
-buf ereignis_buf[8];        // eine Ereignis-Nachricht: 8 Bytes Marke
+buf ereignis_buf[32];       // eine Ereignis-Nachricht: 8 Bytes Marke (32: auch Fenster-Ereignisse passen, siehe ereignis)
 buf liste[1024];            // ps: Schnappschuss der Taskliste, 64 Bytes pro Task (höchstens 16)
 
 fn job(k: int) -> &Job {
@@ -187,7 +193,7 @@ fn hilfe(con: handle) {
     print(con, "  netz                       Adresse und Zähler des Netz-Dienstes\n");
     print(con, "  ping ADRESSE [N]           N Echo-Anfragen (Standard 3), z. B. ping 10.0.2.2\n");
     print(con, "  sende ADRESSE:PORT TEXT    ein UDP-Datagramm schicken und 1 s auf eine Antwort warten\n");
-    print(con, "  desktop [ende]             Fenster-Dienst starten (Bildschirm und Maus) bzw. beenden\n");
+    print(con, "  desktop [ende|protokoll]   Fenster-Dienst starten bzw. beenden (Text-Konsole), Protokoll zeigen\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -304,7 +310,9 @@ fn job_kill(jt: handle, k: int) {
 // Nächstes Ereignis abholen (wartet): Marke 0 = Strg+C, k = Job k ist zu Ende
 fn ereignis(ev: handle) -> int {
     let n: int = recv(ev, ereignis_buf, size(ereignis_buf));
-    if n != 8 {
+    if n != 8 || badge(ev) != 0 {
+        // Etappe 20b: auch die Ereignisse unseres Fensters kommen hier an (32 Bytes) — keine Kernel-Nachricht,
+        // also kein Job-Ende (Review-Fund: ein Klick ins Shell-Fenster sah sonst aus wie "Job 1 ist zu Ende")
         return 0 - 1;
     }
     return load64(ereignis_buf);
@@ -915,8 +923,8 @@ fn sende_befehl(con: handle, netz: handle, rest: str) {
 
 // Den Fenster-Dienst starten: eigene Bank, Bildschirm und Zeiger, ein Kanal für seinen Zugang.
 // Rückgabe: der Zugang (leer, wenn es nicht ging)
-fn desktop_starten(con: handle, kat: handle, uhr: handle, bild: handle, zeiger: handle, wurzel: handle,
-                   jt: handle) -> handle {
+fn desktop_starten(con: handle, kat: handle, uhr: handle, bild: handle, zeiger: handle, tastatur: handle,
+                   wurzel: handle, jt: handle) -> handle {
     let p: handle = open(kat, "desktop");
     if is_none(p) {
         zeige_fehler(con, "desktop");
@@ -931,13 +939,16 @@ fn desktop_starten(con: handle, kat: handle, uhr: handle, bild: handle, zeiger: 
     let rx: handle = channel();
     let tx: handle = sender(rx);
     let k_con: handle = restrict(con, R_WRITE | R_TRANSFER);
-    let t: handle = spawn_in(b, p, k_con, uhr, tx, bild, zeiger);
+    let t: handle = spawn_in(b, p, k_con, uhr, tx, bild, zeiger, tastatur);
     drop(k_con);
     drop(tx);
     drop(p);
     let z: handle = none();
-    if !is_none(t) && recv(rx, desk_post, size(desk_post)) >= 0 && handles(rx) > 0 {
-        z = take(rx, 0);
+    if !is_none(t) && recv(rx, desk_post, size(desk_post)) >= 0 && handles(rx) > 1 {
+        z = take(rx, 0);                // der Verwalter-Zugang (für uns)
+        let normal: handle = take(rx, 1);
+        hput(jt, DESK_ZUGANG, normal);  // ... und der für Programme
+        drop(normal);
     }
     drop(rx);
     if is_none(t) || is_none(z) {
@@ -973,6 +984,39 @@ fn desktop_weg(jt: handle) {
     drop(db);
     hput(jt, DESK_BANK, none());
     hput(jt, DESK_TASK, none());
+    hput(jt, DESK_ZUGANG, none());
+}
+
+// Etappe 20b: die Shell zieht in ein Fenster — eine Leinwand, ein Terminal darauf, ein Fenster dafür;
+// dann die Kernel-Konsole dorthin umleiten. Ereignisse des Fensters (Klicks) gehen an ev_rx, wo die Shell
+// sie überliest. Rückgabe: das Terminal (die neue Konsole), leer, wenn es nicht ging
+fn shell_fenster(kcon: handle, bild: handle, desk: handle, ev_rx: handle) -> handle {
+    let spalten: int = (screen_w(bild) - 80) / 8;
+    let zeilen: int = (screen_h(bild) - 140) / 16;
+    if spalten > 100 {
+        spalten = 100;
+    }
+    if zeilen > 30 {
+        zeilen = 30;                    // unten rechts bleibt Platz für das Protokoll-Fenster
+    }
+    let l: handle = canvas(spalten * 8, zeilen * 16);
+    if is_none(l) {
+        return none();
+    }
+    let t: handle = terminal(l);
+    if is_none(t) {
+        drop(l);
+        return none();
+    }
+    let f: handle = fe.oeffnen_terminal(desk, l, t, "Shell", ev_rx);
+    drop(l);                            // (das Terminal hält die Leinwand, der Desktop eine Kopie)
+    if is_none(f) {
+        drop(t);
+        return none();
+    }
+    drop(f);                            // schließen soll man die Shell nicht: wir brauchen das Fenster-Handle nicht
+    console_to(kcon, t);
+    return t;
 }
 
 fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev_rx: handle, ev_tx: handle,
@@ -1145,15 +1189,16 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
             return;
         }
     }
-    let k_fenster: handle = none();     // Etappe 20: Platz 7
+    let k_fenster: handle = none();     // Etappe 20: Platz 7 (der Zugang für Programme, nicht der Verwalter-Zugang)
     if mit_fenster {
-        k_fenster = desk;
+        k_fenster = hget(jt, DESK_ZUGANG);
     }
     let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach, k_netz, k_fenster);
     drop(konsole);
     drop(programm);
     drop(k_fach);
     drop(k_netz);
+    drop(k_fenster);
     if is_none(task) {
         zeige_fehler(con, "spawn");
         if !is_none(jb) {
@@ -1203,7 +1248,8 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
 }
 
 fn main() -> int {
-    let con: handle = cap(0);
+    let kcon: handle = cap(0);          // die Kernel-Konsole
+    let con: handle = kcon;             // wohin die Shell schreibt: die Konsole oder (Etappe 20b) ihr Terminal
     let uhr: handle = cap(1);
     let kat: handle = cap(2);
     let unt: handle = cap_at(3);        // Unterbrechung — nur die erste Shell hat sie
@@ -1214,7 +1260,9 @@ fn main() -> int {
     let karte: handle = cap_at(8);      // Etappe 19: die Netzkarte — ebenso (nur, wenn es eine gibt)
     let bild: handle = cap_at(9);       // Etappe 20: Bildschirm und Zeiger — ebenso
     let zeiger: handle = cap_at(10);
-    let desk: handle = none();          // Zugang zum Fenster-Dienst, solange er läuft
+    let tastatur: handle = cap_at(11);  // Etappe 20b: die Tastatur — ebenso
+    let desk: handle = none();          // Verwalter-Zugang zum Fenster-Dienst, solange er läuft
+    let im_fenster: bool = false;       // con ist unser Terminal (nicht die Kernel-Konsole)
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -1224,7 +1272,7 @@ fn main() -> int {
     }
     // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1),
     // Etappe 18/19: die Bänke von Ablage und Netz-Dienst
-    let jt: handle = hlist(2 * JOBS + 4);
+    let jt: handle = hlist(2 * JOBS + 5);
     // Etappe 18: die Ablage — nur die erste Shell (sie hat die Wurzel-Bank)
     let ablage: handle = none();
     if kind(wurzel) == T_BANK {
@@ -1236,6 +1284,24 @@ fn main() -> int {
         netz = netz_starten(con, kat, uhr, karte, wurzel, jt);
     }
     drop(karte);
+    // Etappe 20b: mit Bildschirm (nicht text=1) gleich der Desktop — und die Shell in ein Fenster
+    if kind(bild) == T_SCREEN && kind(tastatur) == T_KEYBOARD && kind(wurzel) == T_BANK {
+        desk = desktop_starten(con, kat, uhr, bild, zeiger, tastatur, wurzel, jt);
+        if !is_none(desk) {
+            let t: handle = shell_fenster(kcon, bild, desk, ev_rx);
+            if !is_none(t) {
+                con = t;
+                im_fenster = true;
+            } else {
+                // Kein Platz für das Shell-Fenster (eine kleine Platte macht die Wurzel-Bank klein): dann ganz
+                // ohne Desktop — sonst hätte er Bildschirm und Tastatur, und die Shell wäre unsichtbar (Test-Fund)
+                desktop_weg(jt);
+                drop(desk);
+                desk = none();
+                print(con, "  (kein Platz für das Shell-Fenster — ohne Desktop; speicher zeigt die Bänke)\n");
+            }
+        }
+    }
 
     print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
     while true {
@@ -1371,6 +1437,12 @@ fn main() -> int {
         } else if str_eq(befehl, "desktop") {
             let was: str = text.word(rest, 0);
             if !is_none(desk) && !desktop_lebt(jt) {
+                if im_fenster {
+                    console_back(kcon);     // zurück in die Text-Konsole
+                    drop(con);
+                    con = kcon;
+                    im_fenster = false;
+                }
                 print(con, "  (der Desktop war nicht mehr da)\n");
                 desktop_weg(jt);
                 drop(desk);
@@ -1383,19 +1455,39 @@ fn main() -> int {
                     // Seine Bank zerstören: der Dienst endet, und mit ihm alles, was er angelegt hat — der
                     // Kernel gibt den Bildschirm der Konsole zurück. (Fenster-Programme laufen weiter; ihre
                     // Fenster-Handles senden ins Leere, warten() meldet STUMM.)
+                    if im_fenster {
+                        console_back(kcon); // die Shell zieht zurück in die Text-Konsole
+                        drop(con);
+                        con = kcon;
+                        im_fenster = false;
+                    }
                     desktop_weg(jt);
                     drop(desk);
                     desk = none();
                     print(con, "  Desktop beendet\n");
                 }
+            } else if str_eq(was, "protokoll") {
+                if is_none(desk) {
+                    print(con, "  der Desktop läuft nicht\n");
+                } else {
+                    fe.protokoll(desk);
+                }
             } else if len(was) > 0 {
-                print(con, "  desktop [ende]\n");
+                print(con, "  desktop [ende|protokoll]\n");
             } else if !is_none(desk) {
                 print(con, "  der Desktop läuft schon (desktop ende beendet ihn)\n");
             } else if kind(bild) != T_SCREEN || kind(wurzel) != T_BANK {
-                print(con, "  diese Shell hat keinen Bildschirm (nur die erste, und nur mit Framebuffer)\n");
+                print(con, "  diese Shell hat keinen Bildschirm (nur die erste, und nur mit Framebuffer — oder text=1)\n");
             } else {
-                desk = desktop_starten(con, kat, uhr, bild, zeiger, wurzel, jt);
+                desk = desktop_starten(con, kat, uhr, bild, zeiger, tastatur, wurzel, jt);
+                if !is_none(desk) && !im_fenster {
+                    let t: handle = shell_fenster(kcon, bild, desk, ev_rx);
+                    if !is_none(t) {
+                        con = t;
+                        im_fenster = true;
+                        print(con, "void-Shell, jetzt im Fenster.\n");
+                    }
+                }
             }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;

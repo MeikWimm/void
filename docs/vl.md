@@ -108,7 +108,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`, `T_HLIST`, `T_BANK`, `T_NIC`, `T_CANVAS`, `T_SCREEN`, `T_POINTER`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`, `T_HLIST`, `T_BANK`, `T_NIC`, `T_CANVAS`, `T_SCREEN`, `T_POINTER`, `T_KEYBOARD`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(x) -> int` | Länge eines Textes, Ausschnitts oder Feldes (Elemente) |
 | `addr(x) -> ptr` | Anfangsadresse eines Textes, Ausschnitts oder Speicherplatzes |
@@ -169,6 +169,13 @@ Kommentare `// ...`.
 | `screen_clip(s, x, y, b, h)`, `screen_fill(s, …)`, `screen_text(s, …)` | in den Rückpuffer zeichnen, nur im Clip-Rechteck |
 | `screen_draw(s, l, x, y, sx, sy, b, h)` | Ausschnitt einer Leinwand in den Rückpuffer (Leserecht auf die Leinwand) |
 | `screen_show(s, x, y, b, h) -> int` | Rechteck des Rückpuffers auf den Bildschirm (-1: nicht übernommen) |
+| `terminal(l) -> handle` | ein Terminal über der Leinwand l: eine Konsole (`write`, `getc`), die auf l malt (Etappe 20b) |
+| `term_push(t, zeichen) -> int` | ein Zeichen in die Eingabe des Terminals (der Fenster-Dienst: Tasten) |
+| `term_redraw(t)` | die Leinwand aus dem Zeichengitter neu malen |
+| `canvas_dirty(l, p) -> int` | was der Kernel (ein Terminal) auf l geändert hat: x, y, b, h (je 8 Bytes) -> 32, 0 = nichts |
+| `console_to(konsole, t)`, `console_back(konsole)` | Haupt-Terminal setzen (serielle Ein-/Ausgabe, Strg+C) bzw. zurück zur Text-Konsole |
+| `screen_log(s, t)` | Kernel-Meldungen auch in das Terminal t (das Protokoll-Fenster) |
+| `kbd_take(k)`, `kbd_recv(k)`, `kbd_release(k)` | die Tastatur übernehmen (-1: hat ein anderer), nächstes Zeichen (-1: keins), zurückgeben |
 | `mouse_recv(z, puffer, max) -> int` | ältestes Zeiger-Ereignis: x, y, Tasten, Rad (je 8 Bytes) -> 32, 0 = keins; wartet nie |
 | `nic_mac(n) -> int` | MAC-Adresse der Netzkarte als Zahl (48 Bit) — Etappe 19; nur der Netz-Dienst hat die Karte |
 | `nic_recv(n, puffer, max) -> int` | ältesten empfangenen Ethernet-Rahmen abholen (Leserecht): kopierte Bytes (Rest abgeschnitten; 1514 reichen immer), 0 = keiner da; max < 14 bricht ab; wartet nie |
@@ -468,6 +475,16 @@ Ein Fenster ist mindestens `aus.MIN_B` Pixel breit (sonst passen Titel und Schli
 Leinwand-Pixel werden nicht gesichert (sie können MiB groß sein): nach dem Laden bekommt jedes Fenster
 `NEU_ZEICHNEN`. `programs/malen.vl` hält sein Bild deshalb im eigenen Speicher und kopiert es dann mit
 einem `blit` zurück. Beispiele: `malen.vl`, `uhr.vl`.
+
+**Die Shell im Fenster** (Etappe 20b): Mit Bildschirm startet die erste Shell den Desktop gleich selbst
+und zieht in ein Fenster — `terminal(l)` macht aus einer Leinwand eine Konsole, `fe.oeffnen_terminal`
+zeigt sie, `console_to` leitet die Kernel-Konsole dorthin um (die Shell bleibt so auch seriell
+bedienbar). Jobs bekommen das Terminal als Konsole: ihre Ausgabe steht im Shell-Fenster. Tasten gehen nur
+an das vordere Fenster: ein Terminal-Fenster bekommt sie in seine Eingabe (der Dienst hat das Terminal
+nur mit Schreibrecht — mitlesen kann er nicht), andere Fenster als Ereignis `fe.TASTE`. Kernel-Meldungen
+stehen im Fenster „Protokoll“ (sein Schließknopf blendet es aus, `desktop protokoll` holt es zurück).
+`desktop ende` holt die Shell zurück in die Text-Konsole; der Boot-Eintrag „nur Text“ (`text=1`)
+startet gar keinen Desktop.
 
 **Das Aussehen** steht in einer einzigen Datei, `programs/lib/aussehen.vl`: Farben, Maße, Rahmen,
 Titelleiste, Schließknopf, Mauszeiger. Der Kernel kennt keine Farben, und `desktop.vl` rechnet nur mit

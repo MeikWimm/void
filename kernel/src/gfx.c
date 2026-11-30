@@ -8,6 +8,7 @@
 #include "kprintf.h"
 #include "kstring.h"
 #include "task.h"
+#include "term.h"
 #include "trace.h"
 
 /* Leinwände und der Bildschirm (gfx.h). */
@@ -18,7 +19,24 @@ struct canvas {
     uint32_t           key;             // durchsichtige Farbe beim Zeigen (GFX_NONE_KEY: keine)
     uint32_t          *px;              // w · h Pixel, 0xRRGGBB
     struct bank_charge ch;
+    int32_t            dx0, dy0, dx1, dy1;     // Etappe 20b: geändert (vom Kernel, z. B. ein Terminal); leer: dx1 <= dx0
 };
+
+static uint32_t ndirty;                 // so viele Leinwände haben ein geändertes Rechteck
+static uint64_t marks, marks_seen;      // gemeldet wird, was NEU geändert ist (nicht, was noch liegt)
+
+static bool canvas_ready(void) {
+    return marks != marks_seen;
+}
+
+static void canvas_posted(void) {
+    marks_seen = marks;
+}
+
+/* "Eine Leinwand hat sich geändert" (z. B. ein Terminal hat geschrieben) als Nachricht (event.h). Nur bei
+   neuen Änderungen: läge eine geänderte Leinwand, die niemand abfragt, weckte sie sonst den Desktop ohne Ende */
+struct ev_source canvas_source = { .type = KOBJ_CANVAS, .what = "Leinwand geändert", .ready = canvas_ready,
+                                   .posted = canvas_posted };
 
 static struct {
     struct kobj        obj;
@@ -69,6 +87,10 @@ struct kobj *kobj_screen(void) {
 
 struct kobj *gfx_screen_object(void) {
     return &scr.obj;
+}
+
+int gfx_owner(void) {
+    return st.owner;
 }
 
 const struct gfx_stats *gfx_stats(void) {
@@ -161,6 +183,9 @@ static int64_t put_text(uint32_t *dst, size_t stride, int32_t cx0, int32_t cy0, 
 
 static void canvas_release(struct kobj *o) {
     struct canvas *c = o->data;
+    if (c->dx1 > c->dx0) {
+        ndirty--;
+    }
     bank_uncharge(&c->ch);
     kfree(c->px);
     kfree(c);
@@ -292,12 +317,94 @@ const char *canvas_call(struct vm_task *t, struct cap_entry *e, uint8_t op, cons
         t->charge += len;
         return NULL;
     }
+    if (op == 6 && n == 1) {                    // Etappe 20b: dirty(adr) -> x, y, b, h (je 8 Bytes) des Geänderten
+        if (!vm_mem_range(t, a[0], 32)) {
+            return "dirty: Ziel liegt außerhalb des Programmspeichers";
+        }
+        *out = 0;
+        if (c->dx1 > c->dx0) {
+            int64_t v[4] = { c->dx0, c->dy0, c->dx1 - c->dx0, c->dy1 - c->dy0 };
+            memcpy(t->mem + a[0], v, sizeof v);
+            c->dx0 = c->dx1 = c->dy0 = c->dy1 = 0;
+            ndirty--;
+            *out = 32;
+        }
+        return NULL;
+    }
     if (op == 5 && n == 1) {                    // key(farbe)
         c->key = (int64_t)a[0] < 0 ? GFX_NONE_KEY : (uint32_t)a[0] & 0xFFFFFF;
         *out = 0;
         return NULL;
     }
     return "Leinwand kennt diese Operation nicht";
+}
+
+const char *canvas_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                         cap_handle *out) {
+    (void)a;
+    if (op == 0 && n == 0) {                    // Etappe 20b: terminal() — ein Terminal über dieser Leinwand
+        const char *err;
+        term_create(t, e, &err, out);
+        return err;                             // (Bank voll: leeres Handle, last_error)
+    }
+    return "Leinwand kennt diese Operation nicht";
+}
+
+/* ===== Für das Terminal (term.c) ============================================ */
+
+bool canvas_size(const struct kobj *o, uint32_t *w, uint32_t *h) {
+    if (o == NULL || o->type != KOBJ_CANVAS) {
+        return false;
+    }
+    const struct canvas *c = o->data;
+    *w = c->w;
+    *h = c->h;
+    return true;
+}
+
+void canvas_mark(struct kobj *o, int32_t x, int32_t y, int32_t w, int32_t h) {
+    struct canvas *c = o->data;
+    int32_t x0, y0, x1, y1;
+    if (!clip(x, y, w, h, 0, 0, c->w, c->h, &x0, &y0, &x1, &y1)) {
+        return;
+    }
+    marks++;
+    if (c->dx1 <= c->dx0) {
+        c->dx0 = x0; c->dy0 = y0; c->dx1 = x1; c->dy1 = y1;
+        ndirty++;
+        return;
+    }
+    if (x0 < c->dx0) c->dx0 = x0;
+    if (y0 < c->dy0) c->dy0 = y0;
+    if (x1 > c->dx1) c->dx1 = x1;
+    if (y1 > c->dy1) c->dy1 = y1;
+}
+
+void canvas_fill_rect(struct kobj *o, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb) {
+    struct canvas *c = o->data;
+    int32_t x0, y0, x1, y1;
+    if (!clip(x, y, w, h, 0, 0, c->w, c->h, &x0, &y0, &x1, &y1)) {
+        return;
+    }
+    for (int32_t yy = y0; yy < y1; yy++) {
+        uint32_t *line = c->px + (size_t)yy * c->w;
+        for (int32_t xx = x0; xx < x1; xx++) {
+            line[xx] = rgb;
+        }
+    }
+}
+
+void canvas_glyph(struct kobj *o, int32_t x, int32_t y, uint32_t cp, uint32_t fg, uint32_t bg) {
+    struct canvas *c = o->data;
+    uint8_t s[4];
+    size_t n = 0;
+    if (cp < 0x80) {
+        s[n++] = (uint8_t)cp;
+    } else {
+        s[n++] = (uint8_t)(0xC0 | (cp >> 6));       // (die Schrift kennt ohnehin nur bis U+00FF)
+        s[n++] = (uint8_t)(0x80 | (cp & 0x3F));
+    }
+    (void)put_text(c->px, c->w, 0, 0, (int32_t)c->w, (int32_t)c->h, x, y, s, n, fg, bg, true);
 }
 
 /* ===== Bildschirm ============================================================ */
@@ -313,6 +420,8 @@ static bool owner_alive(void) {
 void gfx_task_ended(int id) {
     if (id != 0 && st.owner == id) {
         st.owner = 0;
+        term_set_log(NULL);         // Etappe 20b: das Protokoll-Fenster gehörte dem Desktop
+        term_orphan_main();         // ... und das Shell-Fenster zeigt niemand mehr: Ausgabe an die Konsole
         console_suspend(false);     // der Desktop ist weg: die Konsole zeigt wieder ihren Text
         TRACE(TC_DEV, "Bildschirm: Task %lu ist zu Ende — die Konsole zeichnet wieder", (uint64_t)id);
     }
@@ -405,6 +514,30 @@ const char *screen_call(struct vm_task *t, struct cap_entry *e, uint8_t op, cons
         *out = (uint64_t)put_text(scr.back, scr.w, scr.cx0, scr.cy0, scr.cx1, scr.cy1, (int64_t)a[0], (int64_t)a[1],
                                   t->mem + a[2], len, to_fb((uint32_t)a[4]), to_fb((uint32_t)a[5]), (int64_t)a[5] >= 0);
         t->charge += len;
+        return NULL;
+    }
+    if (op == 8 && n == 1) {                    // Etappe 20b: log(platz) — Kernel-Meldungen in dieses Terminal
+        if (st.owner == 0 || st.owner != caller_id(t)) {
+            *out = (uint64_t)-1;
+            return NULL;
+        }
+        if ((int64_t)a[0] < 0) {
+            term_set_log(NULL);
+            *out = 0;
+            return NULL;
+        }
+        struct cap_entry *te;
+        const char *err = a[0] < CAP_SLOTS ? cap_lookup(&t->caps, cap_from_slot(&t->caps, (uint32_t)a[0]), 0, &te)
+                                           : "log: diesen Platz gibt es nicht";
+        if (err != NULL) {
+            return err;
+        }
+        if (!term_is(te->obj)) {
+            return "log: das ist kein Terminal";
+        }
+        kobj_get(te->obj);
+        term_set_log(te->obj);
+        *out = 0;
         return NULL;
     }
     if (op == 7 && n == 4) {                    // show(x, y, b, h)

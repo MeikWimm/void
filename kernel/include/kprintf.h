@@ -20,6 +20,7 @@ int kvprintf(const char *fmt, va_list ap);
 
 /* Genau n Bytes ausgeben (dürfen '\0' enthalten), z. B. Text aus einem VM-Programm. */
 void kwrite(const char *s, size_t n);
+void kwrite_serial(const char *s, size_t n);    // Etappe 20b: nur seriell (Spiegel des Haupt-Terminals)
 
 __attribute__((format(printf, 3, 4)))
 int ksnprintf(char *buf, size_t size, const char *fmt, ...);

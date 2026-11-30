@@ -48,6 +48,7 @@ enum kobj_type {
     KOBJ_CANVAS,        // Etappe 20: Leinwand — eine Pixelfläche, aus der Bank des Erzeugers (gfx.h)
     KOBJ_SCREEN,        // Etappe 20: der Bildschirm — nur der Fenster-Dienst (gfx.h)
     KOBJ_POINTER,       // Etappe 20: der Zeiger (Maus, virtio-tablet) — nur der Fenster-Dienst (mouse.h)
+    KOBJ_KEYBOARD,      // Etappe 20b: die Tastatur — wer sie übernimmt, bekommt jede Taste (input.h)
     KOBJ_TYPE_COUNT,
 };
 

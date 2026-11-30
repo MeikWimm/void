@@ -1,0 +1,37 @@
+// kunstterminal — versucht, was ein Job nicht darf (Etappe 20b, Funde aus dem Review).
+//
+//  1. Ein eigenes Terminal, dessen Leinwand nur noch am Terminal hängt — früher scheiterte daran jede
+//     Sicherung der Welt.
+//  2. In die Konsole der Shell tippen (term_push) — das darf nur, wer die Tastatur hat (der Desktop).
+//  3. Mit +lesen: die Konsole auf das eigene Terminal umleiten (console_to) — das darf nur die erste Shell.
+//     Klappte es, käme danach keine Eingabe mehr bei der Shell an.
+// Ohne +lesen wartet es danach 20 s (Zeit zum Sichern).
+
+import "std.vl";
+
+buf zeile[80];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let l: handle = canvas(160, 64);
+    let t: handle = terminal(l);
+    drop(l);                            // die Leinwand hängt nur noch am Terminal
+    if is_none(t) {
+        print(con, "kunstterminal: kein Terminal\n");
+        return 1;
+    }
+    write(t, "hallo, niemand sieht mich\n");
+    let r: int = term_push(con, 'x');
+    let n: int = copy(zeile[..], "kunstterminal: term_push in die Shell -> ");
+    n += fmt_int(zeile[n..], r);
+    n += copy(zeile[n..], "\n");
+    write_bytes(con, zeile, n);
+    if (rights(con) & R_READ) != 0 {
+        console_to(con, t);             // (wird abgelehnt: kein Abbruch, einfach nichts)
+        print(con, "kunstterminal: console_to versucht\n");
+        return 0;
+    }
+    sleep(uhr, 20000);
+    return 0;
+}

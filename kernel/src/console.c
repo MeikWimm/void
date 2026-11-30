@@ -124,7 +124,7 @@ static void clear_row(size_t row) {
 }
 
 /* Typografische Zeichen außerhalb des Fonts durch ASCII-Verwandte ersetzen. */
-static uint32_t fallback(uint32_t cp) {
+uint32_t console_fallback(uint32_t cp) {
     switch (cp) {
     case 0x2010: case 0x2011: case 0x2012:
     case 0x2013: case 0x2014: case 0x2212: return '-';   // Bindestriche, Gedankenstriche, Minus
@@ -140,7 +140,7 @@ static uint32_t fallback(uint32_t cp) {
 
 static void draw_glyph(uint32_t cp, size_t col, size_t row) {
     if (cp < FONT_FIRST || cp > FONT_LAST) {
-        cp = fallback(cp);
+        cp = console_fallback(cp);
     }
     const uint8_t *glyph = font_glyphs[cp - FONT_FIRST];
     uint32_t fg = fg_pixel(), bg = bg_pixel();
@@ -306,6 +306,14 @@ bool console_use_shadow(void) {
     con.shadow = buf;
     con.stats.shadow_bytes = bytes;
     return true;
+}
+
+uint32_t console_palette(int idx) {
+    return idx < 0 || idx >= 16 ? DEFAULT_BG_RGB : palette[idx];
+}
+
+uint32_t console_default_bg(void) {
+    return DEFAULT_BG_RGB;
 }
 
 bool console_suspend(bool on) {

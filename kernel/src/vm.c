@@ -16,6 +16,7 @@
 #include "bank.h"
 #include "nic.h"
 #include "gfx.h"
+#include "term.h"
 #include "mouse.h"
 #include "serial.h"
 #include "timer.h"
@@ -620,7 +621,20 @@ static int utf8_len(const uint8_t *s, uint64_t left) {
     return len;
 }
 
-static void console_write_untrusted(struct vm_task *t, const uint8_t *s, uint64_t n) {
+/* Etappe 20b: wohin der gefilterte Text geht — Kernel-Konsole (term NULL) oder ein Terminal; das
+   Haupt-Terminal zusätzlich über die serielle Schnittstelle */
+static void sink(struct kobj *term, const char *buf, size_t k) {
+    if (term == NULL || term_to_console(term)) {
+        kwrite(buf, k);
+        return;
+    }
+    term_write(term, buf, k);
+    if (term == term_main()) {
+        kwrite_serial(buf, k);
+    }
+}
+
+static void console_write_untrusted(struct vm_task *t, struct kobj *term, const uint8_t *s, uint64_t n) {
     char buf[64];
     size_t k = 0;
     uint64_t i = 0;
@@ -650,7 +664,7 @@ static void console_write_untrusted(struct vm_task *t, const uint8_t *s, uint64_
     while (i < n) {
         uint8_t c = s[i];
         if (k + 4 > sizeof buf) {
-            kwrite(buf, k);
+            sink(term, buf, k);
             k = 0;
         }
         if (c < 0x80) {
@@ -675,7 +689,7 @@ static void console_write_untrusted(struct vm_task *t, const uint8_t *s, uint64_
         buf[k++] = '?';
         i++;
     }
-    kwrite(buf, k);
+    sink(term, buf, k);
 }
 
 static bool mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
@@ -700,11 +714,12 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
         case KOBJ_DISK:    return op == 0 ? 0 : RIGHTS_UNKNOWN;                        // slice (Rechte bleiben)
         case KOBJ_HLIST:   return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // get
         case KOBJ_BANK:    return op == 0 ? CAP_R_WRITE : RIGHTS_UNKNOWN;              // sub
+        case KOBJ_CANVAS:  return op == 0 ? CAP_R_WRITE : RIGHTS_UNKNOWN;              // terminal (Etappe 20b)
         default:           return RIGHTS_UNKNOWN;
         }
     }
     switch (type) {
-    case KOBJ_CONSOLE: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // write, getc
+    case KOBJ_CONSOLE: return op == 0 || (op >= 2 && op <= 4) ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // write, getc, push, redraw (Terminal), redirect (Konsole)
     case KOBJ_CLOCK:   return op <= 1 ? CAP_R_READ : RIGHTS_UNKNOWN;                           // now, sleep
     case KOBJ_CATALOG: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;                // count, name
     case KOBJ_TASK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // wait, status, kill
@@ -716,8 +731,9 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_HLIST:   return op == 0 ? 0 : RIGHTS_UNKNOWN;                                    // len
     case KOBJ_BANK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // limit, used, destroy
     case KOBJ_NIC:     return op == 0 ? 0 : op == 1 || op == 3 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // mac, recv, send, count
-    case KOBJ_CANVAS:  return op <= 1 ? 0 : op <= 5 ? CAP_R_WRITE : RIGHTS_UNKNOWN;     // width, height, fill, blit, text, key
-    case KOBJ_SCREEN:  return op <= 1 ? 0 : op <= 7 ? CAP_R_WRITE : RIGHTS_UNKNOWN;     // width, height, take ... show
+    case KOBJ_CANVAS:  return op <= 1 ? 0 : op <= 5 ? CAP_R_WRITE : op == 6 ? CAP_R_READ : RIGHTS_UNKNOWN;     // width, height, fill, blit, text, key, dirty
+    case KOBJ_KEYBOARD: return op == 1 ? CAP_R_READ : op == 0 || op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;    // take, recv, release
+    case KOBJ_SCREEN:  return op <= 1 ? 0 : op <= 8 ? CAP_R_WRITE : RIGHTS_UNKNOWN;     // width, height, take ... show, log
     case KOBJ_POINTER: return op == 0 ? CAP_R_READ : op == 1 ? 0 : RIGHTS_UNKNOWN;      // recv, present
     default:           return RIGHTS_UNKNOWN;
     }
@@ -739,6 +755,14 @@ static const char *lookup_for_op(struct vm_task *t, uint64_t h, bool callh, uint
 static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uint64_t *a, uint8_t n, uint64_t *out) {
     struct cap_entry *e;
     const char *err = lookup_for_op(t, h, false, op, &e);
+    if (err == CAP_ERR_REVOKED && op == 2 && n == 1) {
+        *out = (uint64_t)-1;    // Etappe 20b: term_push auf ein widerrufenes Terminal — wie try_send kein Abbruch
+        return NULL;            // (op 2 mit einem Argument gibt es nur beim Terminal: es ist eindeutig)
+    }
+    if (err == CAP_ERR_REVOKED && op == 6 && n == 1) {
+        *out = 0;               // ebenso canvas.dirty: der Fenster-Dienst fragt fremde Leinwände
+        return NULL;
+    }
     if (err != NULL) {
         return err;
     }
@@ -747,13 +771,56 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         if (op == 0 && n == 2) {            // write(adr, len)
             if (!mem_range(t, a[0], a[1])) return "write: Text liegt außerhalb des Programmspeichers";
             uint64_t len = a[1] < VM_WRITE_MAX ? a[1] : VM_WRITE_MAX;   // Rest: nächster Aufruf
-            console_write_untrusted(t, t->mem + a[0], len);
+            console_write_untrusted(t, term_is(e->obj) ? e->obj : NULL, t->mem + a[0], len);
             t->charge += len;       // Ausgabe kostet Budget: sonst flutet eine Schleife die Konsole
             *out = len;
             return NULL;
         }
+        if (term_is(e->obj)) {
+            return term_call(t, e, op, a, n, out);      // Etappe 20b: getc, push, redraw eines Terminals
+        }
+        if (op == 2 && n == 1) {
+            *out = (uint64_t)-1;            // push auf die Text-Konsole: es gibt nichts hineinzulegen (kein Abbruch —
+            return NULL;                    // der Desktop bekommt vielleicht eine Konsole statt eines Terminals)
+        }
+        if (op == 3 && n == 0) {
+            *out = 0;                       // redraw: die Text-Konsole malt sich selbst
+            return NULL;
+        }
+        if (op == 4 && n == 1) {            // Etappe 20b: redirect(platz) — die Konsole aufs Terminal umleiten
+            if (!(e->rights & CAP_R_READ)) return "Handle hat kein Leserecht";
+            // Nur die erste Shell (wer die Unterbrechung hat): sonst könnte ein Job mit +lesen Tastatur und
+            // serielle Eingabe für immer auf sein eigenes Terminal lenken (Review-Fund)
+            bool holds_intr = false;
+            for (uint32_t s = 0; s < CAP_SLOTS; s++) {
+                holds_intr |= t->caps.e[s].obj == kobj_interrupt();
+            }
+            if (!holds_intr) {
+                *out = (uint64_t)-1;
+                return NULL;
+            }
+            if ((int64_t)a[0] < 0) {
+                term_set_main(NULL);        // zurück: Ein- und Ausgabe wieder an der Text-Konsole
+                *out = 0;
+                return NULL;
+            }
+            struct cap_entry *te;
+            const char *err = a[0] < CAP_SLOTS ? cap_lookup(&t->caps, cap_from_slot(&t->caps, (uint32_t)a[0]), 0, &te)
+                                               : "redirect: diesen Platz gibt es nicht";
+            if (err != NULL) {
+                return err;
+            }
+            if (!term_is(te->obj)) {
+                return "redirect: das ist kein Terminal";
+            }
+            kobj_get(te->obj);
+            term_set_main(te->obj);
+            *out = 0;
+            return NULL;
+        }
         if (op == 1 && n == 0) {            // getc() — wartet auf eine Taste
             if (!irq_enabled()) return "getc: Interrupts sind aus — es käme nie eine Taste";
+            t->block_obj = NULL;            // (Etappe 20b: NULL = die Tastatur, sonst ein Terminal)
             int32_t c = input_getc();
             if (c < 0) {
                 t->block = BLOCK_KEY;       // schlafen legen; der Scheduler weckt bei einer Taste
@@ -805,6 +872,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return screen_call(t, e, op, a, n, out);
     case KOBJ_POINTER:
         return mouse_call(t, e, op, a, n, out);
+    case KOBJ_KEYBOARD:
+        return kbd_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -1088,6 +1157,7 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
                     why = e->obj->type == KOBJ_DISK  ? disk_callh(t, e, im[0], args, n, &out)
                         : e->obj->type == KOBJ_HLIST ? hlist_callh(t, e, im[0], args, n, &out)
                         : e->obj->type == KOBJ_BANK  ? bank_callh(t, e, im[0], args, n, &out)
+                        : e->obj->type == KOBJ_CANVAS ? canvas_callh(t, e, im[0], args, n, &out)
                                                      : kobj_callh(t, e, im[0], args, n, &out);
                 }
             }

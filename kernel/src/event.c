@@ -2,6 +2,7 @@
 #include "ckpt.h"
 #include "chan.h"
 #include "kstring.h"
+#include "gfx.h"
 #include "task.h"
 #include "trace.h"
 
@@ -26,8 +27,8 @@ static int          intr_owner;     // ID des Tasks, der gebunden hat
 static struct event_stats st;
 
 /* Etappe 20: alle Geräte-Quellen, in fester Reihenfolge (so stehen sie auch in der Sicherung) */
-extern struct ev_source nic_source, mouse_source, screen_source;
-static struct ev_source *const sources[] = { &nic_source, &mouse_source, &screen_source };
+extern struct ev_source nic_source, mouse_source, screen_source, canvas_source, kbd_source;
+static struct ev_source *const sources[] = { &nic_source, &mouse_source, &screen_source, &canvas_source, &kbd_source };
 #define NSOURCES (sizeof sources / sizeof sources[0])
 
 static struct ev_source *source_of(enum kobj_type type) {
@@ -215,6 +216,13 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
     }
     default: {                                      // Etappe 19/20: ein Gerät (übernimmt die Verweise)
         struct ev_source *s = source_of(src->obj->type);
+        int id = t->owner ? ((struct task *)t->owner)->id : 0;
+        if (src->obj->type == KOBJ_CANVAS && (id == 0 || gfx_owner() != id)) {
+            // "Eine Leinwand hat sich geändert" gibt es nur einmal — binden darf es nur, wer den Bildschirm
+            // hat (sonst nähme jedes Programm dem Desktop die Meldung weg, Review-Fund)
+            cap_ref_release(&ref);
+            return "notify: auf Leinwände nur, wer den Bildschirm übernommen hat";
+        }
         struct cap_ref old = s->bind;
         s->bind = ref;
         cap_ref_release(&old);

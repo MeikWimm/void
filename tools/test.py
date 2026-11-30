@@ -81,7 +81,8 @@ class Vm:
     """Ein laufendes void in QEMU. COM1 = stdin/stdout, COM2 = Datei, Monitor = Unix-Socket."""
 
     def __init__(self, iso, uefi=False, mem="256M", disk="fresh", net=None, tablet=False):
-        """disk: "fresh" = neue, leere 8-MiB-Platte; None = keine; sonst Pfad eines Abbilds.
+        """disk: "fresh" = neue, leere 64-MiB-Platte (wie make run; seit Etappe 20b — die Shell-Leinwand braucht
+        Platz in der Wurzel-Bank); None = keine; sonst Pfad eines Abbilds.
         net (Etappe 19): None = keine Netzkarte; "user" = QEMUs eingebautes Netz (Gateway 10.0.2.2),
         UDP-Port self.udp_port des Rechners -> Port 7 im Gast; ("dgram", peer) = die Rahmen gehen als
         UDP-Pakete an einen Partner im Test (peer: ein Peer-Objekt, siehe EthPeer)."""
@@ -99,6 +100,7 @@ class Vm:
         # Etappe 14: Platte (virtio-blk, nur die moderne Schnittstelle)
         self.disk = None
         if disk in ("fresh", "fresh8"):
+            # "fresh8": die alte 8-MiB-Platte — für Tests, die mit ihrer Aufteilung rechnen (Sektornummern)
             self.disk = os.path.join(self.tmp, "disk.img")
             with open(self.disk, "wb") as f:
                 f.truncate((8 if disk == "fresh8" else 64) << 20)
@@ -484,7 +486,7 @@ def t_shell(vm):
     boot_to_shell(vm)
     vm.pos = len(vm.text())
     t = out(vm, "hilfe")
-    if "run NAME" not in t or "desktop [ende]" not in t:
+    if "run NAME" not in t or "desktop [ende|protokoll]" not in t:
         raise Failed("hilfe zeigt run nicht")
     before = len(vm.text())
     vm.line("ls")
@@ -541,7 +543,7 @@ def t_shell(vm):
     vm.expect_not(NO_CRASH)
 
 
-@test("step", "step=1")
+@test("step", "step=1 text=1")
 def t_step(vm):
     """Schritt-für-Schritt-Modus: jede Seite erscheint, Enter blättert weiter."""
     m = vm.expect(r"Schritt 1/(\d+)", 60)
@@ -561,7 +563,7 @@ def t_step(vm):
     vm.expect_not(NO_CRASH)
 
 
-@test("screen", "")
+@test("screen", "text=1")
 def t_screen(vm):
     """Der Bildschirm (Schattenbild -> Framebuffer) zeigt dasselbe wie die serielle Konsole."""
     boot_to_shell(vm)
@@ -588,7 +590,7 @@ def t_grenzen(vm):
                  r"-> leeres Handle: Handle-Tabelle ist voll",
                  r"(\d+) Programme waren gleichzeitig offen",
                  r"-> leeres Handle: alle Task-Plätze belegt \(höchstens 16 Tasks\)",
-                 r"13 Tasks laufen gleichzeitig",       # 16 Plätze: Shell, Ablage (Etappe 18), grenzen
+                 r"12 Tasks laufen gleichzeitig",       # 16 Plätze: Shell, Ablage, Desktop (Etappe 20b), grenzen
                  r"wieder Platz: ein neuer Task lief",
                  r"\[grenzen beendet, Exit-Code 0"):
         if not re.search(want, t):
@@ -2030,6 +2032,29 @@ def t_welt_frist(vm):
         vm2.close()
 
 
+@test("desktop-klein", "", disk="fresh8")
+def t_desktop_klein(vm):
+    """Etappe 20b (Test-Fund): auf einer 8-MiB-Platte passt das Shell-Fenster nicht — dann ganz ohne Desktop."""
+    boot_to_shell(vm)
+    if "kein Platz für das Shell-Fenster — ohne Desktop" not in vm.text():
+        raise Failed("kein Rückfall auf die Text-Konsole")
+    vm.line("echo Text wie früher")
+    check_screen(vm, 2)                 # die Shell steht wieder auf dem ganzen Bildschirm
+    vm.expect_not(NO_CRASH)
+
+
+@test("umleiten", "text=1")
+def t_umleiten(vm):
+    """Etappe 20b (Review-Fund): ein Job mit +lesen kann die Konsole nicht auf sein Terminal umleiten."""
+    boot_to_shell(vm)
+    t = out(vm, "run kunstterminal +lesen", timeout=30)
+    if "term_push in die Shell -> -1" not in t or "console_to versucht" not in t:
+        raise Failed("kunstterminal: %r" % t[-400:])
+    if "\nnoch da\n" not in out(vm, "echo noch da", timeout=20):
+        raise Failed("nach dem Versuch kommt keine Eingabe mehr bei der Shell an")
+    vm.expect_not(NO_CRASH)
+
+
 @test("netz-partner", "", net="dgram")
 def t_netz_partner(vm):
     """Etappe 19: ein Partner aus rohen Rahmen — ARP, ping, unerreichbar, UDP-Prüfsummen, Fuzzing."""
@@ -2179,16 +2204,20 @@ def t_desktop(vm):
                  "leinwand: das Kind wollte ohne Schreibrecht malen — abgebrochen", "Zeiger       virtio-tablet"]:
         if want not in t:
             raise Failed("Start: %r fehlt" % want)
-    if "malen: kein Desktop" not in out(vm, "run malen +fenster", timeout=30) and \
-            "+fenster: kein Desktop" not in vm.text():
-        raise Failed("+fenster ohne Desktop")
-    if "desktop: läuft auf 1280 × 800\n" not in out(vm, "desktop", timeout=30):
-        raise Failed("desktop startet nicht")
+    # Etappe 20b: der Desktop läuft schon beim Start, die Shell ist in ein Fenster gezogen
+    m = re.search(r'desktop: Fenster (\d+) "Shell" bei (\d+),(\d+) \((\d+) × (\d+)\)', t)
+    if "desktop: läuft auf 1280 × 800\n" not in t or not m:
+        raise Failed("kein Desktop beim Start, oder die Shell ist nicht im Fenster")
+    si, sx, sy, sb_, sh_ = map(int, m.groups())
     if "läuft schon" not in out(vm, "desktop"):
         raise Failed("desktop zweimal")
     time.sleep(0.5)
-    if pixel(vm, 5, 5) != th["HINTERGRUND"]:
-        raise Failed("Hintergrund des Desktops fehlt")
+    if pixel(vm, 5, 5) != th["HINTERGRUND"] or pixel(vm, sx + 100, sy - th["TITEL"] // 2) != th["TITEL_VORNE"]:
+        raise Failed("Hintergrund des Desktops oder das Shell-Fenster fehlt")
+    # Tastatur (PS/2, nicht seriell): sie geht an das vordere Fenster — die Shell
+    for k in ["e", "c", "h", "o", "spc", "t", "a", "s", "t", "e", "ret"]:
+        vm.monitor("sendkey " + k)
+    vm.expect(r"\ntaste\n", 20)
     i, x, y, b, h = open_window(vm, "run malen +fenster &", "malen")
     if pixel(vm, x + 10, y + 10) != 0xfaf7f0 or pixel(vm, x + 100, y - th["TITEL"] // 2) != th["TITEL_VORNE"]:
         raise Failed("das Fenster von malen ist nicht zu sehen")
@@ -2200,6 +2229,12 @@ def t_desktop(vm):
     time.sleep(0.5)
     if pixel(vm, x + 100, y + 55) != 0x2a1f3d:
         raise Failed("der Strich von malen fehlt")
+    # Jetzt liegt malen vorne: Tasten gehen dorthin (als Ereignis), NICHT in die Shell
+    for k in ["e", "c", "h", "o", "spc", "w", "e", "g", "ret"]:
+        vm.monitor("sendkey " + k)
+    time.sleep(1)
+    if "\nweg\n" in vm.text():
+        raise Failed("die Shell bekam Tasten, obwohl malen vorne lag")
     # ein zweites Fenster liegt vorne, malen wird inaktiv
     j, ux, uy, ub, uh = open_window(vm, "run uhr +fenster &", "uhr")
     time.sleep(1.2)
@@ -2243,12 +2278,24 @@ def t_desktop(vm):
     jn = re.findall(r"\[(\d+)\] uhr", vm.text())
     vm.line("kill %s" % jn[-1])
     vm.expect(r"desktop: Fenster %d geschlossen" % k, 20)
+    # Review-Funde 20b: ein Job tippt nicht in die Shell; ein Terminal, dessen Leinwand nur an ihm hängt,
+    # lässt die Sicherung nicht scheitern
+    start = len(vm.text())
+    vm.line("run kunstterminal &")
+    for _ in range(300):                # die Zeile kann vor oder nach dem nächsten Prompt kommen
+        if "kunstterminal: term_push in die Shell -> -1" in vm.text()[start:]:
+            break
+        time.sleep(0.1)
+    else:
+        raise Failed("kunstterminal: term_push in die Shell lieferte nicht -1")
+    if not re.search(r"gesichert: Sicherung Nr\. \d+\n", vm.line("sichern", timeout=60)):
+        raise Failed("sichern scheitert mit einem Terminal, dessen Leinwand nur an ihm hängt")
     # Test-Funde: ein Programm, das flutet, sperrt die anderen nicht aus — und endet ohne Abbruch, wenn
     # der Desktop währenddessen beendet wird
     vm.line("run fensterlast +fenster &")
     vm.expect(r"fensterlast: flutet den Desktop", 30)
     open_window(vm, "run uhr +fenster &", "uhr")
-    if "Desktop-Zugang" not in out(vm, "rechte") or not re.search(r"Desktop: \d+ von 512 KiB", out(vm, "speicher")):
+    if "Desktop-Zugang" not in out(vm, "rechte") or not re.search(r"Desktop: \d+ von 1024 KiB", out(vm, "speicher")):
         raise Failed("rechte/speicher zeigen den Desktop nicht")
     if "Desktop beendet" not in out(vm, "desktop ende"):
         raise Failed("desktop ende")
@@ -2264,7 +2311,7 @@ def t_desktop_ohne_maus(vm):
     """Etappe 20: ohne Zeiger läuft der Desktop trotzdem; Fenster erscheinen."""
     th = theme()
     boot_to_shell(vm)
-    if "desktop: läuft auf 1280 × 800 (ohne Maus)" not in out(vm, "desktop", timeout=30):
+    if "desktop: läuft auf 1280 × 800 (ohne Maus)" not in vm.text():
         raise Failed("desktop ohne Maus")
     i, x, y, b, h = open_window(vm, "run uhr +fenster &", "uhr")
     if pixel(vm, x + b // 2, y - th["TITEL"] // 2) != th["TITEL_VORNE"]:

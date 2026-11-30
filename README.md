@@ -78,17 +78,20 @@ void> sende 10.0.2.2:6000 hallo        # an Port 6000 des Rechners (z. B. nc -u 
 ```
 
 Seit Etappe 20 hat `make run` auch einen **Zeiger** (virtio-tablet: absolute Koordinaten, QEMU fängt
-die Maus nicht ein). Im QEMU-Fenster:
+die Maus nicht ein).
+
+Seit Etappe 20b startet void gleich mit dem Desktop, und die Shell läuft in einem Fenster (Tippen im
+QEMU-Fenster geht an das Fenster, das vorne liegt; das Terminal, in dem `make run` läuft, schreibt immer
+in die Shell):
 
 ```sh
-void> desktop                  # der Fenster-Dienst übernimmt den Bildschirm
 void> run malen +fenster &     # links gedrückt malen, rechts leeren, Titelleiste ziehen, x schließt
 void> run uhr +fenster &
-void> desktop ende             # zurück zur Text-Konsole
+void> desktop ende             # zurück zur Text-Konsole (desktop startet ihn wieder)
 ```
 
-Die Shell bleibt solange im Terminal bedienbar, in dem `make run` läuft (Etappe 20b holt sie in ein
-Fenster). Ein anderes Aussehen: `programs/lib/aussehen.vl` ändern oder in `programs/desktop.vl` den
+Kernel-Meldungen stehen im Fenster „Protokoll“. Der Boot-Eintrag **void (nur Text, ohne Desktop)**
+(`text=1`) startet wie früher nur die Text-Shell. Ein anderes Aussehen: `programs/lib/aussehen.vl` ändern oder in `programs/desktop.vl` den
 Import auf `aussehen_hell.vl` umstellen, dann `make run`.
 
 Seit Etappe 15 überlebt die **ganze Welt** einen Neustart: der Kernel sichert alle 30 Sekunden
@@ -130,7 +133,7 @@ QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
 | `rechte` | welche Handles die Shell selbst hat |
 | `platte`, `sichern`, `speicher` | Plattengröße; die Welt jetzt sichern; was die Speicherbänke belegen |
 | `ablage [PFAD]`, `leg PFAD TEXT`, `lies PFAD`, `weg PFAD` | Etappe 18: was in einer Schublade liegt; Text ablegen (Schubladen auf dem Weg werden angelegt, z. B. `leg briefe/gruss Hallo`); zeigen; entfernen (Schubladen nur leer) |
-| `desktop`, `desktop ende` | Etappe 20: Fenster-Dienst starten (übernimmt Bildschirm und Maus) bzw. beenden (die Text-Konsole kommt zurück) |
+| `desktop`, `desktop ende`, `desktop protokoll` | Etappe 20: Fenster-Dienst starten (seit 20b schon beim Start) bzw. beenden — die Shell zieht zurück in die Text-Konsole; das ausgeblendete Protokoll-Fenster zurückholen |
 | `netz`, `ping ADRESSE [N]`, `sende ADRESSE:PORT TEXT` | Etappe 19: Adresse und Zähler des Netz-Dienstes; N Echo-Anfragen (Standard 3); ein UDP-Datagramm schicken und 1 s auf eine Antwort warten |
 | `zeit`, `echo TEXT`, `ende` | Zeit seit dem Start; Text ausgeben; Shell (und Welt) beenden |
 | Strg+C | bricht den Vordergrund-Job ab |
@@ -198,7 +201,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 18 | Ablage: ein Dienst als VL-Programm (`programs/ablage.vl`), der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt. Dazu Marken an Sendeenden (`sender(rx, marke)`, `badge`) und `try_send` | ✅ |
 | 19 | Netz: virtio-net als Capability (der Kernel kennt nur Ethernet-Rahmen; `notify` meldet "Rahmen da"), ARP/IPv4/ICMP/UDP als VL-Programm (`programs/netz.vl`), Zugänge und Ports als Sendeenden mit Marke (`+netz=PORT`), `ping`, `sende`, UDP-Echo `widerhall` vom Rechner aus; dazu `recv_for` (recv mit Frist) | ✅ |
 | 20a | Grafik: Leinwände als Capability (Pixelflächen aus der eigenen Bank), der Bildschirm (nur einer übernimmt ihn, die Text-Konsole hält solange an), Zeiger über virtio-tablet; Fenster-Dienst `desktop.vl` (Fenster ziehen, nach vorn, schließen; Maus nur fürs vordere), `malen`, `uhr`; das ganze Aussehen in `programs/lib/aussehen.vl` | ✅ |
-| 20b | Terminal als Objekt, die Shell im Fenster, Tastatur nur fürs vordere Fenster, Protokoll-Fenster für Kernel-Meldungen, Desktop als Standard (`text=1` für reine Text-Shell) | geplant |
+| 20b | Terminal als Objekt (eine Konsole auf einer Leinwand), die Shell im Fenster (seriell gespiegelt), Tastatur als Capability — nur das vordere Fenster bekommt Tasten —, Protokoll-Fenster für Kernel-Meldungen, Desktop als Standard (Boot-Eintrag „nur Text“ = `text=1`); `make run` warnt vor einer zu kleinen Platte | ✅ |
 
 ## Aufbau
 
@@ -397,4 +400,14 @@ nachvollziehen oder ändern kann.
 | 20 | Pro Marke höchstens die halbe Schlange eines Kanals (4 von 8 Plätzen) | ein Dienst bekommt von vielen über EINEN Kanal; wer ohne Pause sendet, nahm sonst jeden frei werdenden Platz, und z. B. kein anderes Programm bekam mehr ein Fenster (Test-Fund). Gilt für Ablage und Netz-Dienst genauso |
 | 20 | `fenster.vl` sendet nur mit `try_send` (ein neues Fenster: höchstens 3 s lang wiederholt); Fenster sind mindestens `aus.MIN_B` breit, Rahmen und Titel werden am eigenen Fenster abgeschnitten, Steuerzeichen im Titel werden `?`, ein Fenster lässt sich nicht ganz aus dem Bild ziehen | wird der Desktop beendet, während ein Programm blockierend sendet, bräche es sonst ab; zu schmale Fenster ließen sich nicht schließen und malten daneben (Test-Funde) |
 | 20 | Geräte-Ereignisse (Netzkarte, Zeiger, Bildschirm) laufen über eine gemeinsame "Ereignisquelle" in event.c | eine Bindung pro Quelle, eine Nachricht unterwegs, Widerruf und Sicherung an einer Stelle — Etappe 19 hatte das nur für die Netzkarte |
+| 20b | Ein Terminal ist für Programme eine Konsole (Typ 1): `write` und `getc` gehen unverändert; dahinter eine Leinwand und ein Zeichengitter | Shell und alle Programme laufen ohne Änderung im Fenster. Das Gitter wird gesichert (die Leinwand nicht) — nach dem Laden malt `term_redraw` das Fenster neu |
+| 20b | Das Haupt-Terminal (die Shell im Fenster) ist seriell gespiegelt: seine Ausgabe geht auch über COM1, serielle Eingabe landet in ihm | das Terminal von `make run` bleibt eine Shell, und `make test` tippt und liest wie bisher — unabhängig davon, welches Fenster vorne liegt |
+| 20b | Die Tastatur ist eine Capability; der Desktop übernimmt sie und gibt Tasten nur dem vorderen Fenster — einem Terminal-Fenster in die Eingabe (er hat das Terminal nur mit Schreibrecht), sonst als Ereignis. In ein Terminal tippen (`term_push`) darf nur, wer die Tastatur hat; die Konsole umleiten (`console_to`) nur, wer die Unterbrechung hat (die erste Shell) | sonst könnte jeder Job, der ins Shell-Fenster schreiben darf, der Shell Befehle unterschieben, und ein Job mit `+lesen` Tastatur und serielle Eingabe für immer auf sein eigenes Terminal lenken (Review-Funde). So kann kein Programm mitlesen, was in ein anderes Fenster getippt wird, und Strg+C ins Shell-Fenster ist das Strg+C der Shell (eins in `malen` nicht) |
+| 20b | Kernel-Meldungen (kprintf) gehen, solange der Desktop läuft, auch in sein Protokoll-Fenster (`screen_log`); die Text-Konsole hält an, sammelt aber weiter | so übermalt nichts den Desktop, und nichts geht verloren — nach `desktop ende` steht alles in der Konsole |
+| 20b | Gibt die Shell ihr Terminal auf (`desktop ende`), leitet der Kernel, was Jobs noch hineinschreiben, an die Text-Konsole weiter | ihre Ausgabe sähe sonst niemand mehr (Fund beim Test) |
+| 20b | `term_push` und `canvas_dirty` auf widerrufene Handles liefern -1/0 statt abzubrechen | der Desktop legt Tasten in fremde Terminals und fragt fremde Leinwände ab — wie bei `try_send` darf ein Widerruf im falschen Moment ihn nicht abbrechen lassen. (Operation 2 mit einem Argument gibt es nur beim Terminal, 6 mit einem nur bei der Leinwand: der Kernel erkennt sie auch am Grabstein) |
+| 20b | Tests laufen auf 64-MiB-Platten wie `make run`; nur die, die mit Sektornummern der alten Aufteilung rechnen, auf 8 MiB | die Leinwand des Shell-Fensters (800 × 480 Pixel) braucht Platz in der Wurzel-Bank. Auf einer 8-MiB-Platte bleibt die Shell deshalb in der Text-Konsole; `make run` weist darauf hin |
+| 20b | Ein Terminal nur auf einer eigenen Leinwand (nicht auf einer geliehenen); `terminal()` liefert sonst das leere Handle | das Terminal hält seine Leinwand selbst — am Widerruf vorbei malte es nach dem Widerruf weiter (Test-Fund) |
+| 20b | Passt das Shell-Fenster nicht in die Wurzel-Bank (kleine Platte), startet die Shell ganz ohne Desktop; `desktop protokoll` holt das Protokoll hinter die anderen Fenster, und es bekommt keine Tasten | sonst hätte der Desktop Bildschirm und Tastatur, und die Shell wäre unsichtbar; Tasten ins Protokoll gingen verloren (Test-Funde) |
+| 20b | Bekannte Grenzen: ein Programm, das in seinem eigenen Terminal-Fenster auf eine Taste wartet, wartet nach `desktop ende` für immer (`kill` hilft); `text=1` wirkt nur auf eine frische Welt — eine geladene Sicherung behält ihren Desktop (oder dessen Fehlen) | ein Terminal weiß nicht, ob noch jemand hineintippen kann; und die Welt aus der Sicherung läuft weiter, wie sie war |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

@@ -14,6 +14,7 @@
 #include "disk.h"
 #include "ckpt.h"
 #include "gfx.h"
+#include "term.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -228,6 +229,7 @@ static void task_finish(struct task *t, enum task_state how) {
     }
     bank_uncharge(&t->ch);          // Etappe 17: sein Speicher geht an die Bank zurück
     gfx_task_ended(t->id);          // Etappe 20: gehörte ihm der Bildschirm, zeigt die Konsole wieder Text
+    kbd_task_ended(t->id);          // Etappe 20b: ... und die Tastatur geht wieder an die Konsole
     if (t->prog != NULL) {
         kobj_put(t->prog);
         t->prog = NULL;
@@ -604,7 +606,7 @@ bool task_live(int id) {
 
 static bool wakeable(struct task *t) {
     switch (t->vm->block) {
-    case BLOCK_KEY:  return input_available();
+    case BLOCK_KEY:  return t->vm->block_obj != NULL ? term_available(t->vm->block_obj) : input_available();
     case BLOCK_TIME: return timer_now_us() >= t->vm->block_until;
     case BLOCK_WAIT: {
         struct task *k = t->vm->block_obj->data;
@@ -918,7 +920,8 @@ void sched_run(int first) {
             // (liest niemand, bleiben die Zeichen im Ring, bis jemand liest — kein Grund wachzubleiben).
             bool key_wanted = false;
             for (int i = 0; i < MAX_TASKS; i++) {
-                key_wanted |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY;
+                key_wanted |= tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_KEY &&
+                              tasks[i].vm->block_obj == NULL;      // (ein Terminal füllt nur der Desktop)
             }
             kprintf_flush();        // was Interrupt-Handler eingereiht haben, jetzt ausgeben
             __asm__ volatile ("cli");
@@ -1277,7 +1280,8 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
     }
     // Worauf er wartet, muss zum Wartegrund passen (wakeable() verlässt sich darauf)
     const struct kobj *bo = v->block_obj;
-    if (bo != NULL && ((v->block == BLOCK_WAIT && bo->type != KOBJ_TASK) ||
+    if (bo != NULL && ((v->block == BLOCK_KEY && !term_is(bo)) ||       // Etappe 20b: getc auf einem Terminal
+                       (v->block == BLOCK_WAIT && bo->type != KOBJ_TASK) ||
                        (v->block == BLOCK_SEND && (bo->type != KOBJ_CHANNEL || !chan_is_tx(bo))) ||
                        (v->block == BLOCK_RECV && (bo->type != KOBJ_CHANNEL || chan_is_tx(bo))))) {
         ckpt_fail(r, "Wartezustand passt nicht zum Objekt");

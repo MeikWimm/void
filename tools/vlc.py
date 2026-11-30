@@ -721,6 +721,17 @@ BUILTINS = {
     "screen_show": (["handle", "int", "int", "int", "int"], "int"),
     "screen_draw": (["handle", "handle", "int", "int", "int", "int", "int", "int"], None),  # (s, l, x, y, sx, sy, b, h)
     "mouse_recv": (["handle", "ptr", "int"], "int"),   # ältestes Zeiger-Ereignis: x, y, Tasten, Rad (je 8 Bytes) -> 32 / 0
+    # Etappe 20b: Terminals, Tastatur, Protokoll
+    "terminal": (["handle"], "handle"),         # terminal(l): ein Terminal (eine Konsole) über der Leinwand l
+    "term_push": (["handle", "int"], "int"),    # ein Zeichen in die Eingabe eines Terminals -> 0, -1 voll
+    "term_redraw": (["handle"], None),          # das Terminal malt seine Leinwand neu (nach dem Laden)
+    "canvas_dirty": (["handle", "ptr"], "int"), # was der Kernel auf der Leinwand geändert hat: x, y, b, h -> 32 / 0
+    "console_to": (["handle", "handle"], None), # console_to(konsole, terminal): Haupt-Terminal (serielle Ein-/Ausgabe)
+    "console_back": (["handle"], None),         # ... und zurück an die Text-Konsole
+    "screen_log": (["handle", "handle"], None), # screen_log(s, terminal): Kernel-Meldungen auch dorthin
+    "kbd_take": (["handle"], "int"),            # Tastatur übernehmen -> 0, -1
+    "kbd_recv": (["handle"], "int"),            # nächstes Zeichen, -1 = keins
+    "kbd_release": (["handle"], None),
 }
 BUILTIN_CODE = {
     "write": ["cap.call write 2", "drop"], "write_bytes": ["cap.call write 2", "drop"],
@@ -755,6 +766,11 @@ BUILTIN_CODE = {
     "screen_release": ["cap.call 3 0"], "screen_clip": ["cap.call 4 4", "drop"], "screen_fill": ["cap.call 5 5", "drop"],
     "screen_text": ["cap.call 6 6"], "screen_show": ["cap.call 7 4"], "screen_draw": ["gfx.draw"],
     "mouse_recv": ["cap.call 0 2"],
+    "terminal": ["cap.callh 0 0"], "term_push": ["cap.call 2 1"], "term_redraw": ["cap.call 3 0", "drop"],
+    "canvas_dirty": ["cap.call 6 1"], "console_to": ["cap.slot", "cap.call 4 1", "drop"],
+    "console_back": ["push 0", "push 1", "sub", "cap.call 4 1", "drop"],
+    "screen_log": ["cap.slot", "cap.call 8 1", "drop"],
+    "kbd_take": ["cap.call 0 0"], "kbd_recv": ["cap.call 1 0"], "kbd_release": ["cap.call 2 0", "drop"],
 }
 # Welche Art von Objekt erwartet eine eingebaute Funktion als erstes Argument? (T_* von unten)
 # Nur für cap.call: dort bedeutet dieselbe Operationsnummer bei jedem Objekttyp etwas anderes (hlen auf
@@ -775,12 +791,14 @@ BUILTIN_KIND = {
     "canvas_w": 15, "canvas_h": 15, "fill": 15, "blit": 15, "draw_text": 15, "canvas_key": 15,
     "screen_w": 16, "screen_h": 16, "screen_take": 16, "screen_release": 16, "screen_clip": 16, "screen_fill": 16,
     "screen_text": 16, "screen_show": 16, "mouse_recv": 17,
+    "term_push": 1, "term_redraw": 1, "canvas_dirty": 15, "console_to": 1, "console_back": 1, "screen_log": 16,
+    "kbd_take": 18, "kbd_recv": 18, "kbd_release": 18,
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
                   "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "T_HLIST": 12, "T_BANK": 13,
-                  "T_NIC": 14, "T_CANVAS": 15, "T_SCREEN": 16, "T_POINTER": 17, "SECTOR": 512, "PAGE": 4096}
+                  "T_NIC": 14, "T_CANVAS": 15, "T_SCREEN": 16, "T_POINTER": 17, "T_KEYBOARD": 18, "SECTOR": 512, "PAGE": 4096}
 
 # Trap-Gründe (kernel/src/vm.c): 1 Puffer, 2 abort, 3 Text, 4 Feld/Ausschnitt, 5 Bereich a..b
 TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE, TRAP_KIND = 1, 3, 4, 5, 6
@@ -2061,6 +2079,12 @@ class Compiler:
                     t = self.temp()
                     self.emit("local.tee " + t, "push %d" % room, "gt_u",
                               "if", "trap %d" % TRAP_BUF, "end", "local.get " + t)
+        if name == "canvas_dirty":
+            # schreibt immer 32 Bytes (x, y, b, h) — ist das Ziel ein Puffer, muss er so groß sein (Review-Fund)
+            bs = self.buf_sym(e.args[1])
+            size = bs.node.size if bs is not None else getattr(e.args[1], "place_size", None)
+            if size is not None and size < 32:
+                self.err(e.args[1].tok, "canvas_dirty schreibt 32 Bytes, der Puffer hat nur %d" % size)
         self.emit(*BUILTIN_CODE[name])
         return PRIMS[ret] if ret else None
 

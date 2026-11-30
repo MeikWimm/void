@@ -2,6 +2,7 @@
 #include <stdint.h>
 #include "kprintf.h"
 #include "console.h"
+#include "term.h"
 #include "cpu.h"
 #include "serial.h"
 #include "idt.h"
@@ -249,6 +250,8 @@ static char ring[RING_SIZE];
 static volatile uint32_t ring_head, ring_tail;   // laufen frei über; head - tail = belegt
 static volatile bool draining;
 static volatile bool direct;            // Panic: am Ring vorbei
+static uint8_t serial_only[RING_SIZE / 8];  // Etappe 20b: dieses Zeichen nur seriell (Spiegel des Haupt-Terminals)
+static volatile bool put_serial_only;       // ring_put: das nächste Zeichen so markieren
 static struct kprintf_stats st;
 
 static void emit_direct(char c) {
@@ -267,7 +270,13 @@ static void ring_put(char c, void *ctx) {
         st.dropped++;               // voll (nur denkbar, wenn Handler sehr viel ausgeben): verwerfen
         return;
     }
-    ring[ring_head % RING_SIZE] = c;
+    uint32_t at = ring_head % RING_SIZE;
+    ring[at] = c;
+    if (put_serial_only) {
+        serial_only[at / 8] |= (uint8_t)(1u << (at % 8));
+    } else {
+        serial_only[at / 8] &= (uint8_t)~(1u << (at % 8));
+    }
     ring_head++;
     uint32_t used = ring_head - ring_tail;
     if (used > st.max_used) {
@@ -298,9 +307,13 @@ void kprintf_flush(void) {
         // gibt sie den Rest des Rings selbst aus — höchstens ein Zeichen doppelt, keins verloren.
         // (Nur der Leerende verändert ring_tail; ring_put liest es nur.)
         while (ring_tail != ring_head) {
-            char c = ring[ring_tail % RING_SIZE];
+            uint32_t at = ring_tail % RING_SIZE;
+            char c = ring[at];
             serial_putc(c);         // Interrupts sind hier AN
-            console_putc(c);
+            if (!(serial_only[at / 8] & (1u << (at % 8)))) {
+                console_putc(c);
+                term_log_putc(c);   // Etappe 20b: Kernel-Meldungen auch ins Protokoll-Fenster
+            }
             ring_tail++;
         }
         console_flush();            // Bildschirm nachziehen — dabei kann neue Ausgabe kommen
@@ -381,6 +394,38 @@ int ksnprintf(char *out, size_t size, const char *fmt, ...) {
     int n = kvsnprintf(out, size, fmt, ap);
     va_end(ap);
     return n;
+}
+
+/* Etappe 20b: nur über die serielle Schnittstelle (was im Haupt-Terminal steht, für make run/make test) */
+void kwrite_serial(const char *s, size_t n) {
+    if (direct) {
+        for (size_t i = 0; i < n; i++) {
+            serial_putc(s[i]);
+        }
+        return;
+    }
+    for (size_t done = 0; done < n; ) {
+        uint64_t f = irq_save();
+        size_t room = RING_SIZE - (ring_head - ring_tail);
+        size_t chunk = n - done < 256 ? n - done : 256;
+        if (chunk > room) {
+            chunk = room;
+        }
+        put_serial_only = true;
+        for (size_t i = 0; i < chunk; i++) {
+            ring_put(s[done + i], NULL);
+        }
+        put_serial_only = false;
+        irq_restore(f);
+        done += chunk;
+        if (chunk == 0 && (in_interrupt() || draining)) {
+            f = irq_save();
+            st.dropped += n - done;     // wie kwrite: niemand kann gerade leeren — der Rest geht verloren
+            irq_restore(f);
+            return;
+        }
+        kprintf_flush();            // wie kwrite: gleich hinaus (ein Programm, das danach nur rechnet, hält sonst alles auf)
+    }
 }
 
 void kwrite(const char *s, size_t n) {

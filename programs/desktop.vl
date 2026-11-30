@@ -4,10 +4,17 @@
 // liegt, welches vorne ist und wer einen Klick bekommt — das steht alles hier. Wie es AUSSIEHT, steht
 // in programs/lib/aussehen.vl (Import unten umstellen: ein anderes Aussehen).
 //
-// Handles beim Start: 0 Konsole, 1 Uhr, 2 ein Sendeende zum Abliefern des Zugangs, 3 der Bildschirm,
-// 4 der Zeiger (leer, wenn es keine Maus gibt).
+// Handles beim Start: 0 Konsole, 1 Uhr, 2 ein Sendeende zum Abliefern der Zugänge, 3 der Bildschirm,
+// 4 der Zeiger (leer, wenn es keine Maus gibt), 5 die Tastatur (Etappe 20b; leer: ohne Tasten).
 //
-//   ZUGANG   Sendeende zu unserem Kanal, Marke 1 — damit öffnet man Fenster (fenster.vl)
+// Etappe 20b: Tasten gehen nur an das vordere Fenster — als Ereignis TASTE, oder bei einem
+// Terminal-Fenster gleich in die Eingabe des Terminals (so tippt man in die Shell). Was ein Terminal
+// schreibt, zeigt der Dienst von selbst (notify auf eine Leinwand meldet "geändert"). Dazu ein
+// eigenes Fenster "Protokoll" für die Meldungen des Kernels (screen_log); sein Schließknopf blendet es
+// nur aus, der Verwalter-Zugang der Shell holt es zurück (fe.protokoll).
+//
+//   ZUGANG   Sendeende zu unserem Kanal, Marke 1 — damit öffnet man Fenster (fenster.vl);
+//            Marke 17 (mit VERWALTER) bekommt nur die Shell: sie darf auch das Protokoll zurückholen
 //   FENSTER  Sendeende mit Marke  Generation << 10 | Nummer << 2 | 2
 //
 // Die Leinwand eines Fensters haben wir nur mit Leserecht: zeigen ja, bemalen nein. Mausereignisse
@@ -21,6 +28,11 @@ import "aussehen.vl" as aus;
 
 const ART_ZUGANG: int = 1;
 const ART_FENSTER: int = 2;
+const VERWALTER: int = 16;              // Bit in der Marke eines Zugangs
+const MARKE_TASTE: int = 3;
+const MARKE_TERM: int = 4;
+const PROTOKOLL_B: int = 480;           // 60 × 8 Zeichen
+const PROTOKOLL_H: int = 128;
 const FENSTER: int = 12;
 const MARKE_NEU: int = 1;               // notify-Marken der Kernel-Nachrichten
 const MARKE_ZEIGER: int = 2;
@@ -34,6 +46,9 @@ struct Fenster {
     h: int,
     titellen: int,
     titel: [40]byte,
+    terminal: bool,                     // Etappe 20b: Tasten gehen in sein Terminal (Platz 3i + 2)
+    eigen: bool,                        // gehört uns (das Protokoll): kein Programm dahinter
+    versteckt: bool,                    // belegt, aber nicht zu sehen (nicht in ordnung)
 }
 
 var fenster: [FENSTER]Fenster;
@@ -48,6 +63,7 @@ var ziehen: int = 0 - 1;                // dieses Fenster wird gerade gezogen
 var zdx: int;
 var zdy: int;
 var naechste: int;                      // für die Stufen neuer Fenster
+var protokoll: int = 0 - 1;             // Platz des Protokoll-Fensters
 buf post[256];
 buf ereignis[32];
 buf maus_post[32];
@@ -123,7 +139,7 @@ fn neu(s: handle, liste: handle, zl: handle, x: int, y: int, b: int, h: int) {
             let cy: int = max(y, aussen_y(f));
             screen_clip(s, cx, cy, min(x + b, aussen_x(f) + aussen_b(f)) - cx, min(y + h, aussen_y(f) + aussen_h(f)) - cy);
             aus.rahmen(s, f.x, f.y, f.b, f.h, titel_von(f), k == 0);
-            let l: handle = hget(liste, 2 * ordnung[k]);
+            let l: handle = hget(liste, 3 * ordnung[k]);
             screen_draw(s, l, f.x, f.y, 0, 0, f.b, f.h);    // (widerrufen: der Kernel zeigt sie einfach nicht)
             drop(l);
         }
@@ -169,31 +185,70 @@ fn nach_vorn(i: int) -> bool {
 
 // Ein Ereignis an Fenster i (try_send: wir warten nie). false: das Programm ist weg
 fn melden(liste: handle, i: int, art: int, x: int, y: int, t: int) -> bool {
+    if fenster[i].eigen {
+        return true;                    // unser eigenes: kein Programm, dem man es sagen müsste
+    }
     store64(ereignis, art);
     store64(ereignis + 8, x);
     store64(ereignis + 16, y);
     store64(ereignis + 24, t);
-    let h: handle = hget(liste, 2 * i + 1);
+    let h: handle = hget(liste, 3 * i + 1);
     let r: int = try_send(h, text(ereignis, 32));
     drop(h);
     return r != 0 - 1;
 }
 
-fn schliessen(con: handle, s: handle, liste: handle, zl: handle, i: int) {
-    let f: &Fenster = &fenster[i];
-    if !f.belegt {
+fn aus_ordnung(i: int) {
+    let k: int = platz_in_ordnung(i);
+    if k < 0 {
         return;
     }
-    let k: int = platz_in_ordnung(i);
-    while k >= 0 && k + 1 < anzahl {
+    while k + 1 < anzahl {
         ordnung[k] = ordnung[k + 1];
         k += 1;
     }
     anzahl -= 1;
+}
+
+// Unser eigenes Fenster (das Protokoll) nur ausblenden — fe.protokoll holt es zurück
+fn verstecken(s: handle, liste: handle, zl: handle, i: int) {
+    let f: &Fenster = &fenster[i];
+    aus_ordnung(i);
+    f.versteckt = true;
+    if ziehen == i {
+        ziehen = 0 - 1;
+    }
+    neu(s, liste, zl, aussen_x(f), aussen_y(f), aussen_b(f), aussen_h(f));
+    if anzahl > 0 {
+        fenster_neu(s, liste, zl, ordnung[0]);
+    }
+}
+
+// Wieder zeigen — ganz HINTEN: es soll der Shell nicht die Tastatur wegnehmen (Test-Fund)
+fn zurueckholen(s: handle, liste: handle, zl: handle, i: int) {
+    if i < 0 || !fenster[i].versteckt {
+        return;
+    }
+    fenster[i].versteckt = false;
+    ordnung[anzahl] = i;
+    anzahl += 1;
+    fenster_neu(s, liste, zl, i);
+    if anzahl > 1 {
+        fenster_neu(s, liste, zl, ordnung[0]);     // was davor liegt, bleibt davor
+    }
+}
+
+fn schliessen(con: handle, s: handle, liste: handle, zl: handle, i: int) {
+    let f: &Fenster = &fenster[i];
+    if !f.belegt || f.eigen {
+        return;
+    }
+    aus_ordnung(i);
     f.belegt = false;
     f.gen += 1;                         // alte Fenster-Handles passen nicht mehr
-    hput(liste, 2 * i, none());
-    hput(liste, 2 * i + 1, none());
+    hput(liste, 3 * i, none());
+    hput(liste, 3 * i + 1, none());
+    hput(liste, 3 * i + 2, none());
     if ziehen == i {
         ziehen = 0 - 1;
     }
@@ -211,7 +266,7 @@ fn schliessen(con: handle, s: handle, liste: handle, zl: handle, i: int) {
 fn aufraeumen(con: handle, s: handle, liste: handle, zl: handle) {
     for i in 0..FENSTER {
         if fenster[i].belegt {
-            let l: handle = hget(liste, 2 * i);
+            let l: handle = hget(liste, 3 * i);
             let weg: bool = is_none(l);
             drop(l);
             if weg {
@@ -236,7 +291,8 @@ fn antworten(an: handle, wert: int, h: handle) {
     }
 }
 
-fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int, an: handle, l: handle, ev: handle) {
+fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int, an: handle, l: handle, ev: handle,
+           t: handle) {
     if !sendeende(rx, an) {
         return;
     }
@@ -245,6 +301,11 @@ fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int
     // weniger (oder Hintergrund): der Kernel zeigt nie mehr, als die Leinwand hat.
     if n < 5 || is_none(l) || kind(l) != T_CANVAS || (rights(l) & (R_READ | R_TRANSFER)) != (R_READ | R_TRANSFER)
         || !sendeende(rx, ev) || n - 5 > fe.TITEL_MAX {
+        antworten(an, fe.UNGUELTIG, none());
+        return;
+    }
+    // Etappe 20b: ein Terminal dazu? Dann nur mit Schreibrecht (Tasten hinein) — und es muss eins sein
+    if !is_none(t) && (kind(t) != T_CONSOLE || (rights(t) & (R_WRITE | R_TRANSFER)) != (R_WRITE | R_TRANSFER)) {
         antworten(an, fe.UNGUELTIG, none());
         return;
     }
@@ -273,6 +334,9 @@ fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int
     f.belegt = true;
     f.b = b;
     f.h = h;
+    f.terminal = !is_none(t);
+    f.eigen = false;
+    f.versteckt = false;
     // Stufen: jedes neue Fenster etwas weiter rechts unten (und wieder von vorn, wenn es nicht passt)
     f.x = 40 + aus.RAND + 32 * naechste;
     f.y = 40 + aus.OBEN + 32 * naechste;
@@ -282,8 +346,9 @@ fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int
         f.y = aus.OBEN;
     }
     titel_setzen(f, 5, n - 5);
-    hput(liste, 2 * i, l);
-    hput(liste, 2 * i + 1, ev);
+    hput(liste, 3 * i, l);
+    hput(liste, 3 * i + 1, ev);
+    hput(liste, 3 * i + 2, t);
     for k in 0..anzahl {
         ordnung[anzahl - k] = ordnung[anzahl - k - 1];
     }
@@ -313,14 +378,16 @@ fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int
 }
 
 fn bearbeiten(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int, b: int, an: handle, l: handle,
-              ev: handle) {
+              ev: handle, t: handle) {
     if n < 1 {
         return;
     }
     let op: int = post[0];
     if (b & 3) == ART_ZUGANG {
         if op == fe.OP_NEU {
-            oeffnen(con, s, rx, liste, zl, n, an, l, ev);
+            oeffnen(con, s, rx, liste, zl, n, an, l, ev, t);
+        } else if op == fe.OP_PROTOKOLL && (b & VERWALTER) != 0 {
+            zurueckholen(s, liste, zl, protokoll);
         }
         return;
     }
@@ -328,7 +395,7 @@ fn bearbeiten(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: 
         return;
     }
     let i: int = (b >> 2) & 0xFF;
-    if i >= FENSTER || !fenster[i].belegt || fenster[i].gen != (b >> 10) {
+    if i >= FENSTER || !fenster[i].belegt || fenster[i].eigen || fenster[i].gen != (b >> 10) {
         return;                         // veraltet: das Fenster ist schon zu
     }
     let f: &Fenster = &fenster[i];
@@ -416,7 +483,9 @@ fn maus_ereignis(con: handle, s: handle, liste: handle, zl: handle, nx: int, ny:
                 fenster_neu(s, liste, zl, i);
             }
             if aus.knopf_getroffen(f.x, f.y, f.b, nx, ny) {
-                if !melden(liste, i, fe.SCHLIESSEN, 0, 0, 0) {
+                if f.eigen {
+                    verstecken(s, liste, zl, i);
+                } else if !melden(liste, i, fe.SCHLIESSEN, 0, 0, 0) {
                     schliessen(con, s, liste, zl, i);
                 }
             } else if aus.titel_getroffen(f.x, f.y, f.b, nx, ny) {
@@ -453,6 +522,91 @@ fn maus(con: handle, s: handle, z: handle, liste: handle, zl: handle) {
     }
 }
 
+// ---------------------------------------------------------------- Tastatur, Terminals (Etappe 20b)
+
+buf tdirty[32];
+
+// Tasten an das vordere Fenster: ein Terminal bekommt sie in seine Eingabe, sonst als Ereignis TASTE
+fn tasten_verteilen(k: handle, liste: handle) {
+    for _i in 0..64 {
+        let c: int = kbd_recv(k);
+        if c < 0 {
+            return;
+        }
+        if anzahl > 0 {
+            let i: int = ordnung[0];
+            if fenster[i].eigen {
+                // das Protokoll liest niemand: Tasten dorthin gingen verloren — also gar nicht erst
+            } else if fenster[i].terminal {
+                let th: handle = hget(liste, 3 * i + 2);
+                if !is_none(th) {
+                    _ = term_push(th, c);   // (widerrufen: -1, kein Abbruch)
+                }
+                drop(th);
+            } else {
+                _ = melden(liste, i, fe.TASTE, c, 0, 0);
+            }
+        }
+    }
+}
+
+// Was Terminals (und das Protokoll) geschrieben haben: der Kernel hat es auf ihre Leinwand gemalt und
+// sich gemerkt (canvas_dirty) — wir zeigen genau das
+fn terminals_zeigen(s: handle, liste: handle, zl: handle) {
+    for i in 0..FENSTER {
+        let f: &Fenster = &fenster[i];
+        if f.belegt && (f.terminal || f.eigen) {
+            let l: handle = hget(liste, 3 * i);
+            let r: int = 0;
+            if !is_none(l) {
+                r = canvas_dirty(l, tdirty);
+            }
+            drop(l);
+            if r == 32 && !f.versteckt {
+                let x: int = load64(tdirty);
+                let y: int = load64(tdirty + 8);
+                neu(s, liste, zl, f.x + x, f.y + y, min(load64(tdirty + 16), f.b - x), min(load64(tdirty + 24), f.h - y));
+            }
+        }
+    }
+}
+
+// Das Protokoll-Fenster: eine eigene Leinwand mit Terminal, in das der Kernel seine Meldungen schreibt
+fn protokoll_anlegen(s: handle, liste: handle) {
+    let l: handle = canvas(PROTOKOLL_B, PROTOKOLL_H);
+    if is_none(l) {
+        return;                         // (die Bank ist voll: dann eben ohne)
+    }
+    let t: handle = terminal(l);
+    if is_none(t) {
+        drop(l);
+        return;
+    }
+    let i: int = 0;
+    let f: &Fenster = &fenster[i];
+    f.belegt = true;
+    f.eigen = true;
+    f.terminal = false;
+    f.versteckt = false;
+    f.b = PROTOKOLL_B;
+    f.h = PROTOKOLL_H;
+    f.x = sb - PROTOKOLL_B - aus.RAND - 16;
+    f.y = sh - PROTOKOLL_H - aus.RAND - 16;
+    let titel: str = "Protokoll (Kernel)";
+    f.titellen = len(titel);
+    for c in 0..len(titel) {
+        f.titel[c] = titel[c];
+    }
+    hput(liste, 3 * i, l);
+    hput(liste, 3 * i + 2, t);
+    ordnung[0] = i;
+    anzahl = 1;
+    protokoll = i;
+    screen_log(s, t);
+    drop(t);
+    drop(l);
+}
+
 // ---------------------------------------------------------------- Hauptschleife
 
 fn main() -> int {
@@ -474,15 +628,22 @@ fn main() -> int {
     zx = sb / 2;
     zy = sh / 2;
     let rx: handle = channel();
-    let liste: handle = hlist(2 * FENSTER);         // 2i: Leinwand von Fenster i, 2i + 1: sein Ereignis-Kanal
+    // 3i: Leinwand von Fenster i, 3i + 1: sein Ereignis-Kanal, 3i + 2: sein Terminal (Etappe 20b)
+    let liste: handle = hlist(3 * FENSTER);
     let zl: handle = canvas(aus.ZEIGER_B, aus.ZEIGER_H);
     aus.zeiger(zl);
+    let k: handle = cap_at(5);
     let tx: handle = sender(rx);
     notify(s, tx, MARKE_NEU);                       // nach dem Laden einer Sicherung: alles neu zeichnen
     if kind(z) == T_POINTER {
         notify(z, tx, MARKE_ZEIGER);
     }
+    if kind(k) == T_KEYBOARD && kbd_take(k) == 0 {
+        notify(k, tx, MARKE_TASTE);                 // Etappe 20b: Tasten kommen zu uns, nicht mehr an die Konsole
+    }
+    notify(zl, tx, MARKE_TERM);                     // eine Leinwand (ein Terminal) hat sich geändert
     drop(tx);
+    protokoll_anlegen(s, liste);
     alles(s, liste, zl);
     let n: int = copy(zeile[..], "desktop: läuft auf ");
     n += fmt_int(zeile[n..], sb);
@@ -493,10 +654,13 @@ fn main() -> int {
     }
     n += copy(zeile[n..], "\n");
     write_bytes(con, zeile, n);
+    // Zwei Zugänge: einer für die Shell (Verwalter), einer, den sie an Programme weitergibt (run … +fenster)
+    let verwalter: handle = sender(rx, ART_ZUGANG | VERWALTER);
     let zugang: handle = sender(rx, ART_ZUGANG);
     if !is_none(abliefern) {
-        _ = try_send(abliefern, "desktop", zugang);
+        _ = try_send(abliefern, "desktop", verwalter, zugang);
     }
+    drop(verwalter);
     drop(zugang);
     drop(abliefern);
     let geraeumt: int = now(uhr);
@@ -518,6 +682,7 @@ fn main() -> int {
         let an: handle = none();
         let l: handle = none();
         let ev: handle = none();
+        let t: handle = none();
         if nh > 0 {
             an = take(rx, 0);
         }
@@ -527,28 +692,38 @@ fn main() -> int {
         if nh > 2 {
             ev = take(rx, 2);
         }
-        for i in 3..nh {
-            drop(take(rx, i));
+        if nh > 3 {
+            t = take(rx, 3);
         }
         let b: int = badge(rx);
-        if b == 0 && m == 8 && load64(post) == MARKE_ZEIGER {
+        let marke: int = 0 - 1;
+        if b == 0 && m == 8 {
+            marke = load64(post);       // vom Kernel (notify)
+        }
+        if marke == MARKE_ZEIGER {
             maus(con, s, z, liste, zl);
-        } else if b == 0 && m == 8 && load64(post) == MARKE_NEU {
+        } else if marke == MARKE_TASTE {
+            tasten_verteilen(k, liste);
+        } else if marke == MARKE_TERM {
+            terminals_zeigen(s, liste, zl);
+        } else if marke == MARKE_NEU {
             // Nach dem Laden: Rückpuffer und Leinwände sind leer — auch unser Zeiger (Review-Fund). Alles neu,
             // und die Programme malen neu
+            // (Terminals hat der Kernel beim Laden selbst neu gemalt — aus ihrem Zeichengitter)
             aus.zeiger(zl);
             alles(s, liste, zl);
             for i in 0..FENSTER {
-                if fenster[i].belegt {
+                if fenster[i].belegt && !fenster[i].terminal {
                     _ = melden(liste, i, fe.NEU_ZEICHNEN, 0, 0, 0);
                 }
             }
         } else if b != 0 {
-            bearbeiten(con, s, rx, liste, zl, m, b, an, l, ev);
+            bearbeiten(con, s, rx, liste, zl, m, b, an, l, ev, t);
         }
         drop(an);
         drop(l);
         drop(ev);
+        drop(t);
     }
     return 0;
 }

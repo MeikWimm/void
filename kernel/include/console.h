@@ -43,6 +43,9 @@ size_t console_cols(void);   // Zeichen pro Zeile, 0 = kein Bildschirm
  * wieder (eine Panic tut das immer). Ohne Schattenbild lässt sich nicht anhalten (false).
  */
 bool console_suspend(bool on);
+uint32_t console_palette(int idx);      // Etappe 20b: die 16 ANSI-Farben (0xRRGGBB) — auch für Terminals
+uint32_t console_default_bg(void);
+uint32_t console_fallback(uint32_t cp);  // Zeichen außerhalb der Schrift: ASCII-Verwandter (— wird -) oder ?
 bool console_suspended(void);
 /* Für gfx.c: der Framebuffer — Adresse, Pixel pro Zeile, Größe, Lage der Farbanteile */
 bool console_framebuffer(volatile uint32_t **fb, size_t *stride, size_t *w, size_t *h, uint8_t *rs, uint8_t *gs,

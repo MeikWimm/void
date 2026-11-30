@@ -1,6 +1,7 @@
 #include "net.h"
 #include "nic.h"
 #include "gfx.h"
+#include "term.h"
 #include "mouse.h"
 #include <stddef.h>
 #include <stdint.h>
@@ -222,12 +223,17 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         if (kobj_nic() != NULL) {
             cap_grant(&t->vm->caps, 8, kobj_nic(), CAP_R_ALL);
         }
-        // Etappe 20: Bildschirm und Zeiger — die Shell gibt sie dem Fenster-Dienst (Befehl desktop)
-        if (kobj_screen() != NULL) {
+        // Etappe 20: Bildschirm und Zeiger — die Shell gibt sie dem Fenster-Dienst (Befehl desktop).
+        // Etappe 20b: dazu die Tastatur (Platz 11). Mit text=1 auf der Kommandozeile nichts davon: dann
+        // bleibt die Shell eine reine Text-Shell (so prüfen manche Tests den Bildschirm Zeile für Zeile).
+        char textopt[8];
+        bool text_only = boot_cmdline_get("text", textopt, sizeof textopt) && strcmp(textopt, "1") == 0;
+        if (kobj_screen() != NULL && !text_only) {
             cap_grant(&t->vm->caps, 9, kobj_screen(), CAP_R_ALL);
-        }
-        if (kobj_mouse() != NULL) {
-            cap_grant(&t->vm->caps, 10, kobj_mouse(), CAP_R_READ | CAP_R_TRANSFER);
+            cap_grant(&t->vm->caps, 11, kobj_keyboard(), CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER);
+            if (kobj_mouse() != NULL) {
+                cap_grant(&t->vm->caps, 10, kobj_mouse(), CAP_R_READ | CAP_R_TRANSFER);
+            }
         }
         ckpt_world_begin(id);       // die Welt der Shell: ab jetzt wird gesichert
     }
@@ -243,6 +249,10 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
 /* Den Scheduler laufen lassen, bis der Start-Task id und alle übrigen fertig sind. */
 static enum task_state run_world(int id) {
     sched_run(id);
+    // Etappe 20b: die Welt ist zu Ende — ihr Haupt- und Protokoll-Terminal auch (Eingaben gehen wieder
+    // an die Text-Konsole, die nächste Shell beginnt dort)
+    term_set_main(NULL);
+    term_set_log(NULL);
     // Wie ist er geendet? (Der Platz selbst ist danach schon frei — im Verlauf steht es.)
     for (size_t i = task_history_count(); i-- > 0;) {
         if (task_history(i)->id == id) {

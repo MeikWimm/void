@@ -26,6 +26,8 @@
 #include "nic.h"
 #include "gfx.h"
 #include "mouse.h"
+#include "term.h"
+#include "input.h"
 #include "ckpt.h"
 #include "io.h"
 #include "kprintf.h"
@@ -1187,6 +1189,12 @@ static void page_gfx(void) {
     }
     section("Leinwände");
     kprintf("  %lu angelegt, %lu leben noch; %lu-mal Pixel hineinkopiert\n", g->canvases, g->alive, g->blits);
+    const struct term_stats *ts = term_stats();
+    section("Terminals (Etappe 20b)");
+    kprintf("  %lu angelegt, %lu leben noch; %lu Bytes geschrieben, %lu Tasten hineingelegt, %lu-mal gerollt\n",
+            ts->created, ts->alive, ts->written, ts->pushed, ts->scrolls);
+    kprintf("  Haupt-Terminal: %s; Protokoll: %s; Tastatur: %s\n", ts->main ? "ja (die Shell im Fenster)" : "keins",
+            ts->log ? "ja" : "keins", kbd_owner() ? "gehört dem Desktop" : "geht an die Konsole");
     const struct mouse_stats *m = mouse_stats();
     section("Zeiger");
     if (!m->present) {

@@ -1,5 +1,6 @@
 #include "bank.h"
 #include "gfx.h"
+#include "term.h"
 #include "chan.h"
 #include "ckpt.h"
 #include "ckpt.h"
@@ -456,6 +457,7 @@ struct bank_charge *bank_charge_of(struct kobj *o) {
     case KOBJ_REVOKER:  return revoker_charge(o);
     case KOBJ_PROGRAM:  return program_charge(o);
     case KOBJ_CANVAS:   return canvas_charge(o);        // Etappe 20
+    case KOBJ_CONSOLE:  return term_is(o) ? term_charge(o) : NULL;     // Etappe 20b: ein Terminal
     case KOBJ_BANK:     return B(o)->root ? NULL : &B(o)->reserve;
     default:            return NULL;
     }

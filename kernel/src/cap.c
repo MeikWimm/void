@@ -40,6 +40,7 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_CANVAS:  return "Leinwand";
     case KOBJ_SCREEN:  return "Bildschirm";
     case KOBJ_POINTER: return "Zeiger";
+    case KOBJ_KEYBOARD: return "Tastatur";
     default:           return "?";
     }
 }

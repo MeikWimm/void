@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank, 14 Netzkarte, 15 Leinwand, 16 Bildschirm, 17 Zeiger; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank, 14 Netzkarte, 15 Leinwand, 16 Bildschirm, 17 Zeiger, 18 Tastatur; widerrufen: 0 — ein Terminal ist Typ 1, eine Konsole) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -132,6 +132,10 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 |---|---|---|---|---|
 | Konsole | 0 | `write` | Adresse, Länge | geschriebene Bytes (höchstens 4096 pro Aufruf; Steuerzeichen werden zu `?`) |
 | Konsole | 1 | `getc` | – | nächstes Zeichen (Unicode), wartet |
+| Konsole | 4 | `redirect` | Platz | Etappe 20b: die Kernel-Konsole auf das Terminal in diesem Platz der eigenen Tabelle umleiten (-1: zurück) — es wird das Haupt-Terminal: seine Ausgabe geht auch seriell hinaus, serielle Eingabe landet darin, Strg+C dort ist das der Shell. Nur wer die Unterbrechung (Strg+C) hält, also die erste Shell; sonst -1 (Lese- und Schreibrecht). `push`/`redraw` (op 2, 3) auf der Text-Konsole tun nichts (-1 / 0) |
+| Terminal | 0, 1 | `write`, `getc` | wie die Konsole | Etappe 20b: ein Terminal ist eine Konsole auf einer Leinwand (Typ 1); getc wartet auf seine Eingabe |
+| Terminal | 2 | `push` | Zeichen | 0: in die Eingabe gelegt (Strg+C im Haupt-Terminal: an die Shell); -1: voll, oder der Aufrufer hat die Tastatur nicht übernommen — tippen darf nur, wer sie hat (der Desktop), nicht jeder, der ins Terminal schreiben darf; auf ein widerrufenes Handle -1 statt Abbruch (Schreibrecht) |
+| Terminal | 3 | `redraw` | – | 0; die Leinwand aus dem Zeichengitter neu malen (nach dem Laden einer Sicherung tut der Kernel das selbst) (Schreibrecht) |
 | Uhr | 0 | `now` | – | Mikrosekunden seit dem Start |
 | Uhr | 1 | `sleep` | Millisekunden | 0 (wartet) |
 | Katalog | 1 | `count` | – | Anzahl startbarer Programme |
@@ -169,6 +173,12 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Leinwand | 3 | `blit` | x, y, b, h, Adresse | 0; b·h Pixel aus dem Programmspeicher, je 8 Bytes (unten 0xRRGGBB) — so passt ein VL-Feld `[n]int` (Schreibrecht) |
 | Leinwand | 4 | `text` | x, y, Adresse, Länge, Vordergrund, Hintergrund | Breite in Pixeln; UTF-8 in der Kernel-Schrift (8 × 16, bis U+00FF), Hintergrund -1 = durchsichtig (Schreibrecht) |
 | Leinwand | 5 | `key` | Farbe | 0; diese Farbe ist beim Zeigen durchsichtig (-1: keine) (Schreibrecht) |
+| Leinwand | 6 | `dirty` | Adresse | Etappe 20b: 32 = was der Kernel (ein Terminal) darauf geändert hat, als x, y, b, h (je 8 Bytes), und vergessen; 0 = nichts; auf ein widerrufenes Handle 0 statt Abbruch (Leserecht) |
+| Leinwand | callh 0 | `terminal` | – | Etappe 20b: ein Terminal über der Leinwand (so viele Zeichen à 8 × 16, wie hineinpassen), bezahlt aus der eigenen Bank (Schreibrecht) |
+| Bildschirm | 8 | `log` | Platz | Etappe 20b: Kernel-Meldungen auch in das Terminal in diesem Platz (-1: keins); nur für den Besitzer |
+| Tastatur | 0 | `take` | – | Etappe 20b: übernehmen: jede Taste kommt hierher statt an die Konsole -> 0, -1 = gehört einem anderen lebenden Task (Schreibrecht) |
+| Tastatur | 1 | `recv` | – | nächstes Zeichen oder -1; wartet nie (Leserecht) |
+| Tastatur | 2 | `release` | – | zurückgeben (Schreibrecht); endet der Besitzer, geschieht das von selbst |
 | Bildschirm | 0, 1 | `width`, `height` | – | Größe in Pixeln — Etappe 20 |
 | Bildschirm | 2 | `take` | – | 0: übernommen, die Text-Konsole hält an; -1: gehört einem anderen lebenden Task (oder ohne Scheduler) (Schreibrecht) |
 | Bildschirm | 3 | `release` | – | 0: zurückgegeben, die Konsole zeigt wieder ihren Text; -1: gehörte einem nicht (Schreibrecht) |
@@ -211,6 +221,15 @@ empfangene Rahmen bereit, schickt der Kernel eine Nachricht — aber nur, wenn k
 schon im Kanal wartet. Wer sie bekommt, holt mit `recv` (op 1) alle Rahmen ab, bis 0 kommt; kommen
 danach neue, gibt es die nächste Nachricht. Ein Kanal, an den die Netzkarte gebunden ist, gilt für die
 Verklemmungs-Suche als "von außen weckbar" (wie die Strg+C-Bindung), ebenso jeder `recv_for`.
+
+**Terminals und Tastatur** (Etappe 20b): Die erste Shell (nicht mit `text=1`) bekommt die Tastatur in
+Platz 11 und gibt sie dem Fenster-Dienst; der reicht Tasten nur an das vordere Fenster weiter. Die
+serielle Schnittstelle gehört nie dazu: was von dort kommt, geht an das Haupt-Terminal (oder die
+Konsole). Die Leinwand-Quelle von `ev.bind` meldet NEUE Änderungen durch Terminals (nicht, was noch
+ungefragt liegt); binden darf sie nur, wer den Bildschirm übernommen hat. Endet der Desktop, schreibt das
+Haupt-Terminal an die Text-Konsole, bis die Shell ein neues bekommt. Gibt die Shell ihr Haupt-Terminal auf (redirect -1), leitet der Kernel, was Jobs noch
+hineinschreiben, an die Text-Konsole weiter. `term.push` und `canvas.dirty` auf widerrufene Handles brechen
+nicht ab (wie `chan.trysend`): der Fenster-Dienst benutzt fremde Terminals und Leinwände.
 
 **Kontingent pro Marke** (Etappe 20): über Sendeenden mit derselben Marke dürfen höchstens 4 der 8
 Plätze einer Schlange belegt sein; ist das erreicht, wartet `chan.send` (bzw. `chan.trysend` liefert -2),

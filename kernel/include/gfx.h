@@ -22,6 +22,10 @@
  *   op 3  blit(x, y, b, h, adr)   b·h Pixel (je 8 Bytes, unten 0xRRGGBB) aus dem Programmspeicher
  *   op 4  text(x, y, adr, len, vg, hg) -> Breite in Pixeln; hg = -1: durchsichtig
  *   op 5  key(farbe)              diese Farbe ist beim Zeigen durchsichtig (-1: keine)
+ *   op 6  dirty(adr)              Etappe 20b: was der KERNEL darauf geändert hat (ein Terminal), als
+ *                                 x, y, b, h (je 8 Bytes) -> 32, und vergessen; 0 = nichts   (lesen)
+ *   callh 0 terminal()            Etappe 20b: ein Terminal über dieser Leinwand (term.h)      (schreiben)
+ *   notify(leinwand, tx, marke)   irgendeine Leinwand hat ein geändertes Rechteck (canvas_source)
  *   Alles wird an den Rändern abgeschnitten — außerhalb zu zeichnen ist kein Fehler.
  *
  * BILDSCHIRM (Typ 16): gibt es einmal; die erste Shell hat ihn und gibt ihn dem Fenster-Dienst.
@@ -38,6 +42,8 @@
  *   op 5  fill(x, y, b, h, farbe)                                         (schreiben)
  *   op 6  text(x, y, adr, len, vg, hg) -> Breite                          (schreiben)
  *   op 7  show(x, y, b, h)   Rechteck des Rückpuffers auf den Bildschirm -> 0, -1 = nicht übernommen
+ *   op 8  log(platz)         Etappe 20b: Kernel-Meldungen auch in das Terminal in diesem Platz der
+ *                            eigenen Tabelle (-1: keins mehr); nur für den Besitzer
  *   gfx.draw [Bildschirm, Leinwand, x, y, sx, sy, b, h]: Ausschnitt (sx, sy, b, h) der Leinwand an
  *            (x, y) in den Rückpuffer — mit ihrer durchsichtigen Farbe     (Bildschirm schreiben,
  *            Leinwand lesen). Eine widerrufene Leinwand wird einfach nicht gezeigt (kein Abbruch:
@@ -55,6 +61,7 @@
 void         gfx_init(void);            // nach console_init: gibt es einen Bildschirm?
 struct kobj *kobj_screen(void);         // NULL: kein Bildschirm (dann gibt es auch keinen Desktop)
 struct kobj *gfx_screen_object(void);   // das Objekt, auch ohne Bildschirm (Sicherung)
+int          gfx_owner(void);           // wem der Bildschirm gehört (Task-ID, 0: der Konsole)
 
 cap_handle   gfx_new(struct vm_task *t, uint64_t w, uint64_t h, const char **err);  // gfx.new
 const char  *gfx_draw(struct vm_task *t, cap_handle screen, cap_handle canvas, const uint64_t *a);  // gfx.draw
@@ -63,7 +70,15 @@ const char  *canvas_call(struct vm_task *t, struct cap_entry *e, uint8_t op, con
 const char  *screen_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
                          uint64_t *out);
 struct bank_charge *canvas_charge(struct kobj *o);
-void         gfx_task_ended(int id);    // task.c: endet der Besitzer des Bildschirms, ist die Konsole wieder dran
+const char  *canvas_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
+                          cap_handle *out);
+void         gfx_task_ended(int id);
+
+/* Etappe 20b, für term.c: auf eine Leinwand zeichnen und das Geänderte vormerken (canvas op 6: dirty) */
+bool         canvas_size(const struct kobj *o, uint32_t *w, uint32_t *h);
+void         canvas_mark(struct kobj *o, int32_t x, int32_t y, int32_t w, int32_t h);
+void         canvas_fill_rect(struct kobj *o, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rgb);
+void         canvas_glyph(struct kobj *o, int32_t x, int32_t y, uint32_t cp, uint32_t fg, uint32_t bg);    // task.c: endet der Besitzer des Bildschirms, ist die Konsole wieder dran
 
 struct gfx_stats {
     uint64_t canvases, alive, fills, texts, blits, draws, shows, pixels_shown, takes;
