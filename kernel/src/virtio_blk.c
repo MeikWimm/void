@@ -1,4 +1,5 @@
 #include "blk.h"
+#include "virtio.h"
 #include "apic.h"
 #include "cpu.h"
 #include "idt.h"
@@ -11,73 +12,14 @@
 
 /* ===== Aufbau, wie ihn die virtio-Spezifikation 1.x vorgibt ================= */
 
-#define VIRTIO_VENDOR       0x1AF4
 #define VIRTIO_BLK_LEGACY   0x1001      // "transitional": kann alt und neu
 #define VIRTIO_BLK_MODERN   0x1042      // 0x1040 + Gerätetyp 2 (Block)
 
-/* Wo welche Register liegen, steht in herstellerspezifischen PCI-Capabilities */
-#define CFG_COMMON  1
-#define CFG_NOTIFY  2
-#define CFG_ISR     3
-#define CFG_DEVICE  4
-
-/* Gemeinsame Register (common cfg) */
-#define C_DFSELECT   0x00   // device_feature_select (32)
-#define C_DF         0x04   // device_feature
-#define C_GFSELECT   0x08   // driver_feature_select
-#define C_GF         0x0C   // driver_feature
-#define C_MSIX       0x10   // config_msix_vector (16)
-#define C_NUMQ       0x12
-#define C_STATUS     0x14   // device_status (8)
-#define C_GEN        0x15   // config_generation (8)
-#define C_QSELECT    0x16   // (16)
-#define C_QSIZE      0x18
-#define C_QMSIX      0x1A
-#define C_QENABLE    0x1C
-#define C_QNOTIFYOFF 0x1E
-#define C_QDESC      0x20   // (64)
-#define C_QDRIVER    0x28   // avail-Ring
-#define C_QDEVICE    0x30   // used-Ring
-
-/* device_status: der Treiber meldet, wie weit er ist */
-#define S_ACKNOWLEDGE 1     // "ich habe dich gesehen"
-#define S_DRIVER      2     // "und weiß, was du bist"
-#define S_DRIVER_OK   4     // "fertig eingerichtet, los"
-#define S_FEATURES_OK 8     // "mit diesen Fähigkeiten einverstanden"
-#define S_FAILED      128
+/* Register, Status, Virtqueue-Aufbau: virtio.h (gemeinsam mit virtio-net) */
 
 /* Fähigkeiten (Feature-Bits) */
 #define F_BLK_RO      5     // Platte ist schreibgeschützt
 #define F_BLK_FLUSH   9     // kann den Schreibcache leeren
-#define F_VERSION_1   32    // spricht virtio 1.x (Pflicht für die "moderne" Schnittstelle)
-
-#define NO_VECTOR     0xFFFF
-
-/* Virtqueue (split): Deskriptor, avail-Ring, used-Ring */
-struct vq_desc {
-    uint64_t addr;
-    uint32_t len;
-    uint16_t flags;
-    uint16_t next;
-};
-#define D_NEXT  1
-#define D_WRITE 2           // das GERÄT schreibt hinein (aus Sicht des Treibers: Ergebnis)
-
-struct vq_avail {
-    uint16_t flags;
-    uint16_t idx;
-    uint16_t ring[];
-};
-
-struct vq_used_elem {
-    uint32_t id;
-    uint32_t len;
-};
-struct vq_used {
-    uint16_t flags;
-    uint16_t idx;
-    struct vq_used_elem ring[];
-};
 
 /* Kopf eines Block-Auftrags */
 struct blk_req {
@@ -150,40 +92,7 @@ static const char *init_error;
 
 #define VEC_DISK_BASE 0x58      // ein Vektor pro Platte (0x50 benutzt der Selbsttest intpanic)
 
-static inline void barrier(void) { __asm__ volatile ("" ::: "memory"); }
-static inline void mfence(void)  { __asm__ volatile ("mfence" ::: "memory"); }
-
-static inline uint8_t  r8(volatile uint8_t *b, uint32_t o)  { return *(volatile uint8_t *)(b + o); }
-static inline uint16_t r16(volatile uint8_t *b, uint32_t o) { return *(volatile uint16_t *)(b + o); }
-static inline uint32_t r32(volatile uint8_t *b, uint32_t o) { return *(volatile uint32_t *)(b + o); }
-static inline void w8(volatile uint8_t *b, uint32_t o, uint8_t v)   { *(volatile uint8_t *)(b + o) = v; }
-static inline void w16(volatile uint8_t *b, uint32_t o, uint16_t v) { *(volatile uint16_t *)(b + o) = v; }
-static inline void w32(volatile uint8_t *b, uint32_t o, uint32_t v) { *(volatile uint32_t *)(b + o) = v; }
-static inline void w64(volatile uint8_t *b, uint32_t o, uint64_t v) {
-    w32(b, o, (uint32_t)v);             // 64-Bit-Felder: zwei 32-Bit-Zugriffe (so verlangt es die Spezifikation)
-    w32(b, o + 4, (uint32_t)(v >> 32));
-}
-
 /* ===== Einrichten ============================================================ */
-
-/* Register-Fenster aus einer virtio-Capability: BAR + Offset, ungecacht gemappt */
-static volatile uint8_t *map_cap(struct pci_device *p, uint8_t cap, uint32_t *len_out) {
-    uint8_t bar = pci_read8(p, cap + 4);
-    uint32_t off = pci_read32(p, cap + 8), len = pci_read32(p, cap + 12);
-    if (bar > 5 || p->bar[bar].io || p->bar[bar].base == 0 || len == 0 ||
-        (uint64_t)off + len > p->bar[bar].size) {
-        return NULL;
-    }
-    bool cached;
-    volatile uint8_t *v = vmm_map_mmio(p->bar[bar].base + off, len, &cached);
-    if (v != NULL && cached) {
-        TRACE(TC_DEV, "Warnung: virtio-Register bei %#lx sind gecacht gemappt", p->bar[bar].base + off);
-    }
-    if (len_out) {
-        *len_out = len;
-    }
-    return v;
-}
 
 static void blk_irq(struct interrupt_frame *f) {
     uint32_t i = (uint32_t)(f->vector - VEC_DISK_BASE);
@@ -195,63 +104,33 @@ static void blk_irq(struct interrupt_frame *f) {
 
 static const char *setup(struct blk_dev *d, struct pci_device *p) {
     d->pci = p;
-    // Die Register-Fenster suchen
-    int guard = 0;          // eine kaputte Liste könnte im Kreis laufen
-    for (uint8_t cap = pci_find_cap(p, PCI_CAP_VENDOR, 0); cap && guard < 48;
-         cap = pci_find_cap(p, PCI_CAP_VENDOR, cap), guard++) {
-        uint8_t type = pci_read8(p, cap + 3);
-        uint32_t len = 0;
-        if (type == CFG_COMMON && d->common == NULL) {
-            d->common = map_cap(p, cap, &len);
-            if (d->common != NULL && len < 0x38) d->common = NULL;
-        } else if (type == CFG_NOTIFY && d->notify == NULL) {
-            d->notify = map_cap(p, cap, &len);
-            d->notify_mult = pci_read32(p, cap + 16);
-            d->notify_len = len;
-        } else if (type == CFG_ISR && d->isr == NULL) {
-            d->isr = map_cap(p, cap, NULL);
-        } else if (type == CFG_DEVICE && d->cfg == NULL) {
-            d->cfg = map_cap(p, cap, &len);
-            if (d->cfg != NULL && len < 8) d->cfg = NULL;
-        }
-    }
-    if (d->common == NULL || d->notify == NULL || d->cfg == NULL) {
+    // Die Register-Fenster suchen (virtio.c)
+    struct virtio_regs r = { 0 };
+    bool found = virtio_find_regs(p, &r);
+    d->common = r.common;
+    d->notify = r.notify;
+    d->isr = r.isr;
+    d->cfg = r.cfg;
+    d->notify_mult = r.notify_mult;
+    d->notify_len = r.notify_len;
+    if (!found || r.cfg_len < 8) {
         return "keine moderne virtio-Schnittstelle (Register-Capabilities fehlen)";
     }
     pci_enable(p);
 
-    // 1. Zurücksetzen und warten, bis das Gerät es bestätigt
-    w8(d->common, C_STATUS, 0);
-    for (int i = 0; r8(d->common, C_STATUS) != 0; i++) {
-        if (i > 1000000) return "Gerät lässt sich nicht zurücksetzen";
-    }
-    // 2. "Gesehen" und "ich bin ein Treiber dafür"
-    w8(d->common, C_STATUS, S_ACKNOWLEDGE);
-    w8(d->common, C_STATUS, S_ACKNOWLEDGE | S_DRIVER);
-    // 3. Fähigkeiten aushandeln: nur, was wir verstehen
-    w32(d->common, C_DFSELECT, 0);
-    uint64_t have = r32(d->common, C_DF);
-    w32(d->common, C_DFSELECT, 1);
-    have |= (uint64_t)r32(d->common, C_DF) << 32;
-    if (!(have & (1ull << F_VERSION_1))) {
-        return "Gerät spricht kein virtio 1.x";
-    }
-    uint64_t want = have & ((1ull << F_VERSION_1) | (1ull << F_BLK_RO) | (1ull << F_BLK_FLUSH));
-    w32(d->common, C_GFSELECT, 0);
-    w32(d->common, C_GF, (uint32_t)want);
-    w32(d->common, C_GFSELECT, 1);
-    w32(d->common, C_GF, (uint32_t)(want >> 32));
-    w8(d->common, C_STATUS, S_ACKNOWLEDGE | S_DRIVER | S_FEATURES_OK);
-    if (!(r8(d->common, C_STATUS) & S_FEATURES_OK)) {
-        return "Gerät lehnt die Fähigkeiten ab";
+    // 1.-3. Zurücksetzen, "gesehen", Fähigkeiten aushandeln: nur, was wir verstehen (virtio.c)
+    uint64_t want = 0;
+    const char *err = virtio_negotiate(&r, (1ull << F_BLK_RO) | (1ull << F_BLK_FLUSH), &want);
+    if (err != NULL) {
+        return err;
     }
     d->features = want;
     d->readonly = want & (1ull << F_BLK_RO);
     d->flush = want & (1ull << F_BLK_FLUSH);
 
     // 4. Virtqueue 0 einrichten
-    w16(d->common, C_QSELECT, 0);
-    uint16_t max = r16(d->common, C_QSIZE);
+    vw16(d->common, VC_QSELECT, 0);
+    uint16_t max = vr16(d->common, VC_QSIZE);
     if (max == 0) {
         return "Gerät hat keine Warteschlange 0";
     }
@@ -259,7 +138,7 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
     if (d->qsize < 3 * BLK_SLOTS || (d->qsize & (d->qsize - 1)) != 0) {     // 3 Deskriptoren je Platz
         return "Warteschlange zu klein (weniger als 24 Einträge)";
     }
-    w16(d->common, C_QSIZE, d->qsize);
+    vw16(d->common, VC_QSIZE, d->qsize);
     d->ring_phys = pmm_alloc_zero();
     if (d->ring_phys == 0) {
         return "kein Speicher für die Warteschlange";
@@ -281,41 +160,41 @@ static const char *setup(struct blk_dev *d, struct pci_device *p) {
         // Feste Kette je Platz: Kopf -> Daten -> Status
         struct vq_desc *k = &d->desc[3 * s];
         k[0] = (struct vq_desc){ d->ring_phys + OFF_HDR + s * sizeof(struct blk_req), sizeof(struct blk_req),
-                                 D_NEXT, (uint16_t)(3 * s + 1) };
-        k[1] = (struct vq_desc){ sl->buf_phys, BLK_SECTOR, D_NEXT, (uint16_t)(3 * s + 2) };
-        k[2] = (struct vq_desc){ d->ring_phys + OFF_STATUS + s, 1, D_WRITE, 0 };
+                                 VQ_D_NEXT, (uint16_t)(3 * s + 1) };
+        k[1] = (struct vq_desc){ sl->buf_phys, BLK_SECTOR, VQ_D_NEXT, (uint16_t)(3 * s + 2) };
+        k[2] = (struct vq_desc){ d->ring_phys + OFF_STATUS + s, 1, VQ_D_WRITE, 0 };
     }
-    w64(d->common, C_QDESC, d->ring_phys + OFF_DESC);
-    w64(d->common, C_QDRIVER, d->ring_phys + OFF_AVAIL);
-    w64(d->common, C_QDEVICE, d->ring_phys + OFF_USED);
-    d->notify_off = r16(d->common, C_QNOTIFYOFF);
+    vw64(d->common, VC_QDESC, d->ring_phys + OFF_DESC);
+    vw64(d->common, VC_QDRIVER, d->ring_phys + OFF_AVAIL);
+    vw64(d->common, VC_QDEVICE, d->ring_phys + OFF_USED);
+    d->notify_off = vr16(d->common, VC_QNOTIFYOFF);
     if ((uint64_t)d->notify_off * d->notify_mult + 2 > d->notify_len) {
         return "Notify-Register liegt außerhalb seines Fensters";
     }
 
     // 5. Interrupt: MSI-X Eintrag 0 -> unser Vektor; das Gerät muss den Eintrag annehmen
     d->vector = (uint8_t)(VEC_DISK_BASE + (d - devs));
-    w16(d->common, C_MSIX, NO_VECTOR);          // Konfigurationsänderungen: kein Interrupt
+    vw16(d->common, VC_MSIX, VIRTIO_NO_VECTOR);          // Konfigurationsänderungen: kein Interrupt
     if (pci_msix_setup(p, 0, d->vector)) {
         idt_set_handler(d->vector, blk_irq);
-        w16(d->common, C_QMSIX, 0);
-        d->msix = r16(d->common, C_QMSIX) == 0;
+        vw16(d->common, VC_QMSIX, 0);
+        d->msix = vr16(d->common, VC_QMSIX) == 0;
     }
     if (!d->msix) {
-        w16(d->common, C_QMSIX, NO_VECTOR);
+        vw16(d->common, VC_QMSIX, VIRTIO_NO_VECTOR);
         TRACE(TC_DEV, "virtio-blk: kein MSI-X — der Scheduler fragt den used-Ring ab");
     }
-    w16(d->common, C_QENABLE, 1);
+    vw16(d->common, VC_QENABLE, 1);
 
     // 6. Größe lesen — zweimal, falls sie sich dazwischen ändert (config_generation)
     uint8_t g;
     do {
-        g = r8(d->common, C_GEN);
-        d->sectors = r32(d->cfg, 0) | (uint64_t)r32(d->cfg, 4) << 32;
-    } while (g != r8(d->common, C_GEN));
+        g = vr8(d->common, VC_GEN);
+        d->sectors = vr32(d->cfg, 0) | (uint64_t)vr32(d->cfg, 4) << 32;
+    } while (g != vr8(d->common, VC_GEN));
 
     // 7. Los
-    w8(d->common, C_STATUS, S_ACKNOWLEDGE | S_DRIVER | S_FEATURES_OK | S_DRIVER_OK);
+    vw8(d->common, VC_STATUS, VS_ACKNOWLEDGE | VS_DRIVER | VS_FEATURES_OK | VS_DRIVER_OK);
     TRACE(TC_DEV, "virtio-blk: %lu Sektoren, Warteschlange %lu, %lu Plätze, Notify-Offset %lu",
           d->sectors, (uint64_t)d->qsize, (uint64_t)BLK_SLOTS, (uint64_t)d->notify_off * d->notify_mult);
     return NULL;
@@ -332,7 +211,7 @@ void blk_init(void) {
         const char *err = setup(d, p);
         if (err != NULL) {
             if (d->common != NULL) {
-                w8(d->common, C_STATUS, S_FAILED);
+                vw8(d->common, VC_STATUS, VS_FAILED);
             }
             pci_write16(p, 0x04, pci_read16(p, 0x04) & ~(1 << 2));  // kein DMA mehr (Seiten bleiben liegen)
             init_error = err;
@@ -366,7 +245,7 @@ void blk_poll(struct blk_dev *d) {
         if (idx == d->last_used) {
             break;
         }
-        barrier();      // erst idx lesen, dann den Eintrag (x86 ordnet Lesezugriffe, der Compiler nicht)
+        vbarrier();      // erst idx lesen, dann den Eintrag (x86 ordnet Lesezugriffe, der Compiler nicht)
         uint32_t id = d->used->ring[d->last_used % d->qsize].id;
         d->last_used++;
         uint32_t s = id / 3;
@@ -456,14 +335,14 @@ static int submit(struct blk_dev *d, uint32_t type, uint64_t sector, uint32_t n,
     } else {
         k[0].next = (uint16_t)(3 * s + 1);
         k[1].len = n * BLK_SECTOR;
-        k[1].flags = D_NEXT | (type == T_IN ? D_WRITE : 0);     // lesen: das Gerät schreibt in den Puffer
+        k[1].flags = VQ_D_NEXT | (type == T_IN ? VQ_D_WRITE : 0);     // lesen: das Gerät schreibt in den Puffer
     }
     // In den avail-Ring stellen, ERST DANN idx erhöhen: das Gerät darf nie einen halben Eintrag sehen
     d->avail->ring[d->avail->idx % d->qsize] = (uint16_t)(3 * s);
-    barrier();
+    vbarrier();
     *(volatile uint16_t *)&d->avail->idx = d->avail->idx + 1;
-    mfence();                                       // idx muss im RAM stehen, bevor das Gerät nachsieht
-    w16(d->notify, (uint32_t)d->notify_off * d->notify_mult, 0);     // "Warteschlange 0 hat Neues"
+    vmfence();                                       // idx muss im RAM stehen, bevor das Gerät nachsieht
+    vw16(d->notify, (uint32_t)d->notify_off * d->notify_mult, 0);     // "Warteschlange 0 hat Neues"
     if (type == T_IN) {
         d->stats.reads++;
         d->stats.sectors_read += n;

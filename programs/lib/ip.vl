@@ -1,0 +1,347 @@
+// ip.vl — mit dem Netz-Dienst reden (Etappe 19).
+//
+// Die Netzkarte hat nur der Netz-Dienst (programs/netz.vl): er kann ARP, IPv4, ICMP und UDP. Alle
+// anderen bekommen von ihm einen ZUGANG — ein Sendeende zu seinem Kanal mit eingeprägter Marke,
+// wie eine Schublade der Ablage. Aus einem Zugang öffnet man PORTS (wieder Sendeenden mit Marke);
+// was an einem Port ankommt, schickt der Dienst als Nachricht an einen Kanal des Programms. Leere
+// Nachrichten dort sind Proben des Dienstes ("empfängt hier noch jemand?"); ip.empfangen überspringt sie.
+//
+//   import "ip.vl" as ip;
+//   let rx: handle = channel();                         // hier kommen die Datagramme an
+//   let p: handle = ip.oeffnen(zugang, 7, rx);          // Port 7 (0: irgendein freier); leer: ip.letzter_fehler()
+//   _ = ip.senden(p, ip.adresse(10, 0, 2, 2), 5555, "hallo");
+//   let n: int = ip.empfangen(rx, puffer[..], &von, 1000);    // höchstens 1 s warten (-1: ohne Frist)
+//   let us: int = ip.ping(zugang, ip.adresse(10, 0, 2, 2), 1, 1000);
+//
+// Ein Zugang kann auf EINEN Port beschränkt sein (run … +netz=7, ip.nur_port): dann lässt er sich
+// nur für diesen Port öffnen, und ping geht nicht. Wer keinen Zugang hat, hat kein Netz.
+
+import "std.vl";
+import "text.vl" as text;
+
+// Anfragen an den Dienst (Byte 0)
+pub const OP_OEFFNEN: int = 1;      // Zugang: Port (2 Bytes)                 + Antwort-Kanal, Liefer-Kanal
+pub const OP_SENDEN: int = 2;       // Port: Ziel-IP (4), Ziel-Port (2), Daten  (keine Antwort: UDP)
+pub const OP_SCHLIESSEN: int = 3;   // Port                                    (keine Antwort)
+pub const OP_PING: int = 4;         // Zugang: Ziel-IP (4), Folgenummer (2)    + Antwort-Kanal
+pub const OP_INFO: int = 5;         // Zugang                                  + Antwort-Kanal
+pub const OP_NUR_PORT: int = 6;     // Zugang: Port (2)                        + Antwort-Kanal
+
+// Fehler (negativ)
+pub const KEIN_RECHT: int = 0 - 1;  // der Zugang erlaubt diesen Port nicht (oder kein ping)
+pub const BELEGT: int = 0 - 2;      // den Port hat schon jemand
+pub const VOLL: int = 0 - 3;        // der Dienst (oder die eigene Bank) hat keinen Platz mehr
+pub const UNGUELTIG: int = 0 - 4;   // Port, Adresse oder Daten ungültig
+pub const STUMM: int = 0 - 5;       // der Dienst antwortet nicht (gibt es nicht mehr / Port geschlossen)
+pub const ZEIT: int = 0 - 6;        // keine Antwort in der Zeit
+
+pub const NUTZLAST_MAX: int = 248;  // so viele Daten-Bytes passen in ein Datagramm (eine Nachricht: 256)
+pub const KOPF: int = 6;            // eine Lieferung: Absender-IP (4), Absender-Port (2), dann die Daten
+const TAG_MS: int = 86400000;       // länger wartet recv_for nicht (sonst Abbruch): darüber ohne Frist
+
+// Wer ein Datagramm geschickt hat
+pub struct Absender {
+    ip: int,
+    port: int,
+}
+
+// Was ip.info liefert
+pub struct Info {
+    ip: int,
+    maske: int,
+    gateway: int,
+    mac: int,
+    empfangen: int,         // Rahmen
+    gesendet: int,
+    ports: int,             // offene Ports
+    arp: int,               // bekannte Nachbarn
+}
+
+buf ip_frage[256];
+buf ip_antwort[256];
+buf ip_hex[2];
+var ip_letzter: int;        // Ergebnis der letzten Anfrage (Zahl oder Fehler)
+
+pub fn letzter_fehler() -> int {
+    return ip_letzter;
+}
+
+// a.b.c.d als Zahl (erstes Byte oben)
+pub fn adresse(a: int, b: int, c: int, d: int) -> int {
+    return ((a & 255) << 24) | ((b & 255) << 16) | ((c & 255) << 8) | (d & 255);
+}
+
+// "10.0.2.2" -> Zahl, -1 wenn es keine Adresse ist
+pub fn adresse_lesen(s: str) -> int {
+    let wert: int = 0;
+    let teile: int = 0;
+    let p: int = 0;
+    while teile < 4 {
+        let ende: int = p;
+        while ende < len(s) && s[ende] != '.' {
+            ende += 1;
+        }
+        let z: int = text.to_int(s[p..ende]);
+        if z < 0 || z > 255 {
+            return 0 - 1;
+        }
+        wert = (wert << 8) | z;
+        teile += 1;
+        if teile < 4 {
+            if ende >= len(s) {
+                return 0 - 1;           // zu wenige Teile
+            }
+            p = ende + 1;
+        } else if ende != len(s) {
+            return 0 - 1;               // zu viele
+        }
+    }
+    return wert;
+}
+
+pub fn adresse_zeigen(con: handle, a: int) {
+    print_int(con, (a >> 24) & 255);
+    print(con, ".");
+    print_int(con, (a >> 16) & 255);
+    print(con, ".");
+    print_int(con, (a >> 8) & 255);
+    print(con, ".");
+    print_int(con, a & 255);
+}
+
+pub fn mac_zeigen(con: handle, m: int) {
+    let ziffern: str = "0123456789abcdef";
+    let k: int = 40;
+    while k >= 0 {
+        let b: int = (m >> k) & 255;
+        ip_hex[0] = ziffern[b >> 4];
+        ip_hex[1] = ziffern[b & 15];
+        write_bytes(con, ip_hex, 2);
+        if k > 0 {
+            print(con, ":");
+        }
+        k -= 8;
+    }
+}
+
+pub fn fehler(r: int) -> str {
+    if r == KEIN_RECHT {
+        return "kein Recht (der Zugang erlaubt das nicht)";
+    }
+    if r == BELEGT {
+        return "Port ist schon belegt";
+    }
+    if r == VOLL {
+        return "kein Platz mehr";
+    }
+    if r == UNGUELTIG {
+        return "ungültig";
+    }
+    if r == STUMM {
+        return "der Netz-Dienst antwortet nicht";
+    }
+    if r == ZEIT {
+        return "keine Antwort";
+    }
+    return "unbekannter Fehler";
+}
+
+fn port_bytes(p: int, port: int) {
+    ip_frage[p] = (port >> 8) & 255;
+    ip_frage[p + 1] = port & 255;
+}
+
+fn ip_bytes(p: int, a: int) {
+    ip_frage[p] = (a >> 24) & 255;
+    ip_frage[p + 1] = (a >> 16) & 255;
+    ip_frage[p + 2] = (a >> 8) & 255;
+    ip_frage[p + 3] = a & 255;
+}
+
+// Anfrage (n Bytes in ip_frage) mit eigenem Antwort-Kanal und bis zu einem weiteren Handle h schicken,
+// auf die Antwort warten. Ergebnis (Bytes 0-7 der Antwort) in ip_letzter, oder STUMM.
+// Rückgabe: das Handle, das die Antwort mitbrachte (leer, wenn keins)
+fn fragen(z: handle, n: int, h: handle) -> handle {
+    ip_letzter = STUMM;
+    if is_none(z) || kind(z) != T_CHANNEL {
+        return none();
+    }
+    let rx: handle = channel();
+    if is_none(rx) {
+        ip_letzter = VOLL;              // die eigene Bank ist voll
+        return none();
+    }
+    let tx: handle = sender(rx);
+    let r: int = 0;
+    if is_none(h) {
+        r = send(z, text(ip_frage, n), tx);
+    } else {
+        r = send(z, text(ip_frage, n), tx, h);
+    }
+    drop(tx);           // nur der Dienst hält jetzt ein Sendeende: gibt es ihn nicht mehr, liefert recv -1
+    if r < 0 {
+        drop(rx);
+        return none();
+    }
+    let m: int = recv(rx, ip_antwort, size(ip_antwort));
+    let mit: handle = none();
+    if m >= 8 {
+        ip_letzter = load64(ip_antwort);
+        if handles(rx) > 0 {
+            mit = take(rx, 0);
+        }
+    }
+    drop(rx);
+    return mit;
+}
+
+// Port öffnen (0: irgendein freier); was dort ankommt, geht an rx (ein eigenes Empfangsende).
+// Rückgabe: der Port (ein Handle) — leer bei Fehler, dann sagt letzter_fehler() warum.
+// Die Portnummer steht danach in letzter_fehler() (positiv).
+pub fn oeffnen(zugang: handle, port: int, rx: handle) -> handle {
+    if port < 0 || port > 65535 {
+        ip_letzter = UNGUELTIG;
+        return none();
+    }
+    if is_none(rx) || kind(rx) != T_CHANNEL {
+        ip_letzter = VOLL;              // typisch: channel() ging nicht, die eigene Bank ist voll (Review-Fund)
+        return none();
+    }
+    ip_frage[0] = OP_OEFFNEN;
+    port_bytes(1, port);
+    let liefer: handle = sender(rx);
+    let p: handle = fragen(zugang, 3, liefer);
+    drop(liefer);
+    if ip_letzter < 0 {
+        drop(p);
+        return none();
+    }
+    return p;
+}
+
+// Ein Datagramm schicken (höchstens NUTZLAST_MAX Bytes). Wie bei UDP: keine Antwort, keine Garantie.
+pub fn senden(port: handle, ziel: int, zport: int, daten: str) -> int {
+    if len(daten) > NUTZLAST_MAX || zport <= 0 || zport > 65535 {
+        return UNGUELTIG;
+    }
+    if is_none(port) || kind(port) != T_CHANNEL {
+        return STUMM;
+    }
+    ip_frage[0] = OP_SENDEN;
+    ip_bytes(1, ziel);
+    port_bytes(5, zport);
+    for i in 0..len(daten) {
+        ip_frage[7 + i] = daten[i];
+    }
+    if send(port, text(ip_frage, 7 + len(daten))) < 0 {
+        return STUMM;
+    }
+    return 0;
+}
+
+// Port schließen (danach liefert recv auf dem eigenen Kanal -1, wenn sonst niemand sendet)
+pub fn schliessen(port: handle) {
+    if !is_none(port) && kind(port) == T_CHANNEL {
+        ip_frage[0] = OP_SCHLIESSEN;
+        _ = send(port, text(ip_frage, 1));
+    }
+}
+
+// Ein Datagramm empfangen: Daten nach ziel (so viel hineinpasst), Absender nach von.
+// ms: höchstens so lange warten (-1: ohne Frist; mehr als ein Tag: ein Tag). Rückgabe: Länge der Daten,
+// ZEIT oder STUMM
+pub fn empfangen(rx: handle, ziel: []byte, von: &Absender, ms: int) -> int {
+    let n: int = 0;
+    while n == 0 {                      // 0 Bytes: der Dienst fragt nur, ob noch jemand empfängt — weiter
+        if ms < 0 || ms > TAG_MS {
+            n = recv(rx, ip_antwort, size(ip_antwort));
+        } else {
+            n = recv_for(rx, ip_antwort, size(ip_antwort), ms);    // (nach einer Probe: die Frist neu)
+        }
+    }
+    if n == 0 - 3 {
+        return ZEIT;
+    }
+    if n < KOPF {
+        return STUMM;                   // -1: der Port ist zu (oder der Dienst ist weg)
+    }
+    von.ip = (ip_antwort[0] << 24) | (ip_antwort[1] << 16) | (ip_antwort[2] << 8) | ip_antwort[3];
+    von.port = (ip_antwort[4] << 8) | ip_antwort[5];
+    let k: int = n - KOPF;
+    if k > len(ziel) {
+        k = len(ziel);
+    }
+    for i in 0..k {
+        ziel[i] = ip_antwort[KOPF + i];
+    }
+    return k;
+}
+
+// Ping: Echo-Anfrage an ziel, höchstens ms warten (0..PING_MAX_MS). Rückgabe: Laufzeit in µs, oder ZEIT,
+// KEIN_RECHT ... (Der Dienst merkt sich einen Ping höchstens PING_MAX_MS lang.)
+pub const PING_MAX_MS: int = 3000;
+pub fn ping(zugang: handle, ziel: int, folge: int, ms: int) -> int {
+    if is_none(zugang) || kind(zugang) != T_CHANNEL {
+        return STUMM;
+    }
+    if ms < 0 || ms > PING_MAX_MS {
+        return UNGUELTIG;
+    }
+    let rx: handle = channel();
+    if is_none(rx) {
+        return VOLL;
+    }
+    let tx: handle = sender(rx);
+    ip_frage[0] = OP_PING;
+    ip_bytes(1, ziel);
+    port_bytes(5, folge & 0xFFFF);
+    let r: int = send(zugang, text(ip_frage, 7), tx);
+    drop(tx);
+    if r < 0 {
+        drop(rx);
+        return STUMM;
+    }
+    let m: int = recv_for(rx, ip_antwort, size(ip_antwort), ms);
+    drop(rx);
+    if m == 0 - 3 || m == 0 - 1 {
+        return ZEIT;                    // -1: der Dienst hat aufgegeben (und den Kanal fallen lassen)
+    }
+    if m < 8 {
+        return STUMM;
+    }
+    return load64(ip_antwort);
+}
+
+// Derselbe Zugang, aber nur noch für einen Port (kein ping). Leer bei Fehler (letzter_fehler()).
+pub fn nur_port(zugang: handle, port: int) -> handle {
+    if port <= 0 || port > 65535 {
+        ip_letzter = UNGUELTIG;
+        return none();
+    }
+    ip_frage[0] = OP_NUR_PORT;
+    port_bytes(1, port);
+    let z: handle = fragen(zugang, 3, none());
+    if ip_letzter < 0 {
+        drop(z);
+        return none();
+    }
+    return z;
+}
+
+// Adresse, Zähler, offene Ports. Rückgabe: 0 oder ein Fehler
+pub fn info(zugang: handle, i: &Info) -> int {
+    ip_frage[0] = OP_INFO;
+    drop(fragen(zugang, 1, none()));
+    if ip_letzter < 0 {
+        return ip_letzter;
+    }
+    i.ip = load64(ip_antwort + 8);
+    i.maske = load64(ip_antwort + 16);
+    i.gateway = load64(ip_antwort + 24);
+    i.mac = load64(ip_antwort + 32);
+    i.empfangen = load64(ip_antwort + 40);
+    i.gesendet = load64(ip_antwort + 48);
+    i.ports = load64(ip_antwort + 56);
+    i.arp = load64(ip_antwort + 64);
+    return 0;
+}

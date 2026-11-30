@@ -22,6 +22,8 @@
 #include "pci.h"
 #include "blk.h"
 #include "disk.h"
+#include "net.h"
+#include "nic.h"
 #include "ckpt.h"
 #include "io.h"
 #include "kprintf.h"
@@ -63,6 +65,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_BANK]     = "Speicherbänke: wer anlegt, bezahlt",
     [PH_ABLAGE]   = "Die Ablage: Schubladen statt Dateien",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
+    [PH_NET]      = "Die Netzkarte: der Kernel bewegt nur Rahmen",
     [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
     [PH_DONE]     = "Zusammenfassung",
@@ -73,7 +76,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_DISK] = "disk", [PH_NET] = "net", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -267,6 +270,15 @@ static const char *const intros[PH_COUNT] = {
         "Platte an mehrere Programme, ohne Dateisystem und ohne dass der Kernel wissen müsste, wem was\n"
         "gehört. Ausschnitte behalten Rechte und Widerrufer; restrict nimmt das Schreibrecht weg.\n"
         "Während das Gerät arbeitet, schläft der Task (wartet auf Platte) — die anderen laufen weiter.\n",
+    [PH_NET] =
+        "Unix hat den Netzwerk-Stack im Kernel und Sockets als Dateien: jedes Programm darf socket()\n"
+        "aufrufen. void trennt anders: der KERNEL kennt nur Ethernet-Rahmen. Der Treiber (virtio-net) hat\n"
+        "zwei Virtqueues — Empfang (leere 2-KiB-Puffer, die das Gerät füllt) und Senden —, und das\n"
+        "Capability-Objekt NETZKARTE kann nur: mac(), recv(puffer) (wartet nie), send() und Zähler lesen.\n"
+        "Liegen Rahmen bereit, schickt der Kernel dem Halter eine Nachricht (notify, wie bei Strg+C).\n"
+        "ARP, IP, ICMP und UDP sind ein ganz normales VL-Programm (programs/netz.vl), und NUR es hat die\n"
+        "Netzkarte. Alle anderen bekommen von ihm einen ZUGANG und daraus PORTS — Sendeenden mit Marken,\n"
+        "wie Schubladen. Wer +netz=7 bekommt, kann nur Port 7 öffnen; wer nichts bekommt, hat kein Netz.\n",
     [PH_PERSIST] =
         "Programme speichern nichts, und es gibt keine Dateien. Stattdessen hält der Kernel alle 30 s\n"
         "(ckpt=N) die ganze Welt an — zwischen zwei Anweisungen, da ist sie in sich stimmig — und schreibt\n"
@@ -1126,6 +1138,31 @@ static void page_disk(void) {
     kprintf("  %u Ausschnitt(e) leben noch\n", disk_views());
 }
 
+static void page_net(void) {
+    if (!net_present()) {
+        section("Keine Netzkarte");
+        kprintf("  %s\n  (Mit make run hängt QEMU eine an: -netdev user,... -device virtio-net-pci.)\n",
+                net_init_error() ? net_init_error() : "virtio-net nicht gefunden");
+        return;
+    }
+    const struct pci_device *p = net_pci();
+    const uint8_t *m = net_mac();
+    section("Die Karte");
+    kprintf("  PCI %02x:%02x.%x, MAC %02x:%02x:%02x:%02x:%02x:%02x, %s\n", p->bus, p->dev, p->fn, m[0], m[1], m[2], m[3],
+            m[4], m[5], net_uses_msix() ? "Interrupt über MSI-X" : "ohne Interrupt (der Scheduler fragt ab)");
+    kprintf("  Virtqueue 0 (Empfang): %u Puffer à 2 KiB — das Gerät füllt einen pro Rahmen\n", net_rx_size());
+    kprintf("  Virtqueue 1 (Senden):  %u Puffer, %u gerade unterwegs\n", net_tx_size(), net_tx_inflight());
+    const struct net_stats *s = net_stats();
+    section("Bisher");
+    kprintf("  %lu Rahmen empfangen (%lu Bytes), %lu gesendet (%lu Bytes)\n", s->rx_frames, s->rx_bytes, s->tx_frames,
+            s->tx_bytes);
+    kprintf("  %lu-mal alle Sendepuffer belegt, %lu kaputte Rahmen verworfen, %lu Interrupts, %lu-mal angestoßen\n",
+            s->tx_full, s->rx_bad, s->irqs, s->kicks);
+    const struct nic_info *ni = nic_info();
+    kprintf("  %lu Nachricht(en) \"Rahmen da\" verschickt; %s\n", ni->events,
+            ni->bound ? "gebunden (jemand hört zu)" : "niemand hört gerade zu");
+}
+
 static void page_persist(void) {
     const struct ckpt_stats *s = ckpt_stats();
     if (!s->enabled) {
@@ -1383,6 +1420,7 @@ void explain_step(enum phase p) {
     case PH_ABLAGE:   page_ablage(); page_tasks(); break;
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
+    case PH_NET:      page_net(); page_tasks(); break;
     case PH_PERSIST:  page_persist();  break;
     case PH_DONE:     page_done();     break;
     default: break;
@@ -1631,6 +1669,15 @@ void explain_export(bool crashed) {
     uint64_t bmint, bsent;
     chan_badge_stats(&bmint, &bsent);
     jf(",\"ablage\":{\"minted\":%lu,\"badged\":%lu}", bmint, bsent);
+    if (net_present()) {
+        const struct net_stats *ns = net_stats();
+        const uint8_t *m = net_mac();
+        jf(",\"net\":{\"mac\":\"%02x:%02x:%02x:%02x:%02x:%02x\",\"msix\":%s,\"rx_size\":%u,\"tx_size\":%u,"
+           "\"rx_frames\":%lu,\"rx_bytes\":%lu,\"tx_frames\":%lu,\"tx_bytes\":%lu,\"tx_full\":%lu,\"rx_bad\":%lu,"
+           "\"irqs\":%lu,\"events\":%lu}", m[0], m[1], m[2], m[3], m[4], m[5], net_uses_msix() ? "true" : "false",
+           net_rx_size(), net_tx_size(), ns->rx_frames, ns->rx_bytes, ns->tx_frames, ns->tx_bytes, ns->tx_full,
+           ns->rx_bad, ns->irqs, nic_info()->events);
+    }
     const struct hlist_stats *hls = hlist_stats();
     jf(",\"hlist\":{\"created\":%lu,\"freed\":%lu,\"puts\":%lu,\"gets\":%lu,\"cut\":%lu,\"alive\":%lu}",
        hls->created, hls->freed, hls->puts, hls->gets, hls->cut, (uint64_t)hls->alive);

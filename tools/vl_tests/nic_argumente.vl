@@ -1,0 +1,5 @@
+// erwartet: nic_send erwartet 3 Argument(e), nicht 2
+buf rahmen[60];
+fn main() -> int {
+    return nic_send(cap(0), rahmen);
+}

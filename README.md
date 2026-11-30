@@ -30,7 +30,9 @@ der Shell zeigt sie, `run bund +katalog` die Handle-Listen. Seit Etappe 17 bezah
 einer eigenen Speicherbank: `run wachsen +bank +speicher=512` wächst, bis sie voll ist, `speicher`
 zeigt, wer wie viel belegt. Seit Etappe 18 gibt es statt Dateien die **Ablage**: einen Dienst
 (`programs/ablage.vl`), der Texte und Handles unter Namen in Schubladen aufbewahrt — `leg`, `lies`,
-`ablage` in der Shell, `run notizbuch +schublade` für Programme.
+`ablage` in der Shell, `run notizbuch +schublade` für Programme. Seit Etappe 19 gibt es **Netz**: der
+Kernel bewegt nur Ethernet-Rahmen, ARP/IP/ICMP/UDP sind ein Programm (`programs/netz.vl`) —
+`ping 10.0.2.2` und `netz` in der Shell, `run widerhall +netz=7 &` für einen UDP-Echo-Dienst.
 
 ## Bauen & Starten
 
@@ -61,6 +63,17 @@ Seit Etappe 14 hängt `make run` eine Platte an: `build/disk.img` (seit Etappe 1
 zwischen zwei Starts erhalten — `run notiz +platte +lesen` in der Shell speichert eine Notiz, die
 nach dem nächsten `make run` noch da ist. `make clean` löscht sie mit. Die Tests bekommen jeweils
 eine eigene, frische Platte.
+
+Seit Etappe 19 hängt `make run` auch eine **Netzkarte** an (virtio-net am eingebauten "user"-Netz von
+QEMU: void ist 10.0.2.15, QEMU spielt das Gateway 10.0.2.2). UDP an Port 5555 des Rechners landet auf
+Port 7 in void:
+
+```sh
+void> run widerhall +netz=7 &          # in void: UDP-Echo auf Port 7
+echo hallo | nc -u -w1 localhost 5555  # auf dem Rechner (nc aus nmap-ncat): kommt als "hallo" zurück
+void> ping 10.0.2.2                    # das Gateway antwortet
+void> sende 10.0.2.2:6000 hallo        # an Port 6000 des Rechners (z. B. nc -u -l 6000)
+```
 
 Seit Etappe 15 überlebt die **ganze Welt** einen Neustart: der Kernel sichert alle 30 Sekunden
 (und beim Shell-Befehl `sichern`) alle Tasks, Kanäle und Handles in die hintere Hälfte der Platte.
@@ -95,12 +108,13 @@ QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
 |---|---|
 | `hilfe` | alle Befehle |
 | `ls` | Programme im Katalog |
-| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte); `&` im Hintergrund |
+| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte), `+netz` einen Zugang zum Netz-Dienst (Platz 6; `+netz=PORT`: nur dieser UDP-Port, kein ping); `&` im Hintergrund |
 | `jobs`, `kill N` | Hintergrund-Jobs ansehen, beenden (mit allem, was sie gestartet und angelegt haben) |
 | `ps` | alle Tasks im System |
 | `rechte` | welche Handles die Shell selbst hat |
 | `platte`, `sichern`, `speicher` | Plattengröße; die Welt jetzt sichern; was die Speicherbänke belegen |
 | `ablage [PFAD]`, `leg PFAD TEXT`, `lies PFAD`, `weg PFAD` | Etappe 18: was in einer Schublade liegt; Text ablegen (Schubladen auf dem Weg werden angelegt, z. B. `leg briefe/gruss Hallo`); zeigen; entfernen (Schubladen nur leer) |
+| `netz`, `ping ADRESSE [N]`, `sende ADRESSE:PORT TEXT` | Etappe 19: Adresse und Zähler des Netz-Dienstes; N Echo-Anfragen (Standard 3); ein UDP-Datagramm schicken und 1 s auf eine Antwort warten |
 | `zeit`, `echo TEXT`, `ende` | Zeit seit dem Start; Text ausgeben; Shell (und Welt) beenden |
 | Strg+C | bricht den Vordergrund-Job ab |
 
@@ -121,6 +135,10 @@ Zum Ausprobieren (Auswahl, `ls` zeigt alle):
 | `run notizbuch +schublade` (mehrmals) | ein Programm, das sich über die Ablage an frühere Läufe erinnert |
 | `run klingel +schublade=treff &`, dann `run rufer +schublade=treff` | ein Handle unter einem Namen finden — nur in derselben Schublade |
 | `run schubladen +katalog` | Marken, Schubladen nur zum Lesen, entfernte Schubladen |
+| `ping 10.0.2.2`, `netz` | Netz: ARP, IP und ICMP aus einem VL-Programm |
+| `run widerhall +netz=7 &`, dann auf dem Rechner `echo hallo \| nc -u -w1 localhost 5555` | ein UDP-Echo-Dienst in void, vom Rechner aus erreichbar |
+| `run widerhall +netz=8` | ein Zugang nur für Port 8 kann Port 7 nicht öffnen |
+| `run geduld &`, `sichern`, neu starten | `recv_for`: eine Frist, die den Neustart übersteht |
 
 `make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
 Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
@@ -159,6 +177,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 16 | VL 2.0: Strukturen, Felder `[N]T` und Ausschnitte `[]T` mit Grenzprüfung, Verweise `&S`, `var`, `for`, `+=`, Texte als Ergebnis, Module mit `pub` und `import … as`, Fehlermeldungen mit Quellzeile und Hinweis; Handle-Listen als Kernel-Objekt (`hlist`, `hput`, `hget`) — die Shell hält ihre Jobs darin | ✅ |
 | 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme wachsen (`mem.grow`, in VL `new [n]T`), bezahlt aus ihrer Speicherbank — auch Kanäle, Listen, Widerrufer, Programme; jeder Job der Shell hat eine eigene (`+speicher=KiB`), zerstört man sie, endet alles daraus | ✅ |
 | 18 | Ablage: ein Dienst als VL-Programm (`programs/ablage.vl`), der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt. Dazu Marken an Sendeenden (`sender(rx, marke)`, `badge`) und `try_send` | ✅ |
+| 19 | Netz: virtio-net als Capability (der Kernel kennt nur Ethernet-Rahmen; `notify` meldet "Rahmen da"), ARP/IPv4/ICMP/UDP als VL-Programm (`programs/netz.vl`), Zugänge und Ports als Sendeenden mit Marke (`+netz=PORT`), `ping`, `sende`, UDP-Echo `widerhall` vom Rechner aus; dazu `recv_for` (recv mit Frist) | ✅ |
 
 ## Aufbau
 
@@ -170,7 +189,8 @@ kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
 kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability;
                     Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c;
                     Etappe 16: hlist.c Handle-Listen; Etappe 17: bank.c Speicherbänke;
-                    Etappe 18: Marken in cap.c/chan.c)
+                    Etappe 18: Marken in cap.c/chan.c; Etappe 19: virtio.c gemeinsam für virtio-blk/-net,
+                    virtio_net.c Treiber, nic.c Netzkarte als Capability, recv_for in chan.c)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -180,7 +200,8 @@ tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fä
 tools/vbcrun.py     führt Bytecode auf dem Entwicklungsrechner aus (nur Konsole und Uhr) — für make check-vl
 tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
 programs/           void-Programme (VL und Bytecode-Assembler), tests/ = absichtlich fehlerhafte,
-                    lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl); ablage.vl = die Ablage (Etappe 18)
+                    lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl, ip.vl); ablage.vl = die Ablage (Etappe 18),
+                    netz.vl = der Netz-Dienst (Etappe 19)
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
 ```
@@ -325,4 +346,18 @@ nachvollziehen oder ändern kann.
 | 18 | Feste Größen: 128 Einträge, 64 Schubladen, Namen bis 32 Bytes, Texte bis 1024 Bytes (in Stücken zu 200 Bytes übertragen) | Strukturen liegen in `var`, die VM hat keinen freigebbaren Heap — die Bank der Ablage (1 MiB) ist damit nie in Gefahr |
 | 18 | Handles in der Ablage überleben das Ende des Jobs nicht, aus dessen Bank ihr Objekt bezahlt ist | die Shell zerstört die Bank eines Jobs — das Sendeende von `klingel` wird in der Ablage zum Grabstein (`ablage treff` zeigt „widerrufen“). Wer etwas Dauerhaftes ablegen will, legt es aus einer Bank an, die bleibt |
 | 18 | Die Shell startet die Ablage einmal pro Welt (erste Shell, eigene Bank aus der Wurzel) | danach lebt sie mit der Welt weiter — `ende` beendet sie mit allem anderen. Sie belegt einen der 16 Task-Plätze (`grenzen` schafft jetzt 13 statt 14) |
+| 19 | Der Kernel kennt nur Ethernet-Rahmen; ARP, IPv4, ICMP und UDP sind ein VL-Programm (`programs/netz.vl`) | "Treiber im Kernel, Protokoll als Programm": ein Fehler im Protokoll trifft nur diesen Dienst, nicht den Kernel. Und die Rechte sind Handles: wer keinen Zugang hat, hat kein Netz; `+netz=7` gibt einen, der nur Port 7 öffnen kann |
+| 19 | Nur der Netz-Dienst hat die Netzkarte: die Shell bekommt sie in Platz 8, gibt sie beim Start an ihn weiter und schließt ihr eigenes Handle | sonst könnte die Shell (oder wem sie die Karte gibt) Rahmen mit fremden Absendern schicken oder alles mitlesen. Bricht der Dienst ab, ist das Netz bis zum nächsten frischen Start weg (wie bei der Ablage) |
+| 19 | `nic.recv` und `nic.send` warten nie; "Rahmen da" kommt per `notify` als Nachricht — eine, bis sie abgeholt ist | der Dienst wartet mit EINEM `recv` auf Rahmen und auf Anfragen der Programme (wie die Shell auf Jobs und Strg+C). Der Kernel schickt die nächste erst, wenn keine mehr im Kanal wartet: ein beschäftigter Dienst wird nicht zugeschüttet |
+| 19 | 32 Empfangs- und 16 Sendepuffer à 2 KiB; sind sie voll, verwirft das Gerät (empfangen) bzw. `send` liefert -2 | Ethernet darf verlieren — wer zuverlässig will, wiederholt (ping zählt, was ankommt). Ein Kernel, der für einen langsamen Dienst Rahmen aufstaut, wäre ein Speicherleck von außen |
+| 19 | Feste Adresse 10.0.2.15/24, Gateway 10.0.2.2, kein DHCP | so richtet QEMU sein "user"-Netz ein. DHCP wäre ein eigenes kleines Programm (UDP 67/68) — der nächste Schritt, wenn void in anderen Netzen laufen soll |
+| 19 | Datagramme höchstens 248 Bytes; IP-Teilstücke werden verworfen, wir senden mit "nicht zerteilen" | ein Datagramm reist als eine Nachricht (256 Bytes, 6 davon für den Absender). Größere bräuchten Stücke wie bei der Ablage — für ping, Echo und kleine Dienste reicht es |
+| 19 | Zugang und Port sind Sendeenden mit Marke (Zugang: erlaubter Port << 2 \| 1; Port: Generation << 10 \| Nummer << 2 \| 2) | wie Schubladen (Etappe 18): nur der Dienst kann prägen, der Kernel legt die Marke jeder Nachricht bei. Ein geschlossener Port zählt seine Generation hoch — alte Port-Handles senden ins Leere |
+| 19 | Ports werden frei auf `schliessen`, wenn der Liefer-Kanal abgeschnitten ist (der Job endete), wenn ein Datagramm ihn tot findet — oder wenn ein Port gebraucht wird: dann fragt der Dienst jeden Liefer-Kanal mit einer leeren Nachricht (`ip.empfangen` überspringt sie) | der Dienst kann nicht wissen, wann ein Programm sein Empfangsende fallen lässt; ohne Nachfrage hielte ein Programm, das 16 Ports öffnet und geht, alle für immer (Test-Fund). Die Probe nur bei Bedarf: sie landet bei jedem Empfänger |
+| 19 | Den eigenen Kanal (einen Zugang oder Port) nimmt der Dienst nicht als Antwort- oder Liefer-Kanal — neue Anweisung `chan.owns` (VL `sends_to(h, rx)`) | sonst läse er seine eigenen Lieferungen als Anfragen mit der Marke des Fremden (ein Datagramm von 3.x.x.x schlösse einen fremden Port), und der Port bliebe für immer belegt — auch über `sichern` hinweg (Test-Fund) |
+| 19 | Ein Ping wird höchstens 3 s gemerkt (`ip.PING_MAX_MS`); sind alle 8 Plätze belegt, verdrängt ein neuer den ältesten | wer ins Leere pingt, soll die anderen nicht aussperren (Review- und Test-Fund) |
+| 19 | Keine Antwort an Absender 0.0.0.0, "an alle" oder Gruppen; 10.0.2.255 geht ohne ARP an alle | RFC 1122 — sonst ginge ein Echo an alle (Verstärker), Review- und Test-Fund |
+| 19 | `recv_for(rx, puffer, max, ms)`: recv mit Frist (-3 = Zeit um); die Frist übersteht das Sichern | ping braucht eine Zeitgrenze und der Dienst ARP-Wiederholungen — ohne eine zweite Art zu warten. Für die Verklemmungs-Suche ist ein `recv_for` immer weckbar (die Zeit läuft ab) |
+| 19 | Rahmen, die beim Sichern unterwegs waren, sind nach dem Laden verloren; die Bindung der Netzkarte und der Dienst (mit seiner Nachbar-Tabelle) bleiben | das Netz ist Außenwelt, wie Konsole und Platte. Nach dem Laden läuft der Dienst weiter; ARP und ping wiederholen sich ohnehin |
+| 19 | Ein Paket mit 0 Bytes (nur über `-netdev dgram` möglich) legt QEMUs Empfang still | eine QEMU-Eigenheit: virtio-net nimmt "0 Bytes" an, QEMU liest das als "später noch einmal". Echte Ethernet-Rahmen sind nie leer; der Fuzz-Test in `make test` schickt deshalb mindestens 1 Byte |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

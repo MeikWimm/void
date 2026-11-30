@@ -15,6 +15,7 @@
  *
  *   Task           einmal, wenn er endet (ist er schon zu Ende: sofort)
  *   Unterbrechung  bei jedem Strg+C (nur wer ein Handle darauf hat: die Shell)
+ *   Netzkarte      Etappe 19: wenn Rahmen bereitliegen (nic.h) — eine Nachricht, bis sie abgeholt ist
  *
  * Pro Quelle gibt es höchstens eine Bindung; neues notify ersetzt die alte
  * (bei einem Task braucht notify deshalb das Schreibrecht, wie kill).

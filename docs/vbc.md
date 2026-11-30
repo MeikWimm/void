@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank, 14 Netzkarte; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -104,6 +104,7 @@ Immediates folgen direkt dem Opcode.
 | `0x85` | `mem.grow` | | `[i Seiten] → [i]` eigenen Speicher um so viele Seiten (4096 Bytes, mit Nullen) verlängern, bezahlt aus der eigenen Speicherbank; Ergebnis: alte Größe in Seiten, -1 = Bank voll oder über 16 MiB (`err.text`) |
 | `0x86` | `task.spawnb` | u8 n | `[Bank, Programm, h × n] → [Task]` wie `task.spawn`, aber der neue Task bezahlt aus dieser Bank (Schreibrecht; das leere Handle: die eigene) |
 | `0x87` | `chan.trysend` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` wie `chan.send`, wartet aber nie: -2 = Schlange voll; ein widerrufenes Sendeende liefert -1 (statt Abbruch), widerrufene Handles reisen als Grabstein mit (Etappe 18) |
+| `0x88` | `chan.owns` | | `[h, h Empfangsende] → [i]` 1, wenn h ein Sendeende des Kanals hinter dem Empfangsende ist (Leserecht auf das Empfangsende); leer oder widerrufen: 0 — damit erkennt ein Dienst, ob man ihm seinen eigenen Kanal unterschiebt (Etappe 19) |
 | `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn, ein widerrufenes legt einen Grabstein ab (seit Etappe 18) |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
@@ -138,6 +139,7 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Task | 1 | `status` | – | 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet |
 | Task | 2 | `kill` | – | 0 (braucht Schreibrecht) |
 | Kanal (Empfang) | 1 | `recv` | Adresse, max | Länge (wartet; -1 = keine Sender mehr, -2 = Handle-Tabelle voll, Nachricht bleibt). Nicht abgeholte Handles der vorigen Nachricht werden geschlossen |
+| Kanal (Empfang) | 6 | `recv_for` | Adresse, max, ms | wie `recv`, wartet aber höchstens ms Millisekunden: -3 = Zeit um (0 = nur nachsehen; negativ oder mehr als ein Tag: Abbruch) — Etappe 19 |
 | Kanal (Empfang) | 3 | `pending` | – | wartende Nachrichten |
 | Kanal (Empfang) | 4 | `handles` | – | Handles in der zuletzt empfangenen Nachricht |
 | Kanal (Empfang) | callh 1 | `take` | i | i-tes Handle der zuletzt empfangenen Nachricht |
@@ -156,6 +158,10 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Speicherbank | 1 | `used` | – | so viel ist aus ihr und ihren Unter-Bänken bezahlt (Leserecht) |
 | Speicherbank | 2 | `destroy` | – | alles aus ihr endet: Anzahl beendeter Tasks; -1 = die eigene Bank des Aufrufers oder eine darüber (Schreibrecht) |
 | Speicherbank | callh 0 | `sub` | bytes | Unter-Bank mit der Grenze bytes (mehr als die eigene Grenze wird gekürzt; eine Obergrenze, keine Reservierung); das leere Handle, wenn nicht einmal ihre Verwaltung passt (Schreibrecht) |
+| Netzkarte | 0 | `mac` | – | MAC-Adresse als Zahl (48 Bit, erstes Byte oben); braucht kein Recht — Etappe 19 |
+| Netzkarte | 1 | `recv` | Adresse, max | kopierte Bytes des ältesten empfangenen Ethernet-Rahmens (höchstens max, höchstens 1514, Rest abgeschnitten); 0 = keiner da; max < 14: Abbruch. Wartet nie (Leserecht) |
+| Netzkarte | 2 | `send` | Adresse, Länge | 0 = unterwegs; -1 = Länge nicht 14..1514; -2 = alle 16 Sendepuffer belegt. Wartet nie; kürzer als 60 Bytes füllt der Treiber mit Nullen auf (Schreibrecht) |
+| Netzkarte | 3 | `count` | i | Zähler: 0 empfangene, 1 gesendete Rahmen, 2 abgewiesen (voll), 3 kaputt empfangen, 4 Interrupts; sonst -1 (Leserecht) |
 | Handle-Liste | 0 | `len` | – | Anzahl Plätze; braucht kein Recht |
 | Handle-Liste | callh 0 | `get` | i | Kopie des Handles in Platz i in der eigenen Tabelle (Leserecht; leerer Platz: das leere Handle, widerrufener: ein Grabstein); Platz außerhalb oder Tabelle voll: Abbruch |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
@@ -185,7 +191,18 @@ Strg+C wartet pro Kanal höchstens einmal (weitere werden zusammengefasst). Als 
 nur, wenn der Zuhörer gerade mit `recv` auf genau diesen Kanal wartet; sonst (er tippt oder läuft)
 ist es ein gewöhnliches Zeichen 3, das er selbst liest. Zurückgehaltene
 Kernel-Nachrichten rücken vor wartenden Absendern nach. Der Kernel hält einen Verweis auf das Sendeende,
-solange die Bindung besteht.
+solange die Bindung besteht. Seit Etappe 19 ist auch die **Netzkarte** (Typ 14) eine Quelle: liegen
+empfangene Rahmen bereit, schickt der Kernel eine Nachricht — aber nur, wenn keine mit dieser Marke
+schon im Kanal wartet. Wer sie bekommt, holt mit `recv` (op 1) alle Rahmen ab, bis 0 kommt; kommen
+danach neue, gibt es die nächste Nachricht. Ein Kanal, an den die Netzkarte gebunden ist, gilt für die
+Verklemmungs-Suche als "von außen weckbar" (wie die Strg+C-Bindung), ebenso jeder `recv_for`.
+
+**Netzkarte** (Etappe 19, Typ 14): Der Kernel kennt nur Ethernet-Rahmen — keine Adressen, Ports oder
+Sockets. Der Treiber (virtio-net, `kernel/src/virtio_net.c`) hält 32 Empfangs- und 16 Sendepuffer;
+sind alle Empfangspuffer voll, verwirft das Gerät neue Rahmen. Die erste Shell bekommt die Karte in
+Platz 8 und gibt sie an den Netz-Dienst (`programs/netz.vl`) weiter — danach hat nur er sie. Ohne
+Gerät gibt es das Objekt trotzdem (für eine Sicherung von einem Rechner mit Karte): `mac` 0, `recv` 0,
+`send` -1. Rahmen, die beim Sichern unterwegs waren, sind nach dem Laden verloren; die Bindung bleibt.
 
 **Taskliste** (Etappe 12.5, Typ 8): Es gibt keine globale Prozessliste — nur wer ein Handle auf
 die Taskliste hat (die erste Shell, nur lesen, nicht weitergebbar), sieht alle Tasks. Ein Eintrag:
@@ -256,7 +273,7 @@ Vorfahren (bis zu 32). Endet ein Task normal, laufen seine Kinder weiter; `kill`
 Task beendet dann nur noch seine Nachkommen (die Shell tut das beim Ende jedes Jobs: ein Job umfasst
 alles, was er gestartet hat). Wer einen eigenen Vorfahren beendet, überlebt selbst samt Nachkommen. Endet der Start-Task (die Shell), beendet der Kernel alle übrigen Tasks.
 
-Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `chan.send` bei voller Schlange), legt
+Wartet eine Operation (`getc`, `sleep`, `wait`, `recv`, `recv_for`, `chan.send` bei voller Schlange), legt
 der Scheduler den Task schlafen; Stapel und Befehlszeiger bleiben unverändert, und die Anweisung
 wird nach dem Aufwachen wiederholt.
 

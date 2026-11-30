@@ -696,6 +696,13 @@ BUILTINS = {
     "bank_sub": (["handle", "int"], "handle"),  # Unter-Bank mit so vielen Bytes (leer, wenn es nicht reicht)
     "bank_destroy": (["handle"], "int"),        # alles daraus beenden -> beendete Tasks, -1 = eigene Bank
     "spawn_in": (None, "handle"),               # spawn_in(bank, programm, h1, ..., h8)
+    # Etappe 19: Netzkarte (nur der Netz-Dienst hat sie) und recv mit Frist
+    "nic_mac":  (["handle"], "int"),            # MAC-Adresse als Zahl (48 Bit)
+    "nic_recv": (["handle", "ptr", "int"], "int"),  # (karte, puffer, max) -> Länge des Rahmens, 0 = keiner da
+    "nic_send": (["handle", "ptr", "int"], "int"),  # (karte, rahmen, länge) -> 0, -1 Länge ungültig, -2 voll
+    "nic_count": (["handle", "int"], "int"),    # Zähler: 0 empfangen, 1 gesendet, 2 voll, 3 kaputt, 4 Interrupts
+    "recv_for": (["handle", "ptr", "int", "int"], "int"),  # wie recv, aber höchstens ms warten: -3 = Zeit um
+    "sends_to": (["handle", "handle"], "bool"),  # sends_to(h, rx): ist h ein Sendeende des Kanals von rx?
 }
 BUILTIN_CODE = {
     "write": ["cap.call write 2", "drop"], "write_bytes": ["cap.call write 2", "drop"],
@@ -721,6 +728,8 @@ BUILTIN_CODE = {
     "grow": ["mem.grow"], "mem_size": ["mem.size"],
     "bank_limit": ["cap.call 0 0"], "bank_used": ["cap.call 1 0"], "bank_sub": ["cap.callh 0 1"],
     "bank_destroy": ["cap.call 2 0"],
+    "nic_mac": ["cap.call 0 0"], "nic_recv": ["cap.call 1 2"], "nic_send": ["cap.call 2 2"],
+    "nic_count": ["cap.call 3 1"], "recv_for": ["cap.call 6 3"], "sends_to": ["chan.owns"],
 }
 # Welche Art von Objekt erwartet eine eingebaute Funktion als erstes Argument? (T_* von unten)
 # Nur für cap.call: dort bedeutet dieselbe Operationsnummer bei jedem Objekttyp etwas anderes (hlen auf
@@ -737,12 +746,13 @@ BUILTIN_KIND = {
     "checkpoint": 11, "last_checkpoint": 11,
     "hlen": 12,
     "bank_limit": 13, "bank_used": 13, "bank_destroy": 13,
+    "nic_mac": 14, "nic_recv": 14, "nic_send": 14, "nic_count": 14, "recv_for": 6,
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
                   "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "T_HLIST": 12, "T_BANK": 13,
-                  "SECTOR": 512, "PAGE": 4096}
+                  "T_NIC": 14, "SECTOR": 512, "PAGE": 4096}
 
 # Trap-Gründe (kernel/src/vm.c): 1 Puffer, 2 abort, 3 Text, 4 Feld/Ausschnitt, 5 Bereich a..b
 TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE, TRAP_KIND = 1, 3, 4, 5, 6
@@ -1996,6 +2006,12 @@ class Compiler:
                 self.err(a.tok, "cap(n): n muss eine feste Zahl 0..31 sein", ["cap_at(i) nimmt auch Variablen"])
             self.emit("cap.get %d" % k)
             return HANDLE
+        # Builtins, die der Kernel in einen Puffer schreiben lässt (Ziel, max = das Argument dahinter):
+        # die VM prüft nur den ganzen Programmspeicher — ist das Ziel ein Puffername, prüft VL
+        # gleich nach max, dass es hineinpasst (sonst schriebe der Kernel in den nächsten Puffer).
+        # Seit Etappe 19 nicht immer das letzte Argument: recv_for(rx, puffer, max, ms).
+        target = {"recv": 1, "program_name": 2, "last_error": 0, "task_list": 1,
+                  "disk_read": 2, "disk_write": 2, "recv_for": 1, "nic_recv": 1, "nic_send": 1}.get(name)
         for k, (a, pt) in enumerate(zip(e.args, ptys)):
             self.want(a, self.rvalue(a), PRIMS[pt])
             if k == 0 and name in BUILTIN_KIND:
@@ -2007,20 +2023,15 @@ class Compiler:
                 self.emit("local.tee " + th, "cap.type", "local.tee " + tk, "local.get " + tk,
                           "push %d" % BUILTIN_KIND[name], "sub", "mul", "if", "trap %d" % TRAP_KIND, "end",
                           "local.get " + th)
-        # Builtins, die der Kernel in einen Puffer schreiben lässt (Ziel, max = letztes Argument):
-        # die VM prüft nur den ganzen Programmspeicher — ist das Ziel ein Puffername, prüft VL
-        # hier, dass max hineinpasst (sonst schriebe der Kernel in den nächsten Puffer).
-        target = {"recv": 1, "program_name": 2, "last_error": 0, "task_list": 1,
-                  "disk_read": 2, "disk_write": 2}.get(name)
-        if target is not None:
-            bs = self.buf_sym(e.args[target])
-            size = bs.node.size if bs is not None else getattr(e.args[target], "place_size", None)
-            if size is not None:
-                # Platte: das letzte Argument zählt Sektoren — so viele ganze passen in den Puffer
-                room = size // 512 if name in ("disk_read", "disk_write") else size
-                t = self.temp()
-                self.emit("local.tee " + t, "push %d" % room, "gt_u",
-                          "if", "trap %d" % TRAP_BUF, "end", "local.get " + t)
+            if target is not None and k == target + 1:
+                bs = self.buf_sym(e.args[target])
+                size = bs.node.size if bs is not None else getattr(e.args[target], "place_size", None)
+                if size is not None:
+                    # Platte: das Argument zählt Sektoren — so viele ganze passen in den Puffer
+                    room = size // 512 if name in ("disk_read", "disk_write") else size
+                    t = self.temp()
+                    self.emit("local.tee " + t, "push %d" % room, "gt_u",
+                              "if", "trap %d" % TRAP_BUF, "end", "local.get " + t)
         self.emit(*BUILTIN_CODE[name])
         return PRIMS[ret] if ret else None
 

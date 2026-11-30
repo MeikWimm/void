@@ -36,6 +36,7 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_CHECKPOINT: return "Sicherung";
     case KOBJ_HLIST:   return "Handle-Liste";
     case KOBJ_BANK:    return "Speicherbank";
+    case KOBJ_NIC:     return "Netzkarte";
     default:           return "?";
     }
 }

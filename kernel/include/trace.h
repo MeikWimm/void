@@ -59,6 +59,7 @@ enum phase {
     PH_BANK,        // Etappe 17: Speicherbänke
     PH_ABLAGE,      // Etappe 18: Marken und die Ablage
     PH_DISK,        // Etappe 14: die Platte als Capability
+    PH_NET,         // Etappe 19: die Netzkarte als Capability
     PH_PERSIST,     // Etappe 15: Sicherung der Welt suchen
     PH_SHELL,       // Etappe 9: die Shell
     PH_DONE,

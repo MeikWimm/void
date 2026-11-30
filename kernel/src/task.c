@@ -13,6 +13,7 @@
 #include "event.h"
 #include "disk.h"
 #include "ckpt.h"
+#include "nic.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -624,7 +625,9 @@ static bool wakeable(struct task *t) {
  * deshalb lässt sich das so genau sagen.
  */
 static bool external(struct task *t) {
-    return t->vm->block == BLOCK_RECV && event_external(t->vm->block_obj);
+    // Etappe 19: recv_for wacht spätestens nach seiner Frist auf; an die Netzkarte gebundene Kanäle
+    // weckt ein Rahmen von draußen (event_external)
+    return t->vm->block == BLOCK_RECV && (t->vm->block_until != 0 || event_external(t->vm->block_obj));
 }
 
 /* Hält w das Objekt o mit diesen Rechten — selbst oder in einer Nachricht, die w abholen kann? */
@@ -861,6 +864,7 @@ void sched_run(int first) {
             ckpt_world_end();       // Etappe 15: die Welt ist zu Ende — der nächste Start beginnt frisch
         }
         ckpt_tick();                // Etappe 15: Sicherung fällig (Zeit um oder erbeten)? Jetzt ist die Welt stimmig
+        nic_tick();                 // Etappe 19: Rahmen angekommen? Dem Zuhörer eine Nachricht schicken
         bool any = false;
         // Blockierte prüfen: ist ihre Bedingung erfüllt?
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -915,7 +919,7 @@ void sched_run(int first) {
                 disk_ready = tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_DISK &&
                              disk_wakeable(tasks[i].vm);
             }
-            if (disk_ready) {
+            if (disk_ready || nic_event_due()) {     // Etappe 19: ebenso ein Rahmen, der eben ankam
                 __asm__ volatile ("sti");
             } else if (!key_wanted || !input_available()) {
                 __asm__ volatile ("sti; hlt");
@@ -1057,7 +1061,10 @@ uint32_t task_ckpt_save(struct ckpt_w *w) {
             ckpt_wentry(w, &v->caps.e[s]);
         }
         ckpt_w8(w, (uint8_t)v->block);
-        ckpt_w64(w, v->block == BLOCK_TIME && v->block_until > now ? v->block_until - now : 0);   // Rest
+        // Rest der Wartezeit: sleep — und seit Etappe 19 recv_for (block_until 0 = recv ohne Frist)
+        bool timed = v->block == BLOCK_TIME || (v->block == BLOCK_RECV && v->block_until != 0);
+        ckpt_w8(w, timed);
+        ckpt_w64(w, timed && v->block_until > now ? v->block_until - now : 0);
         ckpt_wobj(w, holds(v, v->block_obj) ? v->block_obj : NULL);
         ckpt_w8(w, v->inbox_n);
         for (int k = 0; k < 4; k++) {
@@ -1225,6 +1232,7 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
         ckpt_rentry(r, &v->caps.e[s]);
     }
     uint8_t block = ckpt_r8(r);
+    bool timed = ckpt_r8(r) != 0;
     uint64_t rest = ckpt_r64(r);
     v->block_obj = ckpt_robj(r);
     v->inbox_n = ckpt_r8(r);
@@ -1247,7 +1255,7 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
     }
     v->block = (enum vm_block_reason)block;
     v->status = (enum vm_status)status;
-    v->block_until = timer_now_us() + rest;
+    v->block_until = timed ? timer_now_us() + rest : 0;    // (recv_for mit Rest 0: wacht gleich auf)
     v->disk_slot = -1;                  // ein Platten-Auftrag von damals: einfach noch einmal abschicken
     v->disk_dev = disk != UINT32_MAX ? disk_dev_by_index(disk) : NULL;
     if (v->block == BLOCK_DISK && v->disk_dev == NULL) {

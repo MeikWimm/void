@@ -1,4 +1,5 @@
 #include "chan.h"
+#include "timer.h"
 #include "heap.h"
 #include "kstring.h"
 #include "trace.h"
@@ -237,8 +238,13 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
     if (!is_rx(e)) {
         return "Sendeende: nur chan.send ist möglich";
     }
-    if (op == 1 && n == 2) {                        // recv(adr, max) -> Länge, -1 = Ende
+    // recv(adr, max) -> Länge, -1 = Ende; Etappe 19: recv_for(adr, max, ms) -> ... oder -3 = Zeit um
+    bool timed = op == 6 && n == 3;
+    if ((op == 1 && n == 2) || timed) {
         if (!vm_mem_range(t, a[0], a[1])) return "recv: Ziel liegt außerhalb des Programmspeichers";
+        if (timed && ((int64_t)a[2] < 0 || a[2] > 24ull * 3600 * 1000)) {
+            return "recv_for: höchstens einen Tag, und nicht negativ";
+        }
         if (c->count == 0) {
             if (!c->tx_alive) {
                 t->block = BLOCK_NONE;
@@ -250,6 +256,19 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
                     t->inbox_badge = 0;
                 }
                 *out = (uint64_t)-1;                // kein Sender mehr: Ende
+                return NULL;
+            }
+            if (!timed) {
+                t->block_until = 0;                 // ohne Zeitlimit
+            } else if (t->block != BLOCK_RECV || t->block_obj != e->obj) {
+                if (a[2] == 0) {
+                    *out = (uint64_t)-3;            // nur nachsehen: nichts da
+                    return NULL;
+                }
+                t->block_until = timer_now_us() + a[2] * 1000;     // erster Versuch: Frist festlegen
+            } else if (timer_now_us() >= t->block_until) {
+                t->block = BLOCK_NONE;              // Frist um, und noch immer nichts da
+                *out = (uint64_t)-3;
                 return NULL;
             }
             t->block = BLOCK_RECV;
@@ -349,6 +368,33 @@ bool chan_is_tx(const struct kobj *o) {
     return o->type == KOBJ_CHANNEL && o == &((const struct chan *)o->data)->tx;
 }
 
+/* Etappe 19 (Fund aus dem Test): ist h ein Sendeende des Kanals hinter dem Empfangsende rx? Ein Dienst,
+   der Handles von Fremden aufbewahrt und hineinschreibt, muss erkennen können, ob man ihm seinen
+   EIGENEN Kanal unterschiebt — sonst läse er später seine eigenen Lieferungen als Anfragen. */
+const char *chan_owns(struct vm_task *t, cap_handle h, cap_handle rx, uint64_t *out) {
+    struct cap_entry *r, *x;
+    const char *err = cap_lookup(&t->caps, rx, CAP_R_READ, &r);
+    if (err != NULL) {
+        return err;
+    }
+    if (r->obj->type != KOBJ_CHANNEL || !is_rx(r)) {
+        return "sends_to: das zweite Handle ist kein Empfangsende";
+    }
+    *out = 0;
+    if (h == CAP_HANDLE_NONE) {
+        return NULL;                                        // leer: gehört zu nichts
+    }
+    err = cap_lookup(&t->caps, h, 0, &x);
+    if (err == CAP_ERR_REVOKED) {
+        return NULL;                                        // widerrufen: ebenso
+    }
+    if (err != NULL) {
+        return err;                                         // geschlossen oder gefälscht: Programmierfehler
+    }
+    *out = chan_same(x->obj, r->obj) && !is_rx(x);
+    return NULL;
+}
+
 bool chan_same(const struct kobj *a, const struct kobj *b) {
     return a->type == KOBJ_CHANNEL && b->type == KOBJ_CHANNEL && a->data == b->data;
 }
@@ -392,7 +438,9 @@ bool chan_kernel_has(const struct kobj *tx, uint64_t tag) {
         for (int i = 0; i < 8; i++) {
             v |= (uint64_t)m->data[i] << (8 * i);
         }
-        if (m->len == 8 && m->nh == 0 && v == tag) {
+        // Nur ohne Marke: sonst könnte ein Auftraggeber mit 8 passenden Bytes die Meldung unterdrücken
+        // (Etappe 19, Review-Fund) — Kernel-Nachrichten tragen nie eine Marke
+        if (m->len == 8 && m->nh == 0 && m->badge == 0 && v == tag) {
             return true;
         }
     }
@@ -402,6 +450,11 @@ bool chan_kernel_has(const struct kobj *tx, uint64_t tag) {
 struct bank_charge *chan_charge(struct kobj *o) {
     struct chan *c = o->data;
     return o == &c->rx ? &c->ch : NULL;     // ein Kanal, eine Abrechnung: am Empfangsende
+}
+
+bool chan_kernel_full(const struct kobj *tx) {
+    const struct chan *c = tx->data;
+    return c->kcount == KQUEUE;
 }
 
 bool chan_kernel_alive(const struct kobj *tx) {
@@ -451,7 +504,8 @@ bool chan_wakeable(struct vm_task *t) {
     }
     struct chan *c = t->block_obj->data;
     if (t->block == BLOCK_RECV) {
-        return c->count > 0 || !c->tx_alive;
+        // Etappe 19: recv_for wacht auch auf, wenn seine Frist um ist (block_until 0 = ohne Frist)
+        return c->count > 0 || !c->tx_alive || (t->block_until != 0 && timer_now_us() >= t->block_until);
     }
     return c->count < QUEUE || !c->rx_alive;
 }

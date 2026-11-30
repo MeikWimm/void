@@ -1,0 +1,91 @@
+// netzprobe — versucht, den Netz-Dienst hereinzulegen (Etappe 19, Funde aus dem Test). Exit-Code 0:
+// alles abgewehrt. Braucht einen vollen Zugang: run netzprobe +netz
+//
+//  1. Den eigenen Zugang (ein Sendeende zum Kanal des Dienstes) als Liefer-Kanal unterschieben: der
+//     Dienst läse seine eigenen Lieferungen später als Anfragen — und der Port wäre für immer belegt.
+//  2. Dasselbe mit einem Port-Handle.
+//  3. Alle Ports öffnen, dann den Empfangs-Kanal fallen lassen, ohne zu schließen: der Nächste muss
+//     trotzdem einen Port bekommen (der Dienst fragt mit einer leeren Probe nach).
+
+import "std.vl";
+import "ip.vl" as ip;
+
+buf frage[4];
+buf antwort[16];
+
+// OP_OEFFNEN von Hand, mit beliebigem Liefer-Kanal. Rückgabe: Ergebnis des Dienstes
+fn roh_oeffnen(z: handle, port: int, liefer: handle) -> int {
+    frage[0] = ip.OP_OEFFNEN;
+    frage[1] = (port >> 8) & 255;
+    frage[2] = port & 255;
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    _ = send(z, text(frage, 3), tx, liefer);
+    drop(tx);
+    let n: int = recv(rx, antwort, size(antwort));
+    let r: int = ip.STUMM;
+    if n >= 8 {
+        r = load64(antwort);
+    }
+    if handles(rx) > 0 {
+        drop(take(rx, 0));
+    }
+    drop(rx);
+    return r;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let z: handle = cap_at(6);
+    if kind(z) != T_CHANNEL {
+        print(con, "netzprobe: kein Netz — run netzprobe +netz\n");
+        return 9;
+    }
+    // sends_to: der Kernel sagt, ob ein Handle in einen bestimmten Kanal schreibt
+    let eigen: handle = channel();
+    let zu_eigen: handle = sender(eigen);
+    if !sends_to(zu_eigen, eigen) || sends_to(eigen, eigen) || sends_to(none(), eigen) || sends_to(con, eigen)
+        || sends_to(z, eigen) {
+        return 1;
+    }
+    drop(zu_eigen);
+    // 1. der eigene Zugang als Liefer-Kanal
+    if roh_oeffnen(z, 4711, z) != ip.UNGUELTIG {
+        return 2;
+    }
+    // 2. ein Port-Handle als Liefer-Kanal
+    let p: handle = ip.oeffnen(z, 4712, eigen);
+    if is_none(p) || roh_oeffnen(z, 4713, p) != ip.UNGUELTIG {
+        return 3;
+    }
+    ip.schliessen(p);
+    drop(p);
+    drop(eigen);
+    // 3. alle Ports belegen, den Kanal fallen lassen (ohne schliessen)
+    let weg: handle = channel();
+    let offen: int = 0;
+    while true {
+        let q: handle = ip.oeffnen(z, 0, weg);
+        if is_none(q) {
+            break;
+        }
+        drop(q);
+        offen += 1;
+    }
+    if ip.letzter_fehler() != ip.VOLL || offen < 1 {
+        return 4;
+    }
+    drop(weg);                          // niemand empfängt mehr — der Dienst weiß es noch nicht
+    let neu: handle = channel();
+    let r: handle = ip.oeffnen(z, 7777, neu);
+    if is_none(r) {
+        return 5;                       // der Dienst hat nicht nachgefragt
+    }
+    ip.schliessen(r);
+    drop(r);
+    drop(neu);
+    print(con, "netzprobe: ");
+    print_int(con, offen);
+    print(con, " Ports belegt und verwaist, alles abgewehrt\n");
+    return 0;
+}

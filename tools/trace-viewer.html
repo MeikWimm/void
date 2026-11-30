@@ -528,6 +528,25 @@ const VIEWS = {
           .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
       ...VIEWS.tasks()];
   },
+  net: () => {
+    const n = TRACE.net;
+    return [$("h3", {}, "Die Netzkarte"),
+      n ? stats([["MAC", n.mac], ["Interrupt", n.msix ? "MSI-X" : "abgefragt"], ["Puffer Empfang / Senden", n.rx_size + " / " + n.tx_size],
+                 ["Rahmen empfangen", fmt(n.rx_frames)], ["Bytes empfangen", fmt(n.rx_bytes)],
+                 ["Rahmen gesendet", fmt(n.tx_frames)], ["Bytes gesendet", fmt(n.tx_bytes)],
+                 ["Sendepuffer voll", fmt(n.tx_full)], ["kaputte Rahmen", fmt(n.rx_bad)], ["Interrupts", fmt(n.irqs)],
+                 ["Nachrichten \u201eRahmen da\u201c", fmt(n.events)]])
+        : $("p", { class: "dim" }, "keine Netzkarte (make run hängt eine an)"),
+      $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "was passiert")),
+        ...[["nic_mac(n)", "MAC-Adresse als Zahl — kein Recht nötig"],
+            ["nic_recv(n, puffer, max)", "ältesten empfangenen Rahmen abholen (Leserecht); 0 = keiner da, wartet nie"],
+            ["nic_send(n, p, len)", "Rahmen abschicken (Schreibrecht): 0, -1 Länge ungültig, -2 alle Sendepuffer belegt"],
+            ["notify(n, tx, marke)", "liegen Rahmen bereit, schickt der Kernel eine Nachricht (eine, bis sie abgeholt ist)"],
+            ["recv_for(rx, puffer, max, ms)", "recv mit Frist: -3 = Zeit um (für Ping und ARP-Wiederholungen)"],
+            ["netz.oeffnen(zugang, port, rx)", "Port vom Netz-Dienst: ein Sendeende mit Marke (wie eine Schublade)"]]
+          .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
+      ...VIEWS.tasks()];
+  },
   hlist: () => {
     const h = TRACE.hlist;
     return [$("h3", {}, "Handle-Listen"),

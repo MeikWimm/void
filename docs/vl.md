@@ -108,7 +108,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`, `T_HLIST`, `T_BANK`, `T_NIC`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(x) -> int` | Länge eines Textes, Ausschnitts oder Feldes (Elemente) |
 | `addr(x) -> ptr` | Anfangsadresse eines Textes, Ausschnitts oder Speicherplatzes |
@@ -124,6 +124,7 @@ Kommentare `// ...`.
 | `channel() -> handle`, `sender(empfang) -> handle` | Kanal anlegen (Empfangsende), Sendeende dazu |
 | `send(sendeende, text, h1, …, h4) -> int` | Nachricht mit Text und bis zu 4 Handles; -1 = niemand empfängt mehr |
 | `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr, -2 = Handle-Tabelle voll |
+| `recv_for(empfang, puffer, max, ms) -> int` | wie `recv`, wartet aber höchstens ms Millisekunden: -3 = Zeit um; 0 = nur nachsehen; negativ oder mehr als ein Tag: Abbruch (Etappe 19) |
 | `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
 | `sender(empfang, marke) -> handle` | Sendeende mit eingeprägter Marke (Etappe 18) — nur mit dem Empfangsende |
 | `badge(empfang) -> int` | Marke des Sendeendes, über das die zuletzt empfangene Nachricht kam (0: ohne Marke oder vom Kernel) |
@@ -132,7 +133,7 @@ Kommentare `// ...`.
 | `none() -> handle` | das leere Handle (z. B. als Anfangswert) |
 | `is_none(h) -> bool` | ist h leer oder widerrufen? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
-| `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende) oder Unterbrechung (Strg+C) |
+| `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende), Unterbrechung (Strg+C) oder Netzkarte (Rahmen da) |
 | `task_list(liste, puffer, max) -> int` | Schnappschuss aller Tasks (64 Bytes pro Task, Aufbau in docs/vbc.md); nur mit der Taskliste |
 | `cap_at(i) -> handle`, `slot_of(h) -> int` | eigenes Handle über seinen Platz in der Handle-Tabelle (leer, wenn dort keins liegt; `slot_of` auf ein leeres Handle bricht ab) |
 | `revoker() -> handle` | neuer Widerrufer (Etappe 13) |
@@ -157,6 +158,11 @@ Kommentare `// ...`.
 | `bank_sub(b, bytes) -> handle` | Unter-Bank mit dieser Grenze (Schreibrecht): eine Obergrenze — was aus ihr bezahlt wird, zählt auch in b; leer, wenn es nicht reicht |
 | `bank_destroy(b) -> int` | alles aus b endet (Schreibrecht); Anzahl beendeter Tasks, -1 = die eigene Bank (oder eine darüber) |
 | `spawn_in(b, programm, h1, …, h8) -> handle` | wie `spawn`, aber der neue Task bezahlt aus Bank b (Schreibrecht) |
+| `sends_to(h, empfang) -> bool` | schreibt h in den Kanal dieses Empfangsendes? (leer/widerrufen: false) — damit erkennt ein Dienst, ob man ihm seinen eigenen Kanal als Antwort-Kanal unterschiebt (Etappe 19) |
+| `nic_mac(n) -> int` | MAC-Adresse der Netzkarte als Zahl (48 Bit) — Etappe 19; nur der Netz-Dienst hat die Karte |
+| `nic_recv(n, puffer, max) -> int` | ältesten empfangenen Ethernet-Rahmen abholen (Leserecht): kopierte Bytes (Rest abgeschnitten; 1514 reichen immer), 0 = keiner da; max < 14 bricht ab; wartet nie |
+| `nic_send(n, p, len) -> int` | Rahmen abschicken (Schreibrecht): 0, -1 = Länge nicht 14..1514, -2 = alle Sendepuffer belegt |
+| `nic_count(n, i) -> int` | Zähler der Karte: 0 empfangen, 1 gesendet, 2 abgewiesen, 3 kaputt, 4 Interrupts |
 
 ## VL 2.0 (Etappe 16)
 
@@ -249,6 +255,8 @@ lehnt der Compiler ab. Nur Funktionen, die von `main` aus erreichbar sind, lande
 |---|---|
 | `std.vl` | `print`, `print_int`, `print_pad(con, n, breite)`, `print_hex`, `str_eq`, `starts_with`, `copy(ziel: []byte, s: str) -> int`, `fmt_int(ziel: []byte, n) -> int` |
 | `text.vl` | `skip_spaces(s, pos)`, `word_end(s, pos)`, `word(s, pos) -> str`, `trim(s) -> str`, `find(s, c)`, `to_int(s)` (-1: keine Zahl) |
+| `schublade.vl` | mit der Ablage reden (Etappe 18, siehe unten) |
+| `ip.vl` | mit dem Netz-Dienst reden (Etappe 19, siehe unten): `oeffnen`, `senden`, `empfangen`, `schliessen`, `ping`, `nur_port`, `info`, `adresse`, `adresse_lesen`, `adresse_zeigen`, `mac_zeigen`, `fehler` |
 
 ### Handle-Listen
 
@@ -373,6 +381,45 @@ Beispiele: `programs/notizbuch.vl`, `programs/klingel.vl` + `programs/rufer.vl`,
 Antworten schickt die Ablage mit `try_send`: ein Dienst darf nie auf einen Auftraggeber warten
 (dessen Schlange könnte voll sein) und nicht abbrechen, weil jemand ihm ein Handle gibt und es gleich
 widerruft — deshalb liefert `try_send` dann -1 statt abzubrechen, und `hput` legt einen Grabstein ab.
+
+### Das Netz (Etappe 19)
+
+Der Kernel kennt nur Ethernet-Rahmen: die **Netzkarte** kann `nic_send`, `nic_recv` (wartet nie) und
+`notify` ("Rahmen da" als Nachricht). ARP, IPv4, ICMP und UDP sind ein ganz normales VL-Programm, der
+**Netz-Dienst** (`programs/netz.vl`) — und nur er hat die Karte. Die erste Shell startet ihn und
+bekommt einen **Zugang**: ein Sendeende zum Dienst mit Marke, wie eine Schublade. `run NAME +netz`
+gibt einem Programm einen Zugang in Platz 6, `+netz=7` einen, der nur Port 7 öffnen kann (und nicht
+pingen). Mit der Bibliothek `ip.vl`:
+
+```
+import "ip.vl" as ip;
+
+var von: ip.Absender;
+buf daten[248];
+
+let zugang: handle = cap_at(6);
+let rx: handle = channel();                         // hier kommen die Datagramme an
+let port: handle = ip.oeffnen(zugang, 7, rx);       // 0 = irgendein freier Port
+if is_none(port) {
+    print(con, ip.fehler(ip.letzter_fehler()));     // z. B. "kein Recht", "Port ist schon belegt"
+}
+let n: int = ip.empfangen(rx, daten[..], &von, 0 - 1);     // -1: ohne Frist; sonst ms, dann ip.ZEIT
+_ = ip.senden(port, von.ip, von.port, text(daten[..n]));   // zurück an den Absender
+let us: int = ip.ping(zugang, ip.adresse(10, 0, 2, 2), 1, 1000);   // Laufzeit in µs, oder ip.ZEIT
+```
+
+Ein **Port** ist wieder ein Sendeende mit Marke: wer es hat, sendet von diesem Port aus; wer keins
+hat, kann es nicht. Datagramme tragen höchstens 248 Bytes (eine Nachricht hat 256, davon 6 für den
+Absender). Wie bei UDP üblich gibt es keine Garantie: ist der Kanal des Empfängers voll, verwirft der
+Dienst das Datagramm. Endet ein Programm, ist sein Kanal weg — der Dienst merkt es beim nächsten
+Datagramm — oder wenn jemand einen Port braucht und keiner frei ist: dann fragt der Dienst jeden
+Liefer-Kanal mit einer leeren Nachricht, ob noch jemand empfängt (`ip.empfangen` überspringt sie).
+Den eigenen Kanal des Dienstes (einen Zugang, einen Port) als Liefer-Kanal lehnt er ab (`sends_to`). Die Adresse ist fest: 10.0.2.15/24, Gateway 10.0.2.2 (so richtet
+QEMU sein "user"-Netz ein). Beispiel: `programs/widerhall.vl` (UDP-Echo auf Port 7).
+
+`recv_for(rx, puffer, max, ms)` ist `recv` mit Frist (-3 = Zeit um) — damit wartet `ping` höchstens
+eine Sekunde und der Netz-Dienst wiederholt ARP-Anfragen. Die Frist läuft auch über eine Sicherung
+hinweg weiter (`programs/geduld.vl`).
 
 ### Verleihen und zurücknehmen
 

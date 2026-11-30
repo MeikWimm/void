@@ -13,13 +13,14 @@
 #include "kstring.h"
 #include "revoke.h"
 #include "task.h"
+#include "nic.h"
 #include "timer.h"
 #include "trace.h"
 
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      5          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      6          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
 /* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
    gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
 #define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
@@ -315,7 +316,7 @@ static void write_object(struct ckpt_w *w, const struct kobj *o) {
         break;
     }
     default:
-        break;          // Konsole, Uhr, Katalog, Unterbrechung, Taskliste, Sicherung: gibt es nur einmal
+        break;          // Konsole, Uhr, Katalog, Unterbrechung, Taskliste, Sicherung, Netzkarte: gibt es nur einmal
     }
 }
 
@@ -623,6 +624,7 @@ static void read_objects(struct ckpt_r *r, uint32_t n, bool apply) {
         case KOBJ_INTERRUPT:  o = kobj_interrupt(); break;
         case KOBJ_TASKLIST:   o = kobj_tasklist(); break;
         case KOBJ_CHECKPOINT: o = kobj_checkpoint(); break;
+        case KOBJ_NIC:        o = nic_object(); break;     // Etappe 19: auch ohne Karte (sendet dann nichts)
         case KOBJ_PROGRAM: {
             char name[64], err[128];
             ckpt_rstr(r, name, sizeof name);

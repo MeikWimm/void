@@ -2,7 +2,8 @@
 //
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
 //          3 Unterbrechung (Strg+C), 4 Taskliste (ps), 5 Platte (der Teil für Programme),
-//          6 Sicherung (Etappe 15), 7 die Wurzel-Speicherbank (Etappe 17) — hat nur die erste Shell, sonst leer.
+//          6 Sicherung (Etappe 15), 7 die Wurzel-Speicherbank (Etappe 17), 8 die Netzkarte (Etappe 19)
+//          — hat nur die erste Shell, sonst leer.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
 // beim Befehl steht:   run NAME [+lesen] [+katalog] [+platte] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
@@ -12,6 +13,8 @@
 //   +bank       die eigene Speicherbank des Jobs in Platz 4 (Etappe 17)
 //   +schublade[=PFAD]  eine Schublade der Ablage in Platz 5 (Etappe 18); ohne PFAD die nach dem Programm
 //               benannte — das Programm sieht genau deren Inhalt, nichts darüber
+//   +netz[=PORT] einen Zugang zum Netz-Dienst in Platz 6 (Etappe 19); mit PORT darf das Programm nur
+//               diesen einen UDP-Port öffnen (und nicht pingen)
 //   +speicher=N so viele KiB bekommt die Bank des Jobs (Standard 4096); alles, was der Job und seine
 //               Kinder anlegen, zählt dort — und endet der Job, zerstört die Shell die Bank: nichts bleibt
 //   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
@@ -27,10 +30,15 @@
 // Etappe 18: Die erste Shell startet beim ersten Start die Ablage (programs/ablage.vl) und bekommt
 // deren Wurzel-Schublade. Sie verteilt Schubladen daraus (run … +schublade=PFAD) und zeigt sie an
 // (ablage, leg, lies, weg). Die Ablage lebt dank der Sicherung der Welt einfach weiter.
+//
+// Etappe 19: Ebenso startet sie den Netz-Dienst (programs/netz.vl), gibt IHM die Netzkarte und
+// schließt ihr eigenes Handle darauf: danach hat nur noch der Dienst die Karte. Die Shell behält
+// einen Zugang, verteilt Zugänge (run … +netz[=PORT]) und kann selbst ping, sende und netz.
 
 import "std.vl";
 import "text.vl" as text;
 import "schublade.vl" as sch;
+import "ip.vl" as ip;
 
 buf zeile[160];
 buf name[48];
@@ -51,6 +59,10 @@ struct Job {
 var jobs: [JOBS]Job;        // Job k steht in jobs[k - 1]
 const ABLAGE_BANK: int = 2 * JOBS;      // Platz in jt: die Bank der Ablage (Etappe 18)
 const ABLAGE_KIB: int = 1024;
+const NETZ_BANK: int = 2 * JOBS + 1;    // Platz in jt: die Bank des Netz-Dienstes (Etappe 19)
+const NETZ_KIB: int = 512;
+var netz_info: ip.Info;
+var netz_von: ip.Absender;
 var eintrag_info: sch.Eintrag;
 buf daten[1024];
 buf ereignis_buf[8];        // eine Ereignis-Nachricht: 8 Bytes Marke
@@ -142,12 +154,13 @@ fn read_line(con: handle) -> int {
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
     print(con, "  ls                         Programme im Katalog\n");
-    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [&]\n");
+    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]\n");
     print(con, "                             Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
     print(con, "                               +platte: die Platte (Platz 3)\n");
     print(con, "                               +bank: die eigene Speicherbank (Platz 4), +speicher=KiB: wie groß sie ist\n");
     print(con, "                               +schublade=PFAD: diese Schublade der Ablage (Platz 5; ohne PFAD: NAME)\n");
+    print(con, "                               +netz: ein Zugang zum Netz (Platz 6), +netz=PORT: nur für diesen UDP-Port\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
@@ -161,6 +174,9 @@ fn hilfe(con: handle) {
     print(con, "  leg PFAD TEXT              Text in der Ablage ablegen (Schubladen auf dem Weg werden angelegt)\n");
     print(con, "  lies PFAD                  Text aus der Ablage zeigen\n");
     print(con, "  weg PFAD                   Eintrag entfernen (Schubladen nur, wenn sie leer sind)\n");
+    print(con, "  netz                       Adresse und Zähler des Netz-Dienstes\n");
+    print(con, "  ping ADRESSE [N]           N Echo-Anfragen (Standard 3), z. B. ping 10.0.2.2\n");
+    print(con, "  sende ADRESSE:PORT TEXT    ein UDP-Datagramm schicken und 1 s auf eine Antwort warten\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -407,6 +423,15 @@ fn speicher_zeigen(con: handle, wurzel: handle, jt: handle) {
         print(con, " KiB\n");
     }
     drop(ab);
+    let nb: handle = hget(jt, NETZ_BANK);
+    if !is_none(nb) {
+        print(con, "  Netz-Dienst: ");
+        print_int(con, bank_used(nb) / 1024);
+        print(con, " von ");
+        print_int(con, bank_limit(nb) / 1024);
+        print(con, " KiB\n");
+    }
+    drop(nb);
     for k in 1..JOBS + 1 {
         if job(k).laeuft {
             let b: handle = hget(jt, JOBS + k - 1);
@@ -675,11 +700,202 @@ fn ablage_befehl(con: handle, ablage: handle, befehl: str, rest: str) {
     drop(s);
 }
 
+// ---------------------------------------------------------------- Netz (Etappe 19)
+
+buf netz_post[16];
+buf netz_daten[248];
+
+// Den Netz-Dienst starten (nur die erste Shell, einmal pro Welt): eine eigene Bank, die Netzkarte, ein
+// Kanal, über den er seinen Zugang abliefert. Rückgabe: der Zugang (leer, wenn es nicht ging)
+fn netz_starten(con: handle, kat: handle, uhr: handle, karte: handle, wurzel: handle, jt: handle) -> handle {
+    let p: handle = open(kat, "netz");
+    if is_none(p) {
+        zeige_fehler(con, "Netz");
+        return none();
+    }
+    let b: handle = bank_sub(wurzel, NETZ_KIB * 1024);
+    if is_none(b) {
+        drop(p);
+        zeige_fehler(con, "Netz");
+        return none();
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let t: handle = spawn_in(b, p, karte, uhr, tx);
+    drop(tx);
+    drop(p);
+    if is_none(t) {
+        zeige_fehler(con, "Netz");
+        drop(rx);
+        _ = bank_destroy(b);
+        drop(b);
+        return none();
+    }
+    let z: handle = none();
+    if recv(rx, netz_post, size(netz_post)) >= 0 && handles(rx) > 0 {
+        z = take(rx, 0);
+    }
+    drop(rx);
+    drop(t);
+    hput(jt, NETZ_BANK, b);             // für "speicher"; zerstört wird sie nie
+    drop(b);
+    return z;
+}
+
+fn netz_zeigen(con: handle, netz: handle) {
+    let i: &ip.Info = &netz_info;
+    let r: int = ip.info(netz, i);
+    if r < 0 {
+        print(con, "  netz: ");
+        print(con, ip.fehler(r));
+        print(con, "\n");
+        return;
+    }
+    let bits: int = 0;
+    for k in 0..32 {
+        bits += (i.maske >> k) & 1;
+    }
+    print(con, "  Netz: ");
+    ip.adresse_zeigen(con, i.ip);
+    print(con, "/");
+    print_int(con, bits);
+    print(con, ", Gateway ");
+    ip.adresse_zeigen(con, i.gateway);
+    print(con, ", MAC ");
+    ip.mac_zeigen(con, i.mac);
+    print(con, "\n  ");
+    print_int(con, i.empfangen);
+    print(con, " Rahmen empfangen, ");
+    print_int(con, i.gesendet);
+    print(con, " gesendet; ");
+    print_int(con, i.ports);
+    print(con, " Port(s) offen, ");
+    print_int(con, i.arp);
+    print(con, " Nachbar(n) bekannt\n");
+}
+
+// Mikrosekunden als "1,234 ms"
+fn ms_zeigen(con: handle, us: int) {
+    print_int(con, us / 1000);
+    print(con, ",");
+    let rest: int = us % 1000;
+    if rest < 100 {
+        print(con, "0");
+    }
+    if rest < 10 {
+        print(con, "0");
+    }
+    print_int(con, rest);
+    print(con, " ms");
+}
+
+fn ping_befehl(con: handle, uhr: handle, netz: handle, rest: str) {
+    let ziel: int = ip.adresse_lesen(text.word(rest, 0));
+    if ziel < 0 {
+        print(con, "  ping ADRESSE [N], z. B. ping 10.0.2.2\n");
+        return;
+    }
+    let n: int = 3;
+    let zahl: str = text.word(rest, text.word_end(rest, text.skip_spaces(rest, 0)));
+    if len(zahl) > 0 {
+        n = text.to_int(zahl);
+        if n < 1 || n > 20 {
+            print(con, "  ping: N zwischen 1 und 20\n");
+            return;
+        }
+    }
+    let antworten: int = 0;
+    for k in 1..n + 1 {
+        let start: int = now(uhr);
+        let r: int = ip.ping(netz, ziel, k, 1000);
+        if r >= 0 {
+            antworten += 1;
+            print(con, "  Antwort von ");
+            ip.adresse_zeigen(con, ziel);
+            print(con, ": Folge ");
+            print_int(con, k);
+            print(con, ", ");
+            ms_zeigen(con, r);
+            print(con, "\n");
+        } else {
+            print(con, "  Folge ");
+            print_int(con, k);
+            print(con, ": ");
+            print(con, ip.fehler(r));
+            print(con, "\n");
+            if r != ip.ZEIT {
+                return;                 // kein Recht, kein Dienst: weiter versuchen hilft nicht
+            }
+        }
+        let vergangen: int = (now(uhr) - start) / 1000;
+        if k < n && vergangen < 1000 {
+            sleep(uhr, 1000 - vergangen);   // eine Anfrage pro Sekunde, wie ping es immer macht
+        }
+    }
+    print(con, "  ");
+    print_int(con, n);
+    print(con, " gesendet, ");
+    print_int(con, antworten);
+    print(con, " Antwort(en)\n");
+}
+
+fn sende_befehl(con: handle, netz: handle, rest: str) {
+    let ziel_text: str = text.word(rest, 0);
+    let dp: int = text.find(ziel_text, ':');
+    let ziel: int = 0 - 1;
+    let zport: int = 0 - 1;
+    if dp > 0 {
+        ziel = ip.adresse_lesen(ziel_text[..dp]);
+        zport = text.to_int(ziel_text[dp + 1..]);
+    }
+    let nutzdaten: str = text.trim(rest[text.word_end(rest, text.skip_spaces(rest, 0))..]);
+    if ziel < 0 || zport < 1 || zport > 65535 || len(nutzdaten) == 0 {
+        print(con, "  sende ADRESSE:PORT TEXT, z. B. sende 10.0.2.2:5555 hallo\n");
+        return;
+    }
+    if len(nutzdaten) > ip.NUTZLAST_MAX {
+        print(con, "  sende: höchstens 248 Bytes\n");
+        return;
+    }
+    let rx: handle = channel();                         // leer, wenn die Bank voll ist: oeffnen sagt es
+    let port: handle = ip.oeffnen(netz, 0, rx);         // irgendein freier Port
+    if is_none(port) {
+        print(con, "  sende: ");
+        print(con, ip.fehler(ip.letzter_fehler()));
+        print(con, "\n");
+        drop(rx);
+        return;
+    }
+    let eigener: int = ip.letzter_fehler();
+    if ip.senden(port, ziel, zport, nutzdaten) < 0 {
+        print(con, "  sende: der Netz-Dienst antwortet nicht\n");
+    } else {
+        let von: &ip.Absender = &netz_von;
+        let n: int = ip.empfangen(rx, netz_daten[..], von, 1000);
+        if n >= 0 {
+            print(con, "  Antwort von ");
+            ip.adresse_zeigen(con, von.ip);
+            print(con, ":");
+            print_int(con, von.port);
+            print(con, ": ");
+            write_bytes(con, netz_daten, n);
+            print(con, "\n");
+        } else {
+            print(con, "  gesendet von Port ");
+            print_int(con, eigener);
+            print(con, " (keine Antwort in 1 s)\n");
+        }
+    }
+    ip.schliessen(port);
+    drop(port);
+    drop(rx);
+}
+
 fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev_rx: handle, ev_tx: handle,
-       jt: handle, ablage: handle, rest: str) {
+       jt: handle, ablage: handle, netz: handle, rest: str) {
     let prog: str = text.word(rest, 0);
     if len(prog) == 0 {
-        print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]\n");
+        print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]\n");
         return;
     }
     // Optionen lesen
@@ -691,6 +907,8 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     let kib: int = STANDARD_KIB;
     let fach: bool = false;
     let fach_pfad: str = prog;          // +schublade ohne PFAD: die nach dem Programm benannte
+    let mit_netz: bool = false;
+    let netz_port: int = 0;             // +netz=PORT: nur dieser Port (0: alle)
     let p: int = text.word_end(rest, text.skip_spaces(rest, 0));
     while true {
         let opt: str = text.word(rest, p);
@@ -713,6 +931,15 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
         } else if starts_with(opt, "+schublade=") {
             fach = true;
             fach_pfad = opt[11..];
+        } else if str_eq(opt, "+netz") {
+            mit_netz = true;
+        } else if starts_with(opt, "+netz=") {
+            mit_netz = true;
+            netz_port = text.to_int(opt[6..]);
+            if netz_port < 1 || netz_port > 65535 {
+                print(con, "  +netz=PORT: PORT zwischen 1 und 65535\n");
+                return;
+            }
         } else if starts_with(opt, "+speicher=") {
             kib = text.to_int(opt[10..]);
             if kib < 64 || kib > 1048576 {
@@ -737,6 +964,10 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     }
     if fach && is_none(ablage) {
         print(con, "  +schublade: diese Shell hat keine Ablage\n");
+        return;
+    }
+    if mit_netz && is_none(netz) {
+        print(con, "  +netz: diese Shell hat kein Netz\n");
         return;
     }
     if hinten && lesen {
@@ -801,10 +1032,33 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
             return;
         }
     }
-    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach);
+    // Etappe 19: der Netz-Zugang (Platz 6) — mit PORT einer, der nur diesen Port öffnen kann
+    let k_netz: handle = none();
+    if mit_netz && netz_port == 0 {
+        k_netz = restrict(netz, R_WRITE | R_TRANSFER);
+    } else if mit_netz {
+        k_netz = ip.nur_port(netz, netz_port);
+        if is_none(k_netz) {
+            print(con, "  +netz=");
+            print_int(con, netz_port);
+            print(con, ": ");
+            print(con, ip.fehler(ip.letzter_fehler()));
+            print(con, "\n");
+            drop(konsole);
+            drop(programm);
+            drop(k_fach);
+            if !is_none(jb) {
+                _ = bank_destroy(jb);
+                drop(jb);
+            }
+            return;
+        }
+    }
+    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach, k_netz);
     drop(konsole);
     drop(programm);
     drop(k_fach);
+    drop(k_netz);
     if is_none(task) {
         zeige_fehler(con, "spawn");
         if !is_none(jb) {
@@ -862,6 +1116,7 @@ fn main() -> int {
     let platte: handle = cap_at(5);     // Etappe 14: die Platte — ebenso
     let sicherung: handle = cap_at(6);  // Etappe 15: die Sicherung der Welt — ebenso
     let wurzel: handle = cap_at(7);     // Etappe 17: die Wurzel-Speicherbank — ebenso
+    let karte: handle = cap_at(8);      // Etappe 19: die Netzkarte — ebenso (nur, wenn es eine gibt)
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -869,12 +1124,20 @@ fn main() -> int {
     if kind(unt) == T_INTERRUPT {
         notify(unt, ev_tx, 0);
     }
-    let jt: handle = hlist(2 * JOBS + 1);   // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1)
+    // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1),
+    // Etappe 18/19: die Bänke von Ablage und Netz-Dienst
+    let jt: handle = hlist(2 * JOBS + 2);
     // Etappe 18: die Ablage — nur die erste Shell (sie hat die Wurzel-Bank)
     let ablage: handle = none();
     if kind(wurzel) == T_BANK {
         ablage = ablage_starten(con, kat, wurzel, jt);
     }
+    // Etappe 19: der Netz-Dienst bekommt die Netzkarte — die Shell gibt ihr eigenes Handle danach ab
+    let netz: handle = none();
+    if kind(karte) == T_NIC && kind(wurzel) == T_BANK {
+        netz = netz_starten(con, kat, uhr, karte, wurzel, jt);
+    }
+    drop(karte);
 
     print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
     while true {
@@ -907,7 +1170,7 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, rest);
+            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, netz, rest);
         } else if str_eq(befehl, "jobs") {
             jobs_zeigen(con, uhr, jt);
         } else if str_eq(befehl, "ps") {
@@ -935,6 +1198,9 @@ fn main() -> int {
             }
             if !is_none(ablage) {
                 zeige_rechte(con, ablage, "Ablage (Wurzel-Schublade)");
+            }
+            if !is_none(netz) {
+                zeige_rechte(con, netz, "Netz-Zugang (alle Ports, ping)");
             }
         } else if str_eq(befehl, "sichern") {
             if kind(sicherung) != T_CHECKPOINT {
@@ -984,6 +1250,16 @@ fn main() -> int {
                 print(con, "  diese Shell hat keine Ablage\n");
             } else {
                 ablage_befehl(con, ablage, befehl, rest);
+            }
+        } else if str_eq(befehl, "netz") || str_eq(befehl, "ping") || str_eq(befehl, "sende") {
+            if is_none(netz) {
+                print(con, "  diese Shell hat kein Netz (keine Netzkarte, oder nicht die erste Shell)\n");
+            } else if str_eq(befehl, "netz") {
+                netz_zeigen(con, netz);
+            } else if str_eq(befehl, "ping") {
+                ping_befehl(con, uhr, netz, rest);
+            } else {
+                sende_befehl(con, netz, rest);
             }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;

@@ -68,11 +68,23 @@ def build_iso(cmdline, path):
 
 # ============================================================ QEMU steuern
 
+def free_udp_port():
+    """Einen freien UDP-Port auf 127.0.0.1 finden (kurz belegen, dann freigeben)."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(("127.0.0.1", 0))
+    port = s.getsockname()[1]
+    s.close()
+    return port
+
+
 class Vm:
     """Ein laufendes void in QEMU. COM1 = stdin/stdout, COM2 = Datei, Monitor = Unix-Socket."""
 
-    def __init__(self, iso, uefi=False, mem="256M", disk="fresh"):
-        """disk: "fresh" = neue, leere 8-MiB-Platte; None = keine; sonst Pfad eines Abbilds."""
+    def __init__(self, iso, uefi=False, mem="256M", disk="fresh", net=None):
+        """disk: "fresh" = neue, leere 8-MiB-Platte; None = keine; sonst Pfad eines Abbilds.
+        net (Etappe 19): None = keine Netzkarte; "user" = QEMUs eingebautes Netz (Gateway 10.0.2.2),
+        UDP-Port self.udp_port des Rechners -> Port 7 im Gast; ("dgram", peer) = die Rahmen gehen als
+        UDP-Pakete an einen Partner im Test (peer: ein Peer-Objekt, siehe EthPeer)."""
         # Kurzer Pfad: Unix-Sockets dürfen höchstens 108 Zeichen lang sein
         self.tmp = tempfile.mkdtemp(prefix="vt-", dir="/tmp" if os.path.isdir("/tmp") else None)
         self.mon_path = os.path.join(self.tmp, "m")
@@ -100,6 +112,18 @@ class Vm:
         if self.disk is not None:
             cmd += ["-drive", "file=%s,if=none,format=raw,id=platte%s" % (self.disk, ",readonly=on" if readonly else ""),
                     "-device", "virtio-blk-pci,drive=platte,disable-legacy=on"]
+        # Etappe 19: Netzkarte
+        self.net = net
+        self.udp_port = None
+        if net == "user":
+            self.udp_port = free_udp_port()
+            cmd += ["-netdev", "user,id=netz,hostfwd=udp:127.0.0.1:%d-:7" % self.udp_port,
+                    "-device", "virtio-net-pci,netdev=netz,disable-legacy=on"]
+        elif isinstance(net, tuple) and net[0] == "dgram":
+            peer = net[1]
+            cmd += ["-netdev", "dgram,id=netz,local.type=inet,local.host=127.0.0.1,local.port=%d,"
+                    "remote.type=inet,remote.host=127.0.0.1,remote.port=%d" % (peer.qemu_port, peer.port),
+                    "-device", "virtio-net-pci,netdev=netz,disable-legacy=on"]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
         self.raw = bytearray()
@@ -276,9 +300,9 @@ def check_screen(vm, nlines=4, lines=None):
 TESTS = []      # (name, kommandozeile, funktion, optionen)
 
 
-def test(name, cmdline="", uefi=False, needs=None, disk="fresh"):
+def test(name, cmdline="", uefi=False, needs=None, disk="fresh", net=None):
     def deco(fn):
-        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "disk": disk,
+        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "disk": disk, "net": net,
                                           "doc": (fn.__doc__ or "").strip()}))
         return fn
     return deco
@@ -302,7 +326,9 @@ def boot_to_shell(vm, timeout=120):
 def reboot(vm, iso=None):
     """QEMU beenden und mit derselben Platte neu starten (der Aufrufer schließt die neue VM)."""
     vm.stop()
-    return Vm(iso or vm.iso, disk=vm.disk)
+    nvm = Vm(iso or vm.iso, disk=vm.disk, net=vm.net)
+    nvm.peer = getattr(vm, "peer", None)
+    return nvm
 
 
 # Testprogramme in programs/tests/ und was mit ihnen beim Start passieren muss
@@ -336,6 +362,10 @@ BOOT_PROGRAMS = [
     ("hlist_art", r"abgebrochen Handle ist von der falschen Art"),
     ("vl_feld", r"abgebrochen Index außerhalb des Feldes"),
     ("vl_bereich", r"abgebrochen Bereich ungültig"),
+    # Etappe 19: recv mit Frist, Art der Netzkarte
+    ("frist", r"beendet +Exit-Code 0"),
+    ("frist_negativ", r"abgebrochen recv_for: höchstens einen Tag, und nicht negativ"),
+    ("nic_art", r"abgebrochen Handle ist von der falschen Art"),
     # Etappe 18: Marken
     ("marke_ok", r"beendet +Exit-Code 0"),
     ("marke_fremd", r"abgebrochen Handle hat kein Leserecht"),
@@ -360,6 +390,8 @@ def t_boot(vm):
             or "abgebrochen: ??X\n" not in t):
         raise Failed("tests/ausgabe.vbc: Filter für Programmtext stimmt nicht")
     check_schubladen(t[t.index("Ablage (Schubladen statt Dateien"):])
+    if "keine Netzkarte — Vorführung übersprungen" not in t:
+        raise Failed("ohne Netzkarte: die Vorführung netzkarte wurde nicht übersprungen")
     for name in ("hello", "fib", "caps", "primzahlen", "sprache"):
         if not re.search(r"%s\.vbc\s+geprüft.*läuft:" % name, t):
             raise Failed("%s.vbc lief beim Start nicht" % name)
@@ -443,6 +475,13 @@ def t_shell(vm):
     vm.line("run " + "x" * 60)
     if "open: Programmname leer oder länger als 40 Bytes" not in vm.text():
         raise Failed("run mit sehr langem Namen: kein Grund aus last_error")
+    # Etappe 19: ohne Netzkarte kein Netz-Dienst — die Befehle sagen es, statt abzubrechen
+    if "diese Shell hat kein Netz" not in out(vm, "ping 10.0.2.2"):
+        raise Failed("ping ohne Netzkarte")
+    if "+netz: diese Shell hat kein Netz" not in out(vm, "run widerhall +netz=7"):
+        raise Failed("run +netz ohne Netzkarte")
+    if "widerhall: kein Netz" not in out(vm, "run widerhall", timeout=30):
+        raise Failed("widerhall ohne Zugang")
     vm.line("bla")
     if "unbekannter Befehl: bla" not in vm.text():
         raise Failed("unbekannter Befehl wird nicht gemeldet")
@@ -1574,9 +1613,484 @@ def t_nmi(vm):
 
 # ============================================================ Ablauf
 
+# ============================================================ Etappe 19: Netz
+
+GUEST_MAC = bytes.fromhex("525400123456")       # QEMUs erste Netzkarte
+GW_MAC = bytes.fromhex("52550a000202")          # so antwortet QEMUs user-Netz für 10.0.2.2
+GUEST_IP = bytes([10, 0, 2, 15])
+GW_IP = bytes([10, 0, 2, 2])
+BCAST = b"\xff" * 6
+
+
+def inet_sum(b):
+    """Internet-Prüfsumme (RFC 1071) — 0 bei einem Paket mit richtiger Prüfsumme darin."""
+    if len(b) % 2:
+        b += b"\0"
+    s = sum((b[i] << 8) | b[i + 1] for i in range(0, len(b), 2))
+    while s >> 16:
+        s = (s & 0xFFFF) + (s >> 16)
+    return (~s) & 0xFFFF
+
+
+def eth(dst, src, typ, payload):
+    return dst + src + typ.to_bytes(2, "big") + payload
+
+
+def ipv4(src, dst, proto, payload, ident=1, flags=0x4000, ttl=64, good_sum=True):
+    h = bytearray(b"\x45\x00" + (20 + len(payload)).to_bytes(2, "big") + ident.to_bytes(2, "big")
+                  + flags.to_bytes(2, "big") + bytes([ttl, proto]) + b"\0\0" + src + dst)
+    c = inet_sum(bytes(h))
+    h[10:12] = (c if good_sum else c ^ 0x5555).to_bytes(2, "big")
+    return bytes(h) + payload
+
+
+def udp(src, dst, sport, dport, data, csum=True, good_sum=True):
+    u = bytearray(sport.to_bytes(2, "big") + dport.to_bytes(2, "big") + (8 + len(data)).to_bytes(2, "big") + b"\0\0" + data)
+    if csum:
+        pseudo = src + dst + b"\0\x11" + len(u).to_bytes(2, "big")
+        c = inet_sum(pseudo + bytes(u)) or 0xFFFF
+        u[6:8] = (c if good_sum else c ^ 0x00FF).to_bytes(2, "big")
+    return bytes(u)
+
+
+def icmp(typ, code, rest, data, good_sum=True):
+    m = bytearray(bytes([typ, code]) + b"\0\0" + rest + data)
+    c = inet_sum(bytes(m))
+    m[2:4] = (c if good_sum else c ^ 1).to_bytes(2, "big")
+    return bytes(m)
+
+
+def arp(op, sha, spa, tha, tpa):
+    return b"\x00\x01\x08\x00\x06\x04" + op.to_bytes(2, "big") + sha + spa + tha + tpa
+
+
+class Frame:
+    """Ein empfangener Rahmen, zerlegt (soweit es IPv4/ARP ist)."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.dst, self.src, self.typ = raw[0:6], raw[6:12], int.from_bytes(raw[12:14], "big")
+        self.ip = self.proto = self.l4 = None
+        if self.typ == 0x0800 and len(raw) >= 34:
+            ihl = (raw[14] & 15) * 4
+            total = int.from_bytes(raw[16:18], "big")
+            self.ip = raw[14:14 + total]
+            self.ip_ok = inet_sum(raw[14:14 + ihl]) == 0
+            self.proto = raw[23]
+            self.ip_src, self.ip_dst = raw[26:30], raw[30:34]
+            self.l4 = raw[14 + ihl:14 + total]
+
+    def is_arp(self, op=None, tpa=None, spa=None):
+        if self.typ != 0x0806 or len(self.raw) < 42:
+            return False
+        a = self.raw[14:]
+        return ((op is None or int.from_bytes(a[6:8], "big") == op) and (tpa is None or a[24:28] == tpa)
+                and (spa is None or a[14:18] == spa))
+
+    def udp_ok(self):
+        pseudo = self.ip_src + self.ip_dst + b"\0\x11" + len(self.l4).to_bytes(2, "big")
+        return self.l4[6:8] == b"\0\0" or inet_sum(pseudo + self.l4) == 0
+
+
+class EthPeer:
+    """Der andere Endpunkt eines -netdev dgram: Ethernet-Rahmen kommen als UDP-Pakete an. Spielt das
+    Gateway 10.0.2.2 — beantwortet ARP und ping, auf UDP-Port 4000 ein Echo mit "zurück: " davor.
+    arp_extra: weitere Adressen, für die er ARP beantwortet (ip -> [mac, wie viele Anfragen ignorieren])."""
+
+    def __init__(self):
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.bind(("127.0.0.1", 0))
+        self.port = self.sock.getsockname()[1]
+        self.qemu_port = free_udp_port()
+        self.frames = []
+        self.cond = threading.Condition()
+        self.arp_extra = {}
+        self.closed = False
+        threading.Thread(target=self._reader, daemon=True).start()
+
+    def send(self, frame):
+        self.sock.sendto(frame, ("127.0.0.1", self.qemu_port))
+
+    def _auto(self, f):
+        if f.is_arp(op=1):
+            tpa = f.raw[38:42]
+            mac = GW_MAC if tpa == GW_IP else None
+            if tpa in self.arp_extra:
+                e = self.arp_extra[tpa]
+                if e[1] > 0:
+                    e[1] -= 1           # diese Anfrage überhören (die nächste beantworten)
+                else:
+                    mac = e[0]
+            if mac is not None:
+                self.send(eth(f.src, mac, 0x0806, arp(2, mac, tpa, f.raw[22:28], f.raw[28:32])))
+        elif f.proto == 1 and f.ip_dst == GW_IP and len(f.l4) >= 8 and f.l4[0] == 8:
+            self.send(eth(f.src, GW_MAC, 0x0800, ipv4(GW_IP, f.ip_src, 1, icmp(0, 0, f.l4[4:8], f.l4[8:]))))
+        elif f.proto == 17 and f.ip_dst == GW_IP and len(f.l4) >= 8 and f.l4[2:4] == (4000).to_bytes(2, "big"):
+            data = b"zur\xc3\xbcck: " + f.l4[8:]
+            self.send(eth(f.src, GW_MAC, 0x0800, ipv4(GW_IP, f.ip_src, 17,
+                                                      udp(GW_IP, f.ip_src, 4000, int.from_bytes(f.l4[0:2], "big"), data))))
+
+    def _reader(self):
+        while not self.closed:
+            try:
+                raw, _ = self.sock.recvfrom(65536)
+            except OSError:
+                return
+            f = Frame(raw)
+            try:
+                self._auto(f)
+            except OSError:
+                pass
+            with self.cond:
+                self.frames.append(f)
+                self.cond.notify_all()
+
+    def mark(self):
+        with self.cond:
+            return len(self.frames)
+
+    def wait(self, pred, since, timeout=5.0, what="Rahmen"):
+        deadline = time.time() + timeout
+        with self.cond:
+            while True:
+                for f in self.frames[since:]:
+                    if pred(f):
+                        return f
+                left = deadline - time.time()
+                if left <= 0:
+                    raise Failed("Partner: kein passender %s in %.0f s" % (what, timeout))
+                self.cond.wait(left)
+
+    def none(self, pred, since, timeout=1.0):
+        try:
+            f = self.wait(pred, since, timeout)
+        except Failed:
+            return
+        raise Failed("Partner: unerwarteter Rahmen %r" % f.raw[:64])
+
+    def close(self):
+        self.closed = True
+        self.sock.close()
+
+
+def ping_frame(ident, seq, data, good_sum=True, dst_ip=GUEST_IP):
+    return eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, dst_ip, 1, icmp(8, 0, ident.to_bytes(2, "big") + seq.to_bytes(2, "big"),
+                                                                     data, good_sum)))
+
+
+def udp_frame(sport, dport, data, **kw):
+    return eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 17, udp(GW_IP, GUEST_IP, sport, dport, data, **kw)))
+
+
+def expect_echo_reply(peer, since, ident, seq, data):
+    f = peer.wait(lambda f: f.proto == 1 and f.l4[0] == 0 and f.l4[4:8] == ident.to_bytes(2, "big") + seq.to_bytes(2, "big"),
+                  since, what="Echo-Antwort")
+    if not f.ip_ok or inet_sum(f.l4) != 0:
+        raise Failed("Echo-Antwort mit falscher Prüfsumme")
+    if f.l4[8:] != data or f.ip_dst != GW_IP or f.ip_src != GUEST_IP or f.dst != GW_MAC:
+        raise Failed("Echo-Antwort: falscher Inhalt oder Adressen")
+
+
+def expect_udp(peer, since, sport, dport, data, timeout=5.0):
+    f = peer.wait(lambda f: f.proto == 17 and f.l4[0:4] == sport.to_bytes(2, "big") + dport.to_bytes(2, "big"), since,
+                  timeout, what="UDP-Datagramm %d->%d" % (sport, dport))
+    if not f.ip_ok or not f.udp_ok():
+        raise Failed("UDP %d->%d: falsche Prüfsumme" % (sport, dport))
+    if f.l4[8:] != data:
+        raise Failed("UDP %d->%d: Daten %r statt %r" % (sport, dport, f.l4[8:], data))
+    return f
+
+
+def fuzz_frames(rnd, n):
+    """Kaputte, seltsame und fremde Rahmen — der Netz-Dienst muss das alles überleben."""
+    out = []
+    for i in range(n):
+        k = i % 12
+        if k == 0:
+            out.append(bytes(rnd.getrandbits(8) for _ in range(rnd.randint(14, 1514))))
+        elif k == 1:          # kaputter IP-Kopf: zufällige Länge, IHL, Gesamtlänge
+            ipb = bytearray(ipv4(GW_IP, GUEST_IP, rnd.choice([1, 17, 6]), bytes(rnd.randint(0, 60))))
+            ipb[0] = 0x40 | rnd.randint(0, 15)
+            ipb[2:4] = rnd.randint(0, 65535).to_bytes(2, "big")
+            out.append(eth(GUEST_MAC, GW_MAC, 0x0800, bytes(ipb[:rnd.randint(0, len(ipb))])))
+        elif k == 2:          # Prüfsumme falsch
+            out.append(eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 1, icmp(8, 0, b"\0\1\0\1", b"x"), good_sum=False)))
+        elif k == 3:          # Teilstücke
+            out.append(eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 17, udp(GW_IP, GUEST_IP, 1, 7, b"teil"),
+                                                           flags=rnd.choice([0x2000, 0x0001, 0x2010]))))
+        elif k == 4:          # UDP mit unmöglicher Länge
+            u = bytearray(udp(GW_IP, GUEST_IP, 5, 7, bytes(rnd.randint(0, 40)), csum=False))
+            u[4:6] = rnd.choice([0, 1, 7, 9, 65535, len(u) + 1]).to_bytes(2, "big")
+            out.append(eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 17, bytes(u))))
+        elif k == 5:          # UDP-Prüfsumme falsch, zu groß für eine Nachricht
+            out.append(udp_frame(6, 7, b"falsch", good_sum=False))
+            out.append(udp_frame(6, 7, bytes(300)))
+        elif k == 6:          # ICMP zu kurz, falscher Typ, riesiges Echo
+            out.append(eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 1, b"\x08\x00\xf7")))
+            out.append(eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 1, icmp(rnd.randint(9, 255), 0, b"abcd", b""))))
+            out.append(ping_frame(0x4444, i, bytes(1472)))
+        elif k == 7:          # ARP-Unsinn
+            a = bytearray(arp(rnd.randint(0, 5), bytes(rnd.getrandbits(8) for _ in range(6)),
+                              bytes([10, 0, 2, rnd.randint(16, 250)]), bytes(6), GUEST_IP))
+            if rnd.random() < 0.5:
+                a[4] = rnd.randint(0, 9)
+            out.append(eth(BCAST, GW_MAC, 0x0806, bytes(a[:rnd.randint(0, len(a))])))
+        elif k == 8:          # für jemand anderen / an eine Gruppe
+            out.append(eth(bytes.fromhex("020000000099"), GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 1, icmp(8, 0, b"\0\1\0\1", b""))))
+            out.append(eth(bytes.fromhex("01005e000001"), GW_MAC, 0x0800, ipv4(GW_IP, GUEST_IP, 17, udp(GW_IP, GUEST_IP, 1, 7, b"g"))))
+        elif k == 9:          # an alle: UDP ja (kein "unerreichbar"), ping nein
+            out.append(eth(BCAST, GW_MAC, 0x0800, ipv4(GW_IP, b"\xff" * 4, 17, udp(GW_IP, b"\xff" * 4, 9, 99, b"bc"))))
+            out.append(eth(BCAST, GW_MAC, 0x0800, ipv4(GW_IP, b"\xff" * 4, 1, icmp(8, 0, b"\0\2\0\2", b""))))
+        elif k == 10:         # fremde Typen, IPv6
+            out.append(eth(GUEST_MAC, GW_MAC, rnd.choice([0x86DD, 0x88CC, 0x0805, 0xFFFF]), bytes(rnd.randint(0, 100))))
+        else:                 # kürzer als ein Ethernet-Kopf (aber nicht leer: ein Paket mit 0 Bytes legt QEMUs
+                              # dgram-Netz für immer still — virtio-net nimmt "0 Bytes" an, QEMU liest das als
+                              # "später noch einmal". Echte Ethernet-Rahmen sind nie leer.)
+            out.append(bytes(rnd.getrandbits(8) for _ in range(rnd.randint(1, 13))))
+    return out
+
+
+def check_netz_boot(t, gateway_mac="52:55:0a:00:02:02"):
+    for want in ["netzkarte: MAC 52:54:00:12:34:56 — der Kernel kann nur Rahmen senden und empfangen\n",
+                 "netzkarte: ARP — 10.0.2.2 ist %s" % gateway_mac,
+                 "[Task ", "netzkarte_kind.vbc abgebrochen: Handle hat kein Schreibrecht]",
+                 "netzkarte: das Kind wollte ohne Schreibrecht senden — abgebrochen\n"]:
+        if want not in t:
+            raise Failed("netzkarte beim Start: %r fehlt" % want)
+
+
+@test("netz", "", net="user")
+def t_netz(vm):
+    """Etappe 19: QEMUs user-Netz — ping zum Gateway, UDP-Echo vom Rechner, sende, +netz=PORT, sichern."""
+    boot_to_shell(vm)
+    check_netz_boot(vm.text())
+    if "Netz-Zugang (alle Ports, ping): schreiben weitergeben" not in out(vm, "rechte"):
+        raise Failed("rechte: die Shell hat keinen Netz-Zugang")
+    if re.search(r"Netzkarte", out(vm, "rechte")):
+        raise Failed("die Shell hat die Netzkarte noch selbst")
+    t = out(vm, "netz")
+    if "Netz: 10.0.2.15/24, Gateway 10.0.2.2, MAC 52:54:00:12:34:56" not in t:
+        raise Failed("netz: %r" % t)
+    t = out(vm, "ping 10.0.2.2 2", timeout=30)
+    if len(re.findall(r"Antwort von 10\.0\.2\.2: Folge \d, \d+,\d{3} ms", t)) != 2 or "2 gesendet, 2 Antwort(en)" not in t:
+        raise Failed("ping 10.0.2.2: %r" % t)
+    t = out(vm, "ping 10.0.2.99 1", timeout=30)        # dort antwortet niemand (nicht einmal ARP)
+    if "Folge 1: keine Antwort" not in t or "1 gesendet, 0 Antwort(en)" not in t:
+        raise Failed("ping ins Leere: %r" % t)
+    if "ping ADRESSE" not in out(vm, "ping 10.0.2"):
+        raise Failed("ping mit kaputter Adresse")
+    # Rechte: ohne +netz kein Netz, +netz=8 erlaubt Port 7 nicht
+    if "widerhall: kein Netz" not in out(vm, "run widerhall", timeout=30):
+        raise Failed("widerhall ohne +netz hat Netz")
+    if "widerhall: Port 7 — kein Recht" not in out(vm, "run widerhall +netz=8", timeout=30):
+        raise Failed("widerhall mit +netz=8 durfte Port 7 öffnen")
+    vm.line("run widerhall +netz=7 &")
+    vm.expect(r"widerhall: hört auf UDP-Port 7", 30)
+    if "Port ist schon belegt" not in out(vm, "run widerhall +netz=7", timeout=30):
+        raise Failed("ein zweiter widerhall bekam Port 7 auch")
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(5)
+    try:
+        for msg in (b"hallo void", "Grüße".encode(), bytes(range(200))):
+            s.sendto(msg, ("127.0.0.1", vm.udp_port))
+            data, _ = s.recvfrom(2048)
+            if data != msg:
+                raise Failed("UDP-Echo: %r statt %r" % (data, msg))
+    except socket.timeout:
+        raise Failed("UDP-Echo: keine Antwort vom Gast")
+    finally:
+        s.close()
+    vm.expect(r"widerhall: 10 Bytes von 10\.0\.2\.2:\d+ zurück", 10)
+    # Gast -> Rechner: sende an einen UDP-Port des Rechners (QEMU leitet 10.0.2.2 an 127.0.0.1 weiter)
+    h = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    h.bind(("127.0.0.1", 0))
+    h.settimeout(10)
+    got = []
+
+    def antwort():
+        try:
+            data, addr = h.recvfrom(2048)
+            got.append(data)
+            h.sendto(b"antwort vom Rechner", addr)
+        except OSError:
+            pass
+    th = threading.Thread(target=antwort, daemon=True)
+    th.start()
+    t = out(vm, "sende 10.0.2.2:%d hallo vom Gast" % h.getsockname()[1], timeout=30)
+    th.join(5)
+    h.close()
+    if got != [b"hallo vom Gast"]:
+        raise Failed("sende: der Rechner bekam %r" % got)
+    if not re.search(r"Antwort von 10\.0\.2\.2:%d: antwort vom Rechner" % 0 + r"|Antwort von 10\.0\.2\.2:\d+: antwort vom Rechner", t):
+        raise Failed("sende: keine Antwort gezeigt: %r" % t)
+    if "sende ADRESSE:PORT" not in out(vm, "sende 10.0.2.2 ohne-port"):
+        raise Failed("sende ohne Port")
+    t = out(vm, "speicher")
+    if not re.search(r"Netz-Dienst: \d+ von 512 KiB", t):
+        raise Failed("speicher zeigt die Bank des Netz-Dienstes nicht: %r" % t)
+    if len(re.findall(r"\bnetz\b", out(vm, "ps"))) != 1:
+        raise Failed("ps: nicht genau ein Netz-Dienst")
+    # Persistenz: Netz-Dienst und widerhall laufen nach dem Neustart weiter
+    if not re.search(r"gesichert: Sicherung Nr\. \d+\n", vm.line("sichern")):
+        raise Failed("sichern ging nicht")
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"Welt aus Sicherung Nr\. \d+ wiederhergestellt", 120)
+        vm2.expect(r"void> ", 30)
+        t = out(vm2, "ping 10.0.2.2 1", timeout=30)
+        if "1 gesendet, 1 Antwort(en)" not in t:
+            raise Failed("ping nach dem Neustart: %r" % t)
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.settimeout(5)
+        try:
+            s.sendto(b"noch da?", ("127.0.0.1", vm2.udp_port))
+            if s.recvfrom(2048)[0] != b"noch da?":
+                raise Failed("UDP-Echo nach dem Neustart falsch")
+        except socket.timeout:
+            raise Failed("widerhall antwortet nach dem Neustart nicht")
+        finally:
+            s.close()
+        if len(re.findall(r"\bnetz\b", out(vm2, "ps"))) != 1:
+            raise Failed("nach dem Laden läuft nicht genau ein Netz-Dienst")
+        vm2.expect_not(NO_CRASH)
+        vm2.expect_not(r"netz\.vbc abgebrochen")
+    finally:
+        vm2.close()
+
+
+@test("welt-frist", "")
+def t_welt_frist(vm):
+    """Etappe 19: recv_for — die Frist eines wartenden Tasks übersteht sichern + Neustart."""
+    boot_to_shell(vm)
+    t = out(vm, "run geduld", timeout=30)
+    if not re.search(r"geduld: recv_for -> -3 nach 3\d{3} ms", t) or "[geduld beendet, Exit-Code 0" not in t:
+        raise Failed("geduld: %r" % t[-400:])
+    vm.line("run geduld &")
+    vm.expect(r"geduld: warte 3 s", 30)
+    if not re.search(r"gesichert: Sicherung Nr\. \d+\n", vm.line("sichern")):
+        raise Failed("sichern ging nicht")
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"Welt aus Sicherung Nr\. \d+ wiederhergestellt", 120)
+        vm2.expect(r"geduld: recv_for -> -3 nach 3\d{3} ms", 30)
+        vm2.send("\r")
+        vm2.expect(r"\[geduld beendet, Exit-Code 0", 30)
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
+
+
+@test("netz-partner", "", net="dgram")
+def t_netz_partner(vm):
+    """Etappe 19: ein Partner aus rohen Rahmen — ARP, ping, unerreichbar, UDP-Prüfsummen, Fuzzing."""
+    import random
+    peer = vm.peer
+    boot_to_shell(vm)
+    check_netz_boot(vm.text())
+    # ARP: wer hat 10.0.2.15?
+    m = peer.mark()
+    peer.send(eth(BCAST, GW_MAC, 0x0806, arp(1, GW_MAC, GW_IP, bytes(6), GUEST_IP)))
+    f = peer.wait(lambda f: f.is_arp(op=2, spa=GUEST_IP), m, what="ARP-Antwort")
+    if f.raw[22:28] != GUEST_MAC or f.raw[32:38] != GW_MAC or f.dst != GW_MAC:
+        raise Failed("ARP-Antwort mit falschen Adressen")
+    # ping den Gast — die Antwort kommt vom Netz-Dienst (VL), nicht vom Kernel
+    m = peer.mark()
+    data = bytes(range(56))
+    peer.send(ping_frame(0x1234, 1, data))
+    expect_echo_reply(peer, m, 0x1234, 1, data)
+    m = peer.mark()
+    peer.send(ping_frame(0x1234, 2, bytes(1472)))       # größtes Echo ohne Teilstücke
+    expect_echo_reply(peer, m, 0x1234, 2, bytes(1472))
+    m = peer.mark()
+    peer.send(ping_frame(0x1234, 3, b"x", good_sum=False))
+    peer.none(lambda f: f.proto == 1 and f.l4[0] == 0 and f.l4[6:8] == b"\0\3", m)
+    # UDP an einen Port, an dem niemand hört: "Port nicht erreichbar" mit dem alten Kopf darin
+    m = peer.mark()
+    peer.send(udp_frame(5000, 9, b"jemand da?"))
+    f = peer.wait(lambda f: f.proto == 1 and f.l4[0] == 3 and f.l4[1] == 3, m, what="ICMP unerreichbar")
+    if inet_sum(f.l4) != 0 or f.l4[8 + 9] != 17 or f.l4[8 + 20 + 2:8 + 20 + 4] != (9).to_bytes(2, "big"):
+        raise Failed("ICMP unerreichbar: Inhalt falsch")
+    # widerhall auf Port 7
+    vm.line("run widerhall +netz=7 &")
+    vm.expect(r"widerhall: hört auf UDP-Port 7", 30)
+    m = peer.mark()
+    peer.send(udp_frame(5001, 7, b"echo?"))
+    expect_udp(peer, m, 7, 5001, b"echo?")
+    m = peer.mark()
+    peer.send(udp_frame(5002, 7, b"ohne summe", csum=False))
+    expect_udp(peer, m, 7, 5002, b"ohne summe")
+    m = peer.mark()
+    peer.send(udp_frame(5003, 7, b"falsche summe", good_sum=False))
+    peer.none(lambda f: f.proto == 17 and f.l4[2:4] == (5003).to_bytes(2, "big"), m)
+    m = peer.mark()
+    peer.send(udp_frame(5004, 7, bytes(248)))           # das größte, das durch eine Nachricht passt
+    expect_udp(peer, m, 7, 5004, bytes(248))
+    # Gast -> Partner: sende und ping aus der Shell
+    t = out(vm, "sende 10.0.2.2:4000 hallo", timeout=30)
+    if not re.search(r"Antwort von 10\.0\.2\.2:4000: zurück: hallo", t):
+        raise Failed("sende: %r" % t)
+    t = out(vm, "ping 10.0.2.2 1", timeout=30)
+    if "1 gesendet, 1 Antwort(en)" not in t:
+        raise Failed("ping aus der Shell: %r" % t)
+    # Absender "an alle": keine Antwort (RFC 1122) — sonst ginge die Antwort an alle (Review-Fund)
+    m = peer.mark()
+    peer.send(eth(GUEST_MAC, GW_MAC, 0x0800, ipv4(b"\xff" * 4, GUEST_IP, 1, icmp(8, 0, b"\0\7\0\7", b"bc"))))
+    peer.none(lambda f: f.proto == 1 and f.l4[0] == 0 and f.l4[4:8] == b"\0\7\0\7", m)
+    # An 10.0.2.255: ohne ARP an alle
+    m = peer.mark()
+    out(vm, "sende 10.0.2.255:4001 an alle", timeout=30)
+    f = peer.wait(lambda f: f.proto == 17 and f.ip_dst == bytes([10, 0, 2, 255]), m, what="Datagramm an alle")
+    if f.dst != BCAST or f.l4[8:] != b"an alle":
+        raise Failed("Datagramm an 10.0.2.255 nicht an alle")
+    # Ein Nachbar, der erst die zweite ARP-Anfrage beantwortet: das Datagramm wartet so lange
+    peer.arp_extra[bytes([10, 0, 2, 77])] = [bytes.fromhex("02000000004d"), 1]
+    m = peer.mark()
+    out(vm, "sende 10.0.2.77:4000 spaet", timeout=30)
+    f = peer.wait(lambda f: f.proto == 17 and f.ip_dst == bytes([10, 0, 2, 77]), m, timeout=5, what="spätes Datagramm")
+    if f.dst != bytes.fromhex("02000000004d") or f.l4[8:] != b"spaet":
+        raise Failed("das wartende Datagramm ging an die falsche MAC oder mit falschen Daten")
+    if len([g for g in peer.frames[m:] if g.is_arp(op=1, tpa=bytes([10, 0, 2, 77]))]) < 2:
+        raise Failed("keine zweite ARP-Anfrage")
+    # Fuzzing: 600 kaputte und seltsame Rahmen
+    # In Schüben zu 16 (so viele Empfangspuffer sind sicher frei): sonst verwirft schon das Gerät — wie
+    # echtes Ethernet, aber dann sähe der Dienst die Rahmen gar nicht
+    rnd = random.Random(19)
+    frames = fuzz_frames(rnd, 600)
+    for i, fr in enumerate(frames):
+        peer.send(fr)
+        if i % 16 == 15:
+            time.sleep(0.02)
+    time.sleep(1.0)
+    m = peer.mark()
+    peer.send(ping_frame(0x4321, 9, b"danach"))
+    expect_echo_reply(peer, m, 0x4321, 9, b"danach")
+    m = peer.mark()
+    peer.send(udp_frame(5005, 7, b"lebt noch"))
+    expect_udp(peer, m, 7, 5005, b"lebt noch")
+    # Funde aus dem Test: eigenen Kanal unterschieben, verwaiste Ports
+    t = out(vm, "run netzprobe +netz", timeout=60)
+    if not re.search(r"netzprobe: \d+ Ports belegt und verwaist, alles abgewehrt", t) or "[netzprobe beendet, Exit-Code 0" not in t:
+        raise Failed("netzprobe: %r" % t[-500:])
+    # kill gibt den Port frei: ein neuer widerhall bekommt ihn gleich (nicht erst nach dem nächsten Datagramm)
+    vm.line("kill 1")
+    time.sleep(0.5)
+    vm.line("jobs")
+    vm.line("run widerhall +netz=7 &")
+    vm.expect(r"widerhall: hört auf UDP-Port 7", 30)
+    t = out(vm, "netz")
+    mm = re.search(r"(\d+) Rahmen empfangen, (\d+) gesendet; 1 Port\(s\) offen", t)
+    usable = len([fr for fr in frames if len(fr) >= 14])     # kürzere verwirft schon der Kernel
+    if not mm or int(mm.group(1)) < usable:
+        raise Failed("netz nach dem Fuzzing: %r" % t)
+    vm.expect_not(NO_CRASH)
+    vm.expect_not(r"netz\.vbc abgebrochen|widerhall\.vbc abgebrochen")
+
+
 def run_one(entry, isos, verbose):
     name, cmdline, fn, opt = entry
-    vm = Vm(isos[cmdline], uefi=opt["uefi"], disk=opt["disk"])
+    peer = EthPeer() if opt["net"] == "dgram" else None
+    vm = Vm(isos[cmdline], uefi=opt["uefi"], disk=opt["disk"], net=("dgram", peer) if peer else opt["net"])
+    vm.peer = peer
     t0 = time.time()
     try:
         fn(vm)
@@ -1588,6 +2102,8 @@ def run_one(entry, isos, verbose):
     dt = time.time() - t0
     out = vm.text()
     vm.close()
+    if peer is not None:
+        peer.close()
     return name, ok, why, dt, out
 
 

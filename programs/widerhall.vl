@@ -1,0 +1,73 @@
+// widerhall — ein UDP-Echo-Dienst (Etappe 19): was an Port 7 ankommt, geht zurück an den Absender.
+//
+//   void> run widerhall +netz=7 &
+//   (auf dem Rechner, bei make run)  echo hallo | nc -u -w1 localhost 5555
+//
+// Handles: 0 Konsole, 1 Uhr, 6 ein Netz-Zugang (run … +netz). Mit +netz=7 darf er nur Port 7 öffnen —
+// das Netz selbst (die Karte) sieht er nie, nur den Netz-Dienst.
+
+import "std.vl";
+import "ip.vl" as ip;
+
+const PORT: int = 7;
+
+buf daten[248];
+buf zeile[120];
+var von: ip.Absender;
+
+// Eine ganze Zeile auf einmal ausgeben (sonst mischt sie sich mit der Ausgabe anderer Tasks)
+var pos: int;
+
+fn dazu(s: str) {
+    pos += copy(zeile[pos..], s);
+}
+
+fn dazu_zahl(n: int) {
+    pos += fmt_int(zeile[pos..], n);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let zugang: handle = cap_at(6);
+    if kind(zugang) != T_CHANNEL {
+        print(con, "widerhall: kein Netz — run widerhall +netz=7\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let port: handle = ip.oeffnen(zugang, PORT, rx);
+    if is_none(port) {
+        print(con, "widerhall: Port 7 — ");
+        print(con, ip.fehler(ip.letzter_fehler()));
+        print(con, "\n");
+        return 1;
+    }
+    print(con, "widerhall: hört auf UDP-Port 7\n");
+    let zahl: int = 0;
+    while true {
+        let n: int = ip.empfangen(rx, daten[..], &von, 0 - 1);
+        if n < 0 {
+            print(con, "widerhall: Port geschlossen\n");
+            return 0;
+        }
+        _ = ip.senden(port, von.ip, von.port, text(daten[..n]));
+        zahl += 1;
+        if zahl <= 5 {
+            pos = 0;
+            dazu("widerhall: ");
+            dazu_zahl(n);
+            dazu(" Bytes von ");
+            dazu_zahl((von.ip >> 24) & 255);
+            dazu(".");
+            dazu_zahl((von.ip >> 16) & 255);
+            dazu(".");
+            dazu_zahl((von.ip >> 8) & 255);
+            dazu(".");
+            dazu_zahl(von.ip & 255);
+            dazu(":");
+            dazu_zahl(von.port);
+            dazu(" zurück\n");
+            write_bytes(con, zeile, pos);
+        }
+    }
+    return 0;
+}

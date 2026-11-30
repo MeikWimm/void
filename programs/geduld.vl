@@ -1,0 +1,30 @@
+// geduld — wartet mit recv_for auf eine Nachricht, die nie kommt (Etappe 19).
+// recv_for(rx, puffer, max, ms) ist recv mit Frist: -3 heißt "Zeit um". Die Frist läuft auch über
+// eine Sicherung hinweg weiter — sichern, neu starten, und geduld wacht trotzdem pünktlich auf.
+
+import "std.vl";
+
+buf post[8];
+buf zeile[80];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let rx: handle = channel();
+    let tx: handle = sender(rx);        // behalten: sonst liefert recv_for gleich -1 (niemand kann senden)
+    print(con, "geduld: warte 3 s auf eine Nachricht, die nie kommt\n");
+    let start: int = now(uhr);
+    let r: int = recv_for(rx, post, size(post), 3000);
+    let ms: int = (now(uhr) - start) / 1000;
+    drop(tx);
+    let n: int = copy(zeile[..], "geduld: recv_for -> ");
+    n += fmt_int(zeile[n..], r);
+    n += copy(zeile[n..], " nach ");
+    n += fmt_int(zeile[n..], ms);
+    n += copy(zeile[n..], " ms\n");
+    write_bytes(con, zeile, n);         // eine Zeile in einem Stück (mischt sich nicht mit anderen)
+    if r == 0 - 3 && ms >= 3000 {
+        return 0;
+    }
+    return 1;
+}

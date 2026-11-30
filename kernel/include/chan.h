@@ -14,8 +14,11 @@ bool        chan_wakeable(struct vm_task *t);
 int         chan_kernel_send(struct kobj *tx, uint64_t tag);   // 0 zugestellt, 1 Schlange voll, -1 kein Empfänger
 bool        chan_kernel_alive(const struct kobj *tx);           // gibt es das Empfangsende noch?
 bool        chan_kernel_has(const struct kobj *tx, uint64_t tag);   // wartet schon eine Kernel-Nachricht mit tag?
+bool        chan_kernel_full(const struct kobj *tx);    // Etappe 19: passt keine Kernel-Nachricht mehr hinein?
 bool        chan_is_tx(const struct kobj *o);
 bool        chan_same(const struct kobj *a, const struct kobj *b);  // zwei Enden desselben Kanals?
+/* Etappe 19, chan.owns: ist h ein Sendeende des Kanals von rx (Leserecht auf rx)? *out 1/0 */
+const char *chan_owns(struct vm_task *t, cap_handle h, cap_handle rx, uint64_t *out);
 
 /* Für die Verklemmungs-Analyse (task.c) */
 struct kobj *chan_tx_of(const struct kobj *end);                 // Sendeende-Objekt des Kanals

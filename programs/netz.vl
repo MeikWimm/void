@@ -1,0 +1,792 @@
+// netz — der Netz-Dienst (Etappe 19): ARP, IPv4, ICMP und UDP als ganz normales VL-Programm.
+//
+// Der Kernel kennt nur Ethernet-Rahmen (die Netzkarte: nic_send, nic_recv). Alles darüber steht hier,
+// und NUR dieses Programm hat die Netzkarte. Alle anderen reden mit ihm (Bibliothek ip.vl):
+//
+//   ZUGANG   ein Sendeende zu unserem Kanal mit Marke  erlaubt << 2 | 1   (erlaubt: Port, 0 = alle + ping)
+//   PORT     ein Sendeende mit Marke  Generation << 10 | Nummer << 2 | 2
+//
+// Nur wir haben das Empfangsende, also kann nur dieser Dienst Marken prägen; der Kernel legt die
+// Marke jeder Nachricht bei (badge). Was an einem Port ankommt, geht als Nachricht an den Kanal,
+// den der Öffnende mitgeschickt hat (Absender-IP, Absender-Port, Daten). Kernel-Nachrichten (Marke 0)
+// heißen: "es liegen Rahmen bereit" — notify auf die Netzkarte.
+//
+// Handles beim Start: 0 die Netzkarte, 1 die Uhr, 2 ein Sendeende, über das wir den Zugang abliefern.
+//
+// Die Adresse ist fest: 10.0.2.15/24, Gateway 10.0.2.2 — so richtet QEMU ("user"-Netz) sein
+// eingebautes Netz ein. Wir warten nie auf einen Auftraggeber (Antworten mit try_send) und prüfen
+// jedes fremde Handle, bevor wir es benutzen: ein Abbruch hier nähme allen das Netz.
+
+import "ip.vl" as ip;
+
+const MEINE_IP: int = 0x0A00020F;       // 10.0.2.15
+const MASKE: int = 0xFFFFFF00;          // /24
+const GATEWAY: int = 0x0A000202;        // 10.0.2.2
+const ALLE: int = 0xFFFFFFFFFFFF;       // Ethernet-Broadcast
+
+const ART_ZUGANG: int = 1;
+const ART_PORT: int = 2;
+
+const PORTS: int = 16;
+const PINGS: int = 8;
+const NACHBARN: int = 16;
+const WARTEND: int = 4;
+const RAHMEN: int = 1514;
+const PING_ID: int = 0x7600;            // ICMP-Kennung: 0x7600 + Platz
+const PING_FRIST: int = 3000000;        // µs: so lange merken wir uns einen Ping (ip.PING_MAX_MS)
+const ARP_ABSTAND: int = 1000000;       // µs zwischen zwei ARP-Anfragen
+const ARP_VERSUCHE: int = 3;
+const PRO_RUNDE: int = 32;              // so viele Rahmen pro Nachricht "Rahmen da" (dann kommen die Anfragen dran)
+
+struct Port {
+    belegt: bool,
+    gen: int,
+    nummer: int,
+}
+
+struct Nachbar {
+    belegt: bool,
+    ip: int,
+    mac: int,
+    zeit: int,
+}
+
+// Ein Rahmen, der auf eine ARP-Antwort wartet
+struct Wartend {
+    belegt: bool,
+    hop: int,
+    laenge: int,
+    versuche: int,
+    seit: int,
+    rahmen: [1514]byte,
+}
+
+struct Ping {
+    belegt: bool,
+    ziel: int,
+    folge: int,
+    start: int,
+}
+
+var ports: [PORTS]Port;
+var nachbarn: [NACHBARN]Nachbar;
+var wartend: [WARTEND]Wartend;
+var pings: [PINGS]Ping;
+var meine_mac: int;
+var kennung: int;                       // IP-Kennung (zählt pro Paket)
+var naechster_port: int = 49152;        // freie Ports ab hier (wie üblich: 49152..65535)
+var rein: int;                          // Rahmen empfangen
+var raus: int;                          // Rahmen gesendet
+var verworfen: int;
+
+buf rahmen[1514];                       // der empfangene Rahmen
+buf aus[1514];                          // der Rahmen, der gerade entsteht
+buf arp_aus[42];
+buf anfrage[256];
+buf antwort[256];
+buf lieferung[256];
+
+// ---------------------------------------------------------------- Bytes in Netz-Reihenfolge
+
+fn g16(b: []byte, o: int) -> int {
+    return (b[o] << 8) | b[o + 1];
+}
+
+fn g32(b: []byte, o: int) -> int {
+    return (g16(b, o) << 16) | g16(b, o + 2);
+}
+
+fn g48(b: []byte, o: int) -> int {
+    return (g16(b, o) << 32) | g32(b, o + 2);
+}
+
+fn s16(b: []byte, o: int, v: int) {
+    b[o] = (v >> 8) & 255;
+    b[o + 1] = v & 255;
+}
+
+fn s32(b: []byte, o: int, v: int) {
+    s16(b, o, (v >> 16) & 0xFFFF);
+    s16(b, o + 2, v & 0xFFFF);
+}
+
+fn s48(b: []byte, o: int, v: int) {
+    s16(b, o, (v >> 32) & 0xFFFF);
+    s32(b, o + 2, v & 0xFFFFFFFF);
+}
+
+// Internet-Prüfsumme (RFC 1071): Summe der 16-Bit-Wörter, Überträge zurück nach unten gefaltet.
+// Rückgabe: die gefaltete Summe — für die Prüfsumme selbst: ^ 0xFFFF; stimmt sie, ergibt sie 0xFFFF
+fn summe(b: []byte, von: int, n: int, start: int) -> int {
+    let s: int = start;
+    let i: int = 0;
+    while i + 1 < n {
+        s += (b[von + i] << 8) | b[von + i + 1];
+        i += 2;
+    }
+    if i < n {
+        s += b[von + i] << 8;
+    }
+    while s > 0xFFFF {
+        s = (s & 0xFFFF) + (s >> 16);
+    }
+    return s;
+}
+
+// Pseudo-Kopf von UDP: Quelle, Ziel, Protokoll, Länge — die Prüfsumme deckt auch die Adressen ab
+fn pseudo(quelle: int, ziel: int, laenge: int) -> int {
+    return (quelle >> 16) + (quelle & 0xFFFF) + (ziel >> 16) + (ziel & 0xFFFF) + 17 + laenge;
+}
+
+fn im_netz(a: int) -> bool {
+    return (a & MASKE) == (MEINE_IP & MASKE);
+}
+
+fn an_alle_im_netz(a: int) -> bool {
+    return a == 0xFFFFFFFF || a == (MEINE_IP | (MASKE ^ 0xFFFFFFFF));
+}
+
+// Darf das ein Absender sein? Nicht 0.0.0.0, keine Gruppe (224.0.0.0/4 und darüber), nicht "an alle"
+fn absender_ok(a: int) -> bool {
+    return a != 0 && (a >> 28) < 14 && !an_alle_im_netz(a);
+}
+
+// ---------------------------------------------------------------- Rahmen senden, ARP
+
+fn rahmen_senden(karte: handle, p: ptr, n: int) {
+    if nic_send(karte, p, n) == 0 {
+        raus += 1;
+    } else {
+        verworfen += 1;                 // alle Sendepuffer belegt: wie ein verlorenes Paket
+    }
+}
+
+fn arp_rahmen(op: int, ziel_mac: int, ziel_ip: int) {
+    let b: []byte = arp_aus[..];
+    s48(b, 0, ziel_mac);
+    if op == 1 {
+        s48(b, 0, ALLE);                // Anfrage: an alle
+    }
+    s48(b, 6, meine_mac);
+    s16(b, 12, 0x0806);
+    s16(b, 14, 1);                      // Ethernet
+    s16(b, 16, 0x0800);                 // IPv4
+    b[18] = 6;
+    b[19] = 4;
+    s16(b, 20, op);                     // 1 Anfrage, 2 Antwort
+    s48(b, 22, meine_mac);
+    s32(b, 28, MEINE_IP);
+    s48(b, 32, ziel_mac);
+    s32(b, 38, ziel_ip);
+}
+
+fn arp_anfrage(karte: handle, wer: int) {
+    arp_rahmen(1, 0, wer);              // "wer hat wer? sag es 10.0.2.15"
+    rahmen_senden(karte, arp_aus, 42);
+}
+
+fn nachbar_suchen(a: int) -> int {
+    for i in 0..NACHBARN {
+        if nachbarn[i].belegt && nachbarn[i].ip == a {
+            return nachbarn[i].mac;
+        }
+    }
+    return 0 - 1;
+}
+
+// Nachbarn merken (oder auffrischen); ist die Tabelle voll, fliegt der älteste
+fn lernen(karte: handle, jetzt: int, a: int, mac: int) {
+    if !im_netz(a) || a == MEINE_IP || (mac >> 40) & 1 == 1 || mac == 0 {
+        return;                         // nur echte Nachbarn, keine Gruppenadressen
+    }
+    let frei: int = 0 - 1;
+    let alt: int = 0;
+    for i in 0..NACHBARN {
+        let n: &Nachbar = &nachbarn[i];
+        if n.belegt && n.ip == a {
+            frei = i;
+            break;
+        }
+        if !n.belegt && frei < 0 {
+            frei = i;
+        }
+        if n.belegt && n.zeit < nachbarn[alt].zeit {
+            alt = i;
+        }
+    }
+    if frei < 0 {
+        frei = alt;
+    }
+    let n: &Nachbar = &nachbarn[frei];
+    n.belegt = true;
+    n.ip = a;
+    n.mac = mac;
+    n.zeit = jetzt;
+    // Wartet ein Rahmen auf genau diese Adresse? Dann jetzt los
+    for i in 0..WARTEND {
+        let w: &Wartend = &wartend[i];
+        if w.belegt && w.hop == a {
+            s48(w.rahmen[..], 0, mac);
+            rahmen_senden(karte, addr(w.rahmen), w.laenge);
+            w.belegt = false;
+        }
+    }
+}
+
+// aus[0..n] wartet auf die MAC von hop: merken und nachfragen
+fn warten(karte: handle, jetzt: int, hop: int, n: int) {
+    for i in 0..WARTEND {
+        let w: &Wartend = &wartend[i];
+        if !w.belegt {
+            w.belegt = true;
+            w.hop = hop;
+            w.laenge = n;
+            w.versuche = 1;
+            w.seit = jetzt;
+            for k in 0..n {
+                w.rahmen[k] = aus[k];
+            }
+            arp_anfrage(karte, hop);
+            return;
+        }
+    }
+    verworfen += 1;                     // zu viel wartet schon: verloren (wie im echten Netz)
+}
+
+// ---------------------------------------------------------------- IP senden
+
+// Die Nutzlast (ICMP oder UDP, n Bytes) liegt schon ab aus[34]: IP- und Ethernet-Kopf davor, abschicken
+fn ip_senden(karte: handle, jetzt: int, ziel: int, proto: int, n: int) {
+    let b: []byte = aus[..];
+    let gesamt: int = 20 + n;
+    b[14] = 0x45;                       // Version 4, Kopf 5 × 4 Bytes
+    b[15] = 0;
+    s16(b, 16, gesamt);
+    s16(b, 18, kennung);
+    kennung = (kennung + 1) & 0xFFFF;
+    s16(b, 20, 0x4000);                 // nicht zerteilen (wir setzen Teile auch nie zusammen)
+    b[22] = 64;                         // Lebensdauer (Hops)
+    b[23] = proto;
+    s16(b, 24, 0);
+    s32(b, 26, MEINE_IP);
+    s32(b, 30, ziel);
+    s16(b, 24, summe(b, 14, 20, 0) ^ 0xFFFF);
+    s48(b, 6, meine_mac);
+    s16(b, 12, 0x0800);
+    if an_alle_im_netz(ziel) {
+        s48(b, 0, ALLE);                // 255.255.255.255 und 10.0.2.255: ohne ARP an alle (Review-Fund)
+        rahmen_senden(karte, aus, 14 + gesamt);
+        return;
+    }
+    let hop: int = GATEWAY;             // außerhalb des eigenen Netzes: über das Gateway
+    if im_netz(ziel) {
+        hop = ziel;
+    }
+    let mac: int = nachbar_suchen(hop);
+    if mac < 0 {
+        warten(karte, jetzt, hop, 14 + gesamt);
+        return;
+    }
+    s48(b, 0, mac);
+    rahmen_senden(karte, aus, 14 + gesamt);
+}
+
+// UDP-Datagramm von Port quelle an ziel:zport; die Daten liegen schon ab aus[42] (n Bytes)
+fn udp_senden(karte: handle, jetzt: int, quelle: int, ziel: int, zport: int, n: int) {
+    let b: []byte = aus[..];
+    s16(b, 34, quelle);
+    s16(b, 36, zport);
+    s16(b, 38, 8 + n);
+    s16(b, 40, 0);
+    let pz: int = summe(b, 34, 8 + n, pseudo(MEINE_IP, ziel, 8 + n)) ^ 0xFFFF;
+    if pz == 0 {
+        pz = 0xFFFF;                    // 0 hieße "keine Prüfsumme"
+    }
+    s16(b, 40, pz);
+    ip_senden(karte, jetzt, ziel, 17, 8 + n);
+}
+
+// ---------------------------------------------------------------- Empfangen
+
+fn arp_bearbeiten(karte: handle, jetzt: int, n: int) {
+    let b: []byte = rahmen[..];
+    if n < 42 || g16(b, 14) != 1 || g16(b, 16) != 0x0800 || b[18] != 6 || b[19] != 4 {
+        return;
+    }
+    let op: int = g16(b, 20);
+    let sha: int = g48(b, 22);
+    let spa: int = g32(b, 28);
+    let tpa: int = g32(b, 38);
+    lernen(karte, jetzt, spa, sha);
+    if op == 1 && tpa == MEINE_IP {
+        arp_rahmen(2, sha, spa);        // "10.0.2.15 ist meine MAC"
+        rahmen_senden(karte, arp_aus, 42);
+    }
+}
+
+fn ping_antwort(liste: handle, jetzt: int, von: int, kenn: int, folge: int) {
+    let k: int = kenn - PING_ID;
+    if k < 0 || k >= PINGS {
+        return;
+    }
+    let p: &Ping = &pings[k];
+    if !p.belegt || p.ziel != von || p.folge != folge {
+        return;
+    }
+    p.belegt = false;
+    let an: handle = hget(liste, PORTS + k);
+    hput(liste, PORTS + k, none());
+    store64(antwort, jetzt - p.start);
+    _ = try_send(an, text(antwort, 8));
+    drop(an);
+}
+
+fn icmp_bearbeiten(karte: handle, liste: handle, jetzt: int, von: int, o: int, n: int) {
+    let b: []byte = rahmen[..];
+    if n < 8 || summe(b, o, n, 0) != 0xFFFF {
+        return;                         // zu kurz oder Prüfsumme falsch
+    }
+    let typ: int = b[o];
+    if typ == 0 {                       // Echo-Antwort: auf einen unserer Pings?
+        ping_antwort(liste, jetzt, von, g16(b, o + 4), g16(b, o + 6));
+        return;
+    }
+    if typ != 8 || b[o + 1] != 0 {
+        return;                         // nur Echo-Anfragen beantworten wir
+    }
+    let a: []byte = aus[..];
+    for i in 0..n {
+        a[34 + i] = b[o + i];           // Kennung, Folge, Daten: zurück, wie sie kamen
+    }
+    a[34] = 0;                          // Echo-Antwort
+    s16(a, 36, 0);
+    s16(a, 36, summe(a, 34, n, 0) ^ 0xFFFF);
+    ip_senden(karte, jetzt, von, 1, n);
+}
+
+fn port_suchen(nummer: int) -> int {
+    for i in 0..PORTS {
+        if ports[i].belegt && ports[i].nummer == nummer {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+
+fn port_zu(liste: handle, k: int) {
+    ports[k].belegt = false;
+    ports[k].gen += 1;                  // alte Port-Handles passen nicht mehr
+    hput(liste, k, none());             // der Liefer-Kanal ist los: der Empfänger sieht -1
+}
+
+// "Port nicht erreichbar": der Absender soll wissen, dass hier niemand zuhört (ICMP Typ 3, Code 3)
+fn unerreichbar(karte: handle, jetzt: int, von: int, kopf: int) {
+    let a: []byte = aus[..];
+    let n: int = 8 + kopf + 8;          // ICMP-Kopf, dann der alte IP-Kopf und 8 Bytes dahinter
+    a[34] = 3;
+    a[35] = 3;
+    s16(a, 36, 0);
+    s32(a, 38, 0);
+    for i in 0..kopf + 8 {
+        a[42 + i] = rahmen[14 + i];
+    }
+    s16(a, 36, summe(a, 34, n, 0) ^ 0xFFFF);
+    ip_senden(karte, jetzt, von, 1, n);
+}
+
+fn udp_bearbeiten(karte: handle, liste: handle, jetzt: int, von: int, an_alle: bool, kopf: int, n: int) {
+    let b: []byte = rahmen[..];
+    let o: int = 14 + kopf;
+    if n < 8 {
+        return;
+    }
+    let ulen: int = g16(b, o + 4);
+    if ulen < 8 || ulen > n {
+        return;
+    }
+    if g16(b, o + 6) != 0 && summe(b, o, ulen, pseudo(von, g32(b, 30), ulen)) != 0xFFFF {
+        verworfen += 1;                 // Prüfsumme falsch (0 hieße: der Absender hat keine berechnet)
+        return;
+    }
+    let sport: int = g16(b, o);
+    let dport: int = g16(b, o + 2);
+    let k: int = port_suchen(dport);
+    if k < 0 {
+        if !an_alle {
+            unerreichbar(karte, jetzt, von, kopf);
+        }
+        return;
+    }
+    let daten: int = ulen - 8;
+    if daten > ip.NUTZLAST_MAX {
+        verworfen += 1;                 // passt in keine Nachricht (256 Bytes)
+        return;
+    }
+    let l: []byte = lieferung[..];
+    s32(l, 0, von);
+    s16(l, 4, sport);
+    for i in 0..daten {
+        l[ip.KOPF + i] = b[o + 8 + i];
+    }
+    let h: handle = hget(liste, k);
+    let r: int = try_send(h, text(lieferung, ip.KOPF + daten));
+    drop(h);
+    if r == 0 - 1 {
+        port_zu(liste, k);              // niemand empfängt mehr: Port frei
+    } else if r < 0 {
+        verworfen += 1;                 // Schlange des Empfängers voll
+    }
+}
+
+fn ip_bearbeiten(karte: handle, liste: handle, jetzt: int, n: int) {
+    let b: []byte = rahmen[..];
+    if n < 34 || (b[14] >> 4) != 4 {
+        return;
+    }
+    let kopf: int = (b[14] & 15) * 4;
+    let gesamt: int = g16(b, 16);
+    if kopf < 20 || gesamt < kopf || 14 + gesamt > n || summe(b, 14, kopf, 0) != 0xFFFF {
+        verworfen += 1;                 // kaputt
+        return;
+    }
+    if (g16(b, 20) & 0x3FFF) != 0 {
+        verworfen += 1;                 // ein Teilstück: setzen wir nicht zusammen
+        return;
+    }
+    let von: int = g32(b, 26);
+    let ziel: int = g32(b, 30);
+    if !absender_ok(von) {
+        verworfen += 1;                 // ein Absender "an alle", 0.0.0.0 oder eine Gruppe: nie antworten (RFC 1122)
+        return;
+    }
+    let an_alle: bool = ziel == 0xFFFFFFFF || ziel == (MEINE_IP | (MASKE ^ 0xFFFFFFFF));
+    if ziel != MEINE_IP && !an_alle {
+        return;                         // nicht für uns
+    }
+    lernen(karte, jetzt, von, g48(b, 6));
+    let proto: int = b[23];
+    if proto == 1 && !an_alle {
+        icmp_bearbeiten(karte, liste, jetzt, von, 14 + kopf, gesamt - kopf);
+    } else if proto == 17 {
+        udp_bearbeiten(karte, liste, jetzt, von, an_alle, kopf, gesamt - kopf);
+    }
+}
+
+fn rahmen_abholen(karte: handle, uhr: handle, liste: handle) {
+    meine_mac = nic_mac(karte);         // nach dem Laden einer Sicherung vielleicht eine andere Karte
+    for _i in 0..PRO_RUNDE {
+        let n: int = nic_recv(karte, rahmen, size(rahmen));
+        if n == 0 {
+            return;
+        }
+        rein += 1;
+        if n < 14 {
+            continue;
+        }
+        let b: []byte = rahmen[..];
+        let ziel: int = g48(b, 0);
+        if ziel != meine_mac && ziel != ALLE {
+            continue;                   // für jemand anderen (oder eine Gruppe, die wir nicht kennen)
+        }
+        let typ: int = g16(b, 12);
+        if typ == 0x0806 {
+            arp_bearbeiten(karte, now(uhr), n);
+        } else if typ == 0x0800 {
+            ip_bearbeiten(karte, liste, now(uhr), n);
+        }
+    }
+}
+
+// ---------------------------------------------------------------- Anfragen der Programme
+
+fn antworten(an: handle, wert: int) {
+    store64(antwort, wert);
+    _ = try_send(an, text(antwort, 8));
+}
+
+fn antworten_h(an: handle, wert: int, h: handle) {
+    store64(antwort, wert);
+    _ = try_send(an, text(antwort, 8), h);
+}
+
+// Ist h ein Sendeende, in das wir schreiben und das wir aufbewahren (hput) dürfen — und nicht eins zu
+// unserem eigenen Kanal (ein Zugang, ein Port)? Sonst kämen Antworten und Lieferungen als Anfragen
+// zurück, mit der Marke des Fremden (Test-Fund)
+fn sendeende(rx: handle, h: handle) -> bool {
+    return !is_none(h) && kind(h) == T_CHANNEL && (rights(h) & (R_WRITE | R_TRANSFER)) == (R_WRITE | R_TRANSFER)
+        && !sends_to(h, rx);
+}
+
+fn freier_port() -> int {
+    for _i in 0..16384 {
+        let p: int = naechster_port;
+        naechster_port += 1;
+        if naechster_port > 65535 {
+            naechster_port = 49152;
+        }
+        if port_suchen(p) < 0 {
+            return p;
+        }
+    }
+    return 0;
+}
+
+// Ports, deren Empfänger weg ist, freigeben. Endet ein Job, zerstört die Shell seine Bank, und sein
+// Liefer-Kanal wird überall abgeschnitten — in unserer Liste liegt dann ein Grabstein. proben: auch
+// lebende Kanäle fragen, mit einer leeren Nachricht (ip.vl überspringt sie) — try_send liefert -1, wenn
+// niemand mehr empfängt. Das stört die Empfänger, also nur, wenn ein Port gebraucht wird (Test-Fund).
+fn tote_ports(liste: handle, proben: bool) {
+    for k in 0..PORTS {
+        if ports[k].belegt {
+            let h: handle = hget(liste, k);
+            if is_none(h) || (proben && try_send(h, text(antwort, 0)) == 0 - 1) {
+                port_zu(liste, k);
+            }
+            drop(h);
+        }
+    }
+}
+
+fn freier_platz() -> int {
+    for k in 0..PORTS {
+        if !ports[k].belegt {
+            return k;
+        }
+    }
+    return 0 - 1;
+}
+
+fn oeffnen(rx: handle, liste: handle, an: handle, erlaubt: int, wunsch: int, liefer: handle) {
+    if erlaubt != 0 && wunsch != erlaubt {
+        antworten(an, ip.KEIN_RECHT);
+        return;
+    }
+    if !sendeende(rx, liefer) {
+        antworten(an, ip.UNGUELTIG);    // auch: unser eigener Kanal (sonst läsen wir Lieferungen als Anfragen)
+        return;
+    }
+    tote_ports(liste, false);
+    if freier_platz() < 0 || (wunsch != 0 && port_suchen(wunsch) >= 0) {
+        tote_ports(liste, true);        // vielleicht ist ein Empfänger still gegangen
+    }
+    let nummer: int = wunsch;
+    if nummer == 0 {
+        nummer = freier_port();
+    }
+    if nummer == 0 || port_suchen(nummer) >= 0 {
+        antworten(an, ip.BELEGT);
+        return;
+    }
+    let k: int = freier_platz();
+    if k < 0 {
+        antworten(an, ip.VOLL);
+        return;
+    }
+    let p: &Port = &ports[k];
+    p.belegt = true;
+    p.nummer = nummer;
+    hput(liste, k, liefer);
+    let h: handle = sender(rx, (p.gen << 10) | (k << 2) | ART_PORT);
+    antworten_h(an, nummer, h);
+    drop(h);
+}
+
+fn ping_senden(karte: handle, liste: handle, jetzt: int, an: handle, ziel: int, folge: int) {
+    // Ein freier Platz — oder, sind alle belegt, der älteste: wer ins Leere pingt, soll die anderen nicht
+    // aussperren (Review-Fund). Dessen Fragender sieht recv -1 (ip.ping: ZEIT)
+    let k: int = 0;
+    for i in 0..PINGS {
+        if !pings[i].belegt {
+            k = i;
+            break;
+        }
+        if pings[i].start < pings[k].start {
+            k = i;
+        }
+    }
+    let p: &Ping = &pings[k];
+    p.belegt = true;
+    p.ziel = ziel;
+    p.folge = folge;
+    p.start = jetzt;
+    hput(liste, PORTS + k, an);         // dorthin geht die Antwort, wenn sie kommt (ersetzt einen alten)
+    let a: []byte = aus[..];
+    a[34] = 8;                          // Echo-Anfrage
+    a[35] = 0;
+    s16(a, 36, 0);
+    s16(a, 38, PING_ID + k);
+    s16(a, 40, folge);
+    for i in 0..32 {
+        a[42 + i] = 'a' + i % 26;       // 32 Bytes Daten, wie bei vielen ping-Programmen
+    }
+    s16(a, 36, summe(a, 34, 40, 0) ^ 0xFFFF);
+    ip_senden(karte, jetzt, ziel, 1, 40);
+}
+
+fn info(an: handle, liste: handle) {
+    let offen: int = 0;
+    for k in 0..PORTS {
+        if ports[k].belegt {
+            offen += 1;
+        }
+    }
+    let bekannt: int = 0;
+    for i in 0..NACHBARN {
+        if nachbarn[i].belegt {
+            bekannt += 1;
+        }
+    }
+    _ = liste;
+    store64(antwort, 0);
+    store64(antwort + 8, MEINE_IP);
+    store64(antwort + 16, MASKE);
+    store64(antwort + 24, GATEWAY);
+    store64(antwort + 32, meine_mac);
+    store64(antwort + 40, rein);
+    store64(antwort + 48, raus);
+    store64(antwort + 56, offen);
+    store64(antwort + 64, bekannt);
+    _ = try_send(an, text(antwort, 72));
+}
+
+fn bearbeiten(karte: handle, rx: handle, liste: handle, jetzt: int, n: int, b: int, an: handle, mit: handle) {
+    if n < 1 {
+        return;
+    }
+    let op: int = anfrage[0];
+    let a: []byte = anfrage[..n];
+    if (b & 3) == ART_PORT {
+        // Über einen Port: senden oder schließen (UDP antwortet nie)
+        let k: int = (b >> 2) & 0xFF;
+        if k >= PORTS || !ports[k].belegt || ports[k].gen != (b >> 10) {
+            return;                     // veraltet (Port geschlossen): stillschweigend wie verloren
+        }
+        if op == ip.OP_SENDEN && n >= 7 {
+            let daten: int = n - 7;
+            if daten > ip.NUTZLAST_MAX {
+                return;
+            }
+            for i in 0..daten {
+                aus[42 + i] = a[7 + i];
+            }
+            udp_senden(karte, jetzt, ports[k].nummer, g32(a, 1), g16(a, 5), daten);
+        } else if op == ip.OP_SCHLIESSEN {
+            port_zu(liste, k);
+        }
+        return;
+    }
+    if (b & 3) != ART_ZUGANG || !sendeende(rx, an) {
+        return;                         // ohne Antwort-Kanal: nicht von uns (oder kaputt)
+    }
+    let erlaubt: int = (b >> 2) & 0xFFFF;
+    if op == ip.OP_OEFFNEN && n >= 3 {
+        oeffnen(rx, liste, an, erlaubt, g16(a, 1), mit);
+    } else if op == ip.OP_PING && n >= 7 {
+        if erlaubt != 0 {
+            antworten(an, ip.KEIN_RECHT);
+        } else {
+            ping_senden(karte, liste, jetzt, an, g32(a, 1), g16(a, 5));
+        }
+    } else if op == ip.OP_INFO {
+        info(an, liste);
+    } else if op == ip.OP_NUR_PORT && n >= 3 {
+        let p: int = g16(a, 1);
+        if p == 0 {
+            antworten(an, ip.UNGUELTIG);
+        } else if erlaubt != 0 && p != erlaubt {
+            antworten(an, ip.KEIN_RECHT);
+        } else {
+            let z: handle = sender(rx, (p << 2) | ART_ZUGANG);
+            antworten_h(an, 0, z);
+            drop(z);
+        }
+    } else {
+        antworten(an, ip.UNGUELTIG);
+    }
+}
+
+// ---------------------------------------------------------------- Fristen
+
+// ARP-Anfragen wiederholen, alte Pings vergessen. Rückgabe: wie lange höchstens warten (ms), -1 = ohne Frist
+fn aufraeumen(karte: handle, liste: handle, jetzt: int) -> int {
+    let frist: int = 0 - 1;
+    for i in 0..WARTEND {
+        let w: &Wartend = &wartend[i];
+        if w.belegt && jetzt - w.seit >= ARP_ABSTAND {
+            if w.versuche >= ARP_VERSUCHE {
+                w.belegt = false;       // niemand antwortet: der Rahmen ist verloren
+                verworfen += 1;
+            } else {
+                w.versuche += 1;
+                w.seit = jetzt;
+                arp_anfrage(karte, w.hop);
+            }
+        }
+        if w.belegt {
+            frist = 200;
+        }
+    }
+    for k in 0..PINGS {
+        let p: &Ping = &pings[k];
+        if p.belegt && jetzt - p.start >= PING_FRIST {
+            p.belegt = false;
+            hput(liste, PORTS + k, none());     // der Fragende sieht recv -1 (falls er noch wartet)
+        }
+        if p.belegt {
+            frist = 200;
+        }
+    }
+    return frist;
+}
+
+fn main() -> int {
+    let karte: handle = cap(0);
+    let uhr: handle = cap(1);
+    let abliefern: handle = cap(2);
+    meine_mac = nic_mac(karte);
+    let rx: handle = channel();
+    let liste: handle = hlist(PORTS + PINGS);   // Platz k: Liefer-Kanal von Port k; PORTS + k: Antwort auf Ping k
+    // Rahmen da? Der Kernel schickt eine Nachricht (Marke 0, ohne Marke im Sendeende)
+    let ereignis: handle = sender(rx);
+    notify(karte, ereignis, 0);
+    drop(ereignis);
+    let zugang: handle = sender(rx, ART_ZUGANG);        // erlaubt = 0: alle Ports und ping
+    _ = try_send(abliefern, "netz", zugang);
+    drop(zugang);
+    drop(abliefern);
+    arp_anfrage(karte, GATEWAY);        // gleich fragen: fast alles geht über das Gateway
+    while true {
+        let frist: int = aufraeumen(karte, liste, now(uhr));
+        let n: int = 0;
+        if frist < 0 {
+            n = recv(rx, anfrage, size(anfrage));
+        } else {
+            n = recv_for(rx, anfrage, size(anfrage), frist);
+        }
+        if n < 0 {
+            continue;                   // -3: Frist um (oben wird aufgeräumt); -1/-2 gibt es hier nicht
+        }
+        // Mitgeschickte Handles gleich herausnehmen und am Ende schließen (wie die Ablage)
+        let nh: int = handles(rx);
+        let an: handle = none();
+        let mit: handle = none();
+        if nh > 0 {
+            an = take(rx, 0);
+        }
+        if nh > 1 {
+            mit = take(rx, 1);
+        }
+        for i in 2..nh {
+            drop(take(rx, i));
+        }
+        let b: int = badge(rx);
+        if b == 0 {
+            rahmen_abholen(karte, uhr, liste);      // vom Kernel: Rahmen liegen bereit
+        } else {
+            bearbeiten(karte, rx, liste, now(uhr), n, b, an, mit);
+        }
+        drop(an);
+        drop(mit);
+    }
+    return 0;
+}

@@ -1,0 +1,7 @@
+// Etappe 19: nic_send auf der Konsole wäre write (op 2 = ...) — VL prüft die Art des Handles vorher.
+
+buf rahmen[60];
+
+fn main() -> int {
+    return nic_send(cap(0), rahmen, size(rahmen));
+}

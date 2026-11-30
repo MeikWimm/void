@@ -1,0 +1,25 @@
+// Etappe 19: recv_for — recv mit Frist. Was ohne Scheduler gehen muss (Exit-Code 0 = alles stimmt):
+// nichts da und Frist 0 -> sofort -3; eine wartende Nachricht kommt wie bei recv; ohne Sender -1.
+// (Wirklich warten — Frist > 0 und leer — kann nur ein Task mit Scheduler: tools/test.py welt-frist.)
+
+buf post[16];
+buf klein[4];
+
+fn main() -> int {
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    if recv_for(rx, post, size(post), 0) != 0 - 3 {
+        return 1;                           // leer, Frist 0: nur nachsehen
+    }
+    if send(tx, "hallo") != 0 || recv_for(rx, post, size(post), 1000) != 5 || post[0] != 'h' {
+        return 2;                           // eine Nachricht wartet: sofort da
+    }
+    if send(tx, "zu lang") != 0 || recv_for(rx, klein, size(klein), 0) != 4 {
+        return 3;                           // wie recv: abgeschnitten
+    }
+    drop(tx);
+    if recv_for(rx, post, size(post), 5000) != 0 - 1 {
+        return 4;                           // niemand kann mehr senden: -1 statt warten
+    }
+    return 0;
+}

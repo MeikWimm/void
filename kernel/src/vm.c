@@ -14,6 +14,7 @@
 #include "ckpt.h"
 #include "hlist.h"
 #include "bank.h"
+#include "nic.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -33,7 +34,7 @@ enum {
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
     OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
     OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82, OP_LISTNEW = 0x83, OP_LISTPUT = 0x84,
-    OP_MEMGROW = 0x85, OP_SPAWNB = 0x86, OP_CHANTRY = 0x87,
+    OP_MEMGROW = 0x85, OP_SPAWNB = 0x86, OP_CHANTRY = 0x87, OP_CHANOWNS = 0x88,
 };
 
 volatile bool vm_preempt;
@@ -75,6 +76,7 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_MEMGROW)         return "mem.grow";
     if (op == OP_SPAWNB)          return "task.spawnb";
     if (op == OP_CHANTRY)         return "chan.trysend";
+    if (op == OP_CHANOWNS)        return "chan.owns";
     return NULL;
 }
 
@@ -356,6 +358,7 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_CAPREVOKER: PUSH(VM_TYPE_H); break;                                      // [] -> [Widerrufer]
         case OP_CAPWRAP: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;       // [h, Widerrufer] -> [h']
         case OP_LISTNEW: POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;                         // [n] -> [Liste]
+        case OP_CHANOWNS: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;       // [h, Empfangsende] -> [0|1]
         case OP_LISTPUT: POP(VM_TYPE_H); POP(VM_TYPE_I); POP(VM_TYPE_H); break;        // [Liste, i, h] -> []
         case OP_CHANSEND:     // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
         case OP_CHANTRY: {    // Etappe 18: dasselbe, wartet aber nie (-2 = Schlange voll)
@@ -694,13 +697,14 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_CLOCK:   return op <= 1 ? CAP_R_READ : RIGHTS_UNKNOWN;                           // now, sleep
     case KOBJ_CATALOG: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;                // count, name
     case KOBJ_TASK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // wait, status, kill
-    case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 || op == 5 ? CAP_R_READ : RIGHTS_UNKNOWN;    // recv, pending, handles, badge
+    case KOBJ_CHANNEL: return op == 1 || (op >= 3 && op <= 6) ? CAP_R_READ : RIGHTS_UNKNOWN;    // recv, pending, handles, badge, recv_for
     case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
     case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
     case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 || op == 3 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write, flush
     case KOBJ_CHECKPOINT: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;  // checkpoint, last
     case KOBJ_HLIST:   return op == 0 ? 0 : RIGHTS_UNKNOWN;                                    // len
     case KOBJ_BANK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // limit, used, destroy
+    case KOBJ_NIC:     return op == 0 ? 0 : op == 1 || op == 3 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // mac, recv, send, count
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -779,6 +783,8 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return hlist_call(t, e, op, a, n, out);
     case KOBJ_BANK:
         return bank_call(t, e, op, a, n, out);
+    case KOBJ_NIC:
+        return nic_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -1181,6 +1187,16 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             t->sp--;
             S[t->sp - 1] = out;
+            break;
+        }
+        case OP_CHANOWNS: {         // Etappe 19: [h, Empfangsende] -> [1, wenn h ein Sendeende dieses Kanals ist]
+            uint64_t res;
+            const char *why = chan_owns(t, S[t->sp - 2], S[t->sp - 1], &res);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp--;
+            S[t->sp - 1] = res;
             break;
         }
         case OP_LISTNEW: {          // [n] -> [neue Handle-Liste mit n Plätzen]

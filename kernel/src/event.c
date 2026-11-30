@@ -1,6 +1,7 @@
 #include "event.h"
 #include "ckpt.h"
 #include "chan.h"
+#include "nic.h"
 #include "task.h"
 #include "trace.h"
 
@@ -62,7 +63,7 @@ bool event_interrupt(void) {
 }
 
 bool event_external(const struct kobj *rx) {
-    return intr_tx != NULL && chan_same(intr_tx, rx);
+    return (intr_tx != NULL && chan_same(intr_tx, rx)) || nic_external(rx);     // Etappe 19: auch die Netzkarte
 }
 
 void event_post_ref(struct cap_ref *r, uint64_t tag) {
@@ -74,11 +75,12 @@ void event_post_ref(struct cap_ref *r, uint64_t tag) {
 }
 
 uint32_t event_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
+    uint32_t n = nic_revoke_sweep(w, d);    // Etappe 19: die Bindung der Netzkarte
     if (cap_ref_cut(&intr, w, d)) {
         st.listening = false;               // Strg+C ist wieder ein Zeichen
-        return 1;
+        n++;
     }
-    return 0;
+    return n;
 }
 
 const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t tag) {
@@ -110,8 +112,8 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
             via[nvia++] = e->via[i];
         }
     }
-    if (src->obj->type != KOBJ_TASK && src->obj->type != KOBJ_INTERRUPT) {
-        return "notify: dieses Objekt meldet keine Ereignisse (nur Task und Unterbrechung)";
+    if (src->obj->type != KOBJ_TASK && src->obj->type != KOBJ_INTERRUPT && src->obj->type != KOBJ_NIC) {
+        return "notify: dieses Objekt meldet keine Ereignisse (nur Task, Unterbrechung und Netzkarte)";
     }
     if (src->obj->type == KOBJ_TASK && (src->rights & CAP_R_WRITE) == 0) {
         // Wie kill: wer das Ende eines Tasks bestellt, ersetzt eine frühere Bestellung — das darf
@@ -127,6 +129,9 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
     switch (src->obj->type) {
     case KOBJ_TASK:
         task_watch(src->obj, &ref, tag);            // übernimmt die Verweise
+        return NULL;
+    case KOBJ_NIC:
+        nic_bind(t, &ref, tag);                     // Etappe 19: empfangene Rahmen (übernimmt die Verweise)
         return NULL;
     default: {
         struct cap_ref old = intr;
@@ -150,12 +155,14 @@ const struct event_stats *event_stats(void) {
 
 void event_ckpt_collect(struct ckpt_w *w) {
     ckpt_collect_ref(w, &intr);
+    nic_ckpt_collect(w);
 }
 
 void event_ckpt_save(struct ckpt_w *w) {
     ckpt_wref(w, &intr);
     ckpt_w64(w, intr_tag);
     ckpt_w32(w, (uint32_t)intr_owner);
+    nic_ckpt_save(w);                       // Etappe 19
 }
 
 static struct cap_ref pending_ref;
@@ -169,10 +176,12 @@ void event_ckpt_load(struct ckpt_r *r) {
     if (pending_ref.obj != NULL && !chan_is_tx(pending_ref.obj)) {
         ckpt_fail(r, "Strg+C-Bindung zeigt nicht auf ein Sendeende");
     }
+    nic_ckpt_load(r);                       // Etappe 19
 }
 
 /* Erst wenn die ganze Welt geladen ist, gilt die Bindung (sonst Verweise wieder abgeben) */
 void event_ckpt_end(bool ok) {
+    nic_ckpt_end(ok);
     if (!ok) {
         cap_ref_release(&pending_ref);
         return;

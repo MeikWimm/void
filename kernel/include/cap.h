@@ -44,6 +44,7 @@ enum kobj_type {
     KOBJ_CHECKPOINT,    // Etappe 15: die Sicherung der Welt (ckpt.h) — nur die erste Shell
     KOBJ_HLIST,         // Etappe 16: Handle-Liste — bewahrt Handles außerhalb der Tabelle auf (hlist.h)
     KOBJ_BANK,          // Etappe 17: Speicherbank — wer anlegt, bezahlt aus ihr (bank.h)
+    KOBJ_NIC,           // Etappe 19: die Netzkarte — Ethernet-Rahmen senden und empfangen (nic.h)
     KOBJ_TYPE_COUNT,
 };
 

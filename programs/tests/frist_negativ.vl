@@ -1,0 +1,11 @@
+// Etappe 19: eine negative Frist ist ein Programmierfehler (wie sleep mit negativer Zeit).
+
+buf post[8];
+
+fn main() -> int {
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let r: int = recv_for(rx, post, size(post), 0 - 5);
+    drop(tx);
+    return r;
+}

@@ -1,0 +1,18 @@
+// netzkarte_kind — bekommt von "netzkarte" die Netzkarte nur zum Lesen (Etappe 19).
+// Handles: 0 Konsole, 1 Netzkarte (lesen, weitergeben).
+
+import "std.vl";
+import "ip.vl" as ip;
+
+buf rahmen[60];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let karte: handle = cap(1);
+    print(con, "  netzkarte_kind: ich sehe die MAC ");
+    ip.mac_zeigen(con, nic_mac(karte));
+    print(con, " und darf Rahmen abholen — jetzt senden:\n");
+    _ = nic_send(karte, rahmen, size(rahmen));      // kein Schreibrecht: hier ist Schluss
+    print(con, "  netzkarte_kind: gesendet?! (das darf nicht passieren)\n");
+    return 1;
+}

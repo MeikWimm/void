@@ -1,0 +1,140 @@
+// netzkarte — die Netzkarte als Capability (Etappe 19), läuft beim Start.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog, 3 Netzkarte.
+//
+// Der Kernel weiß nicht, was ARP ist. Also bauen wir die Anfrage "wer hat 10.0.2.2?" Byte für Byte
+// selbst, schicken sie mit nic_send ab und warten auf die Antwort: notify bindet die Karte an einen
+// eigenen Kanal ("Rahmen da"), recv_for wartet höchstens eine halbe Sekunde. Danach bekommt ein Kind
+// die Karte nur zum Lesen — und bricht ab, als es senden will.
+// (Beim Start gehört die Karte noch uns. Danach bekommt sie der Netz-Dienst — programs/netz.vl —
+// und nur er.)
+
+import "std.vl";
+import "ip.vl" as ip;
+
+buf arp[42];
+buf rahmen[1514];
+buf ereignis[8];
+
+fn s16(o: int, v: int) {
+    arp[o] = (v >> 8) & 255;
+    arp[o + 1] = v & 255;
+}
+
+fn s48(o: int, v: int) {
+    for i in 0..6 {
+        arp[o + i] = (v >> (40 - 8 * i)) & 255;
+    }
+}
+
+fn s32(o: int, v: int) {
+    for i in 0..4 {
+        arp[o + i] = (v >> (24 - 8 * i)) & 255;
+    }
+}
+
+fn g(o: int, n: int) -> int {
+    let v: int = 0;
+    for i in 0..n {
+        v = (v << 8) | rahmen[o + i];
+    }
+    return v;
+}
+
+// Ist in rahmen (n Bytes) eine ARP-Antwort von wer? Dann ihre MAC, sonst -1
+fn antwort_von(n: int, wer: int) -> int {
+    if n < 42 || g(12, 2) != 0x0806 || g(20, 2) != 2 || g(28, 4) != wer {
+        return 0 - 1;
+    }
+    return g(22, 6);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    let karte: handle = cap_at(3);
+    if kind(karte) != T_NIC || kind(kat) != T_CATALOG {
+        print(con, "  netzkarte braucht die Netzkarte (Platz 3) und den Katalog\n");
+        return 1;
+    }
+    let mac: int = nic_mac(karte);
+    print(con, "  netzkarte: MAC ");
+    ip.mac_zeigen(con, mac);
+    print(con, " — der Kernel kann nur Rahmen senden und empfangen\n");
+
+    // ARP-Anfrage: Ethernet an alle (Typ 0x0806), dann "wer hat 10.0.2.2? sag es 10.0.2.15"
+    let gw: int = ip.adresse(10, 0, 2, 2);
+    s48(0, 0xFFFFFFFFFFFF);
+    s48(6, mac);
+    s16(12, 0x0806);
+    s16(14, 1);
+    s16(16, 0x0800);
+    arp[18] = 6;
+    arp[19] = 4;
+    s16(20, 1);
+    s48(22, mac);
+    s32(28, ip.adresse(10, 0, 2, 15));
+    s48(32, 0);
+    s32(38, gw);
+
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    notify(karte, tx, 7);               // Rahmen da? Nachricht mit Marke 7
+    drop(tx);
+    let start: int = now(uhr);
+    let gefunden: int = 0 - 1;
+    let versuch: int = 0;
+    while versuch < 3 && gefunden < 0 {
+        versuch += 1;
+        if nic_send(karte, arp, size(arp)) != 0 {
+            print(con, "  netzkarte: senden ging nicht\n");
+        }
+        // Höchstens eine halbe Sekunde auf Nachrichten "Rahmen da" warten; jedes Mal alles abholen
+        let bis: int = now(uhr) + 500000;
+        while gefunden < 0 && now(uhr) < bis {
+            let rest: int = (bis - now(uhr)) / 1000 + 1;
+            if recv_for(rx, ereignis, size(ereignis), rest) == 0 - 3 {
+                break;
+            }
+            while gefunden < 0 {
+                let n: int = nic_recv(karte, rahmen, size(rahmen));
+                if n == 0 {
+                    break;
+                }
+                gefunden = antwort_von(n, gw);
+            }
+        }
+    }
+    drop(rx);
+    if gefunden >= 0 {
+        print(con, "  netzkarte: ARP — 10.0.2.2 ist ");
+        ip.mac_zeigen(con, gefunden);
+        print(con, " (Antwort nach ");
+        print_int(con, (now(uhr) - start) / 1000);
+        print(con, " ms, Versuch ");
+        print_int(con, versuch);
+        print(con, ")\n");
+    } else {
+        print(con, "  netzkarte: ARP — keine Antwort von 10.0.2.2 (kein Netz an der Karte?)\n");
+    }
+
+    // Rechte: das Kind bekommt die Karte nur zum Lesen
+    let p: handle = open(kat, "netzkarte_kind");
+    if is_none(p) {
+        print(con, "  netzkarte: netzkarte_kind fehlt\n");
+        return 1;
+    }
+    let k: handle = spawn(p, con, restrict(karte, R_READ | R_TRANSFER));
+    drop(p);
+    _ = wait(k);
+    if status(k) == 2 {
+        print(con, "  netzkarte: das Kind wollte ohne Schreibrecht senden — abgebrochen\n");
+    }
+    drop(k);
+    print(con, "  netzkarte: ");
+    print_int(con, nic_count(karte, 0));
+    print(con, " Rahmen empfangen, ");
+    print_int(con, nic_count(karte, 1));
+    print(con, " gesendet\n");
+    return 0;
+}
