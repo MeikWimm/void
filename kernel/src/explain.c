@@ -24,6 +24,8 @@
 #include "disk.h"
 #include "net.h"
 #include "nic.h"
+#include "gfx.h"
+#include "mouse.h"
 #include "ckpt.h"
 #include "io.h"
 #include "kprintf.h"
@@ -66,6 +68,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_ABLAGE]   = "Die Ablage: Schubladen statt Dateien",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
     [PH_NET]      = "Die Netzkarte: der Kernel bewegt nur Rahmen",
+    [PH_GFX]      = "Grafik: Leinwände, Bildschirm, Zeiger",
     [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
     [PH_DONE]     = "Zusammenfassung",
@@ -76,7 +79,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_DISK] = "disk", [PH_NET] = "net", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_DISK] = "disk", [PH_NET] = "net", [PH_GFX] = "gfx", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -279,6 +282,15 @@ static const char *const intros[PH_COUNT] = {
         "ARP, IP, ICMP und UDP sind ein ganz normales VL-Programm (programs/netz.vl), und NUR es hat die\n"
         "Netzkarte. Alle anderen bekommen von ihm einen ZUGANG und daraus PORTS — Sendeenden mit Marken,\n"
         "wie Schubladen. Wer +netz=7 bekommt, kann nur Port 7 öffnen; wer nichts bekommt, hat kein Netz.\n",
+    [PH_GFX] =
+        "Der Bildschirm wird eine Capability wie die Platte. Der Kernel kennt dabei keine Fenster, Farben\n"
+        "oder Formen: eine LEINWAND ist eine Pixelfläche, bezahlt aus der Bank ihres Erzeugers; man kann\n"
+        "Rechtecke füllen, Pixel hineinkopieren und Text in der Kernel-Schrift setzen. Den BILDSCHIRM hat\n"
+        "nur einer: wer ihn übernimmt (take), hält die Text-Konsole an und setzt das Bild aus Leinwänden\n"
+        "zusammen (gfx.draw) — der Kernel kopiert, das Programm entscheidet, was wohin kommt. Endet es,\n"
+        "zeigt die Konsole wieder ihren Text. Dazu der ZEIGER (virtio-tablet): absolute Koordinaten,\n"
+        "Ereignisse per notify. Der Fenster-Dienst (programs/desktop.vl, Shell-Befehl desktop) macht daraus\n"
+        "Fenster; wie sie aussehen, steht in EINER Datei: programs/lib/aussehen.vl.\n",
     [PH_PERSIST] =
         "Programme speichern nichts, und es gibt keine Dateien. Stattdessen hält der Kernel alle 30 s\n"
         "(ckpt=N) die ganze Welt an — zwischen zwei Anweisungen, da ist sie in sich stimmig — und schreibt\n"
@@ -1163,6 +1175,30 @@ static void page_net(void) {
             ni->bound ? "gebunden (jemand hört zu)" : "niemand hört gerade zu");
 }
 
+static void page_gfx(void) {
+    const struct gfx_stats *g = gfx_stats();
+    section("Bildschirm");
+    if (kobj_screen() == NULL) {
+        kprintf("  keiner (kein Framebuffer mit 32 Bit pro Pixel)\n");
+    } else {
+        kprintf("  %u × %u Pixel; gehört %s\n", g->width, g->height, g->owner ? "einem Programm" : "der Text-Konsole");
+        kprintf("  %lu-mal übernommen, %lu Rechtecke gefüllt, %lu Texte, %lu Leinwände gezeigt, %lu-mal auf den\n"
+                "  Bildschirm gebracht (%lu Pixel)\n", g->takes, g->fills, g->texts, g->draws, g->shows, g->pixels_shown);
+    }
+    section("Leinwände");
+    kprintf("  %lu angelegt, %lu leben noch; %lu-mal Pixel hineinkopiert\n", g->canvases, g->alive, g->blits);
+    const struct mouse_stats *m = mouse_stats();
+    section("Zeiger");
+    if (!m->present) {
+        kprintf("  keiner (QEMU: -device virtio-tablet-pci)\n");
+    } else {
+        kprintf("  virtio-tablet, Achsen 0..%d × 0..%d, %s; steht bei %d,%d, Tasten %u\n", m->abs_max_x, m->abs_max_y,
+                m->msix ? "MSI-X" : "abgefragt", m->x, m->y, m->buttons);
+        kprintf("  %lu Roh-Ereignisse, %lu Zeiger-Ereignisse, %lu Bewegungen zusammengefasst, %lu verworfen\n", m->raw,
+                m->events, m->merged, m->dropped);
+    }
+}
+
 static void page_persist(void) {
     const struct ckpt_stats *s = ckpt_stats();
     if (!s->enabled) {
@@ -1421,6 +1457,7 @@ void explain_step(enum phase p) {
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
     case PH_NET:      page_net(); page_tasks(); break;
+    case PH_GFX:      page_gfx(); page_tasks(); break;
     case PH_PERSIST:  page_persist();  break;
     case PH_DONE:     page_done();     break;
     default: break;
@@ -1669,6 +1706,14 @@ void explain_export(bool crashed) {
     uint64_t bmint, bsent;
     chan_badge_stats(&bmint, &bsent);
     jf(",\"ablage\":{\"minted\":%lu,\"badged\":%lu}", bmint, bsent);
+    {
+        const struct gfx_stats *gs = gfx_stats();
+        const struct mouse_stats *ms = mouse_stats();
+        jf(",\"gfx\":{\"screen\":%s,\"width\":%u,\"height\":%u,\"canvases\":%lu,\"alive\":%lu,\"fills\":%lu,"
+           "\"texts\":%lu,\"blits\":%lu,\"draws\":%lu,\"shows\":%lu,\"takes\":%lu,\"mouse\":%s,\"mouse_events\":%lu}",
+           kobj_screen() ? "true" : "false", gs->width, gs->height, gs->canvases, gs->alive, gs->fills, gs->texts,
+           gs->blits, gs->draws, gs->shows, gs->takes, ms->present ? "true" : "false", ms->events);
+    }
     if (net_present()) {
         const struct net_stats *ns = net_stats();
         const uint8_t *m = net_mac();

@@ -108,7 +108,7 @@ Kommentare `// ...`.
 | `now(h) -> int` | Mikrosekunden seit dem Start (Uhr) |
 | `restrict(h, maske) -> handle` | Kopie mit weniger Rechten (`R_READ`, `R_WRITE`, `R_TRANSFER`) |
 | `drop(h)` | Handle schließen |
-| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`, `T_HLIST`, `T_BANK`, `T_NIC`) |
+| `rights(h) -> int`, `kind(h) -> int` | Rechte, Objekttyp (`T_NONE`, `T_CONSOLE`, `T_CLOCK`, `T_CATALOG`, `T_PROGRAM`, `T_TASK`, `T_CHANNEL`, `T_INTERRUPT`, `T_TASKLIST`, `T_REVOKER`, `T_DISK`, `T_CHECKPOINT`, `T_HLIST`, `T_BANK`, `T_NIC`, `T_CANVAS`, `T_SCREEN`, `T_POINTER`) |
 | `load8(p)`, `store8(p, v)`, `load64(p)`, `store64(p, v)` | Speicherzugriff über `ptr` |
 | `len(x) -> int` | Länge eines Textes, Ausschnitts oder Feldes (Elemente) |
 | `addr(x) -> ptr` | Anfangsadresse eines Textes, Ausschnitts oder Speicherplatzes |
@@ -133,7 +133,7 @@ Kommentare `// ...`.
 | `none() -> handle` | das leere Handle (z. B. als Anfangswert) |
 | `is_none(h) -> bool` | ist h leer oder widerrufen? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
-| `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende), Unterbrechung (Strg+C) oder Netzkarte (Rahmen da) |
+| `notify(quelle, sendeende, marke)` | Ereignis als Nachricht: Task (sein Ende), Unterbrechung (Strg+C), Netzkarte (Rahmen da), Zeiger (Ereignisse da), Bildschirm (neu zeichnen) |
 | `task_list(liste, puffer, max) -> int` | Schnappschuss aller Tasks (64 Bytes pro Task, Aufbau in docs/vbc.md); nur mit der Taskliste |
 | `cap_at(i) -> handle`, `slot_of(h) -> int` | eigenes Handle über seinen Platz in der Handle-Tabelle (leer, wenn dort keins liegt; `slot_of` auf ein leeres Handle bricht ab) |
 | `revoker() -> handle` | neuer Widerrufer (Etappe 13) |
@@ -159,6 +159,17 @@ Kommentare `// ...`.
 | `bank_destroy(b) -> int` | alles aus b endet (Schreibrecht); Anzahl beendeter Tasks, -1 = die eigene Bank (oder eine darüber) |
 | `spawn_in(b, programm, h1, …, h8) -> handle` | wie `spawn`, aber der neue Task bezahlt aus Bank b (Schreibrecht) |
 | `sends_to(h, empfang) -> bool` | schreibt h in den Kanal dieses Empfangsendes? (leer/widerrufen: false) — damit erkennt ein Dienst, ob man ihm seinen eigenen Kanal als Antwort-Kanal unterschiebt (Etappe 19) |
+| `canvas(b, h) -> handle` | neue Leinwand (Pixelfläche im Kernel), bezahlt aus der eigenen Bank; leer, wenn sie voll ist (Etappe 20) |
+| `canvas_w(l)`, `canvas_h(l)` | Größe einer Leinwand |
+| `fill(l, x, y, b, h, farbe)` | Rechteck füllen (0xRRGGBB); am Rand abgeschnitten (Schreibrecht) |
+| `blit(l, x, y, b, h, p)` | b·h Pixel ab p (je 8 Bytes — ein Feld `[n]int`) auf die Leinwand |
+| `draw_text(l, x, y, text, vg, hg) -> int` | Text in der Kernel-Schrift (8 × 16); hg = -1: durchsichtig; Breite in Pixeln |
+| `canvas_key(l, farbe)` | diese Farbe ist beim Zeigen durchsichtig (-1: keine) |
+| `screen_w(s)`, `screen_h(s)`, `screen_take(s)`, `screen_release(s)` | Bildschirm: Größe; übernehmen (die Text-Konsole hält an) und zurückgeben |
+| `screen_clip(s, x, y, b, h)`, `screen_fill(s, …)`, `screen_text(s, …)` | in den Rückpuffer zeichnen, nur im Clip-Rechteck |
+| `screen_draw(s, l, x, y, sx, sy, b, h)` | Ausschnitt einer Leinwand in den Rückpuffer (Leserecht auf die Leinwand) |
+| `screen_show(s, x, y, b, h) -> int` | Rechteck des Rückpuffers auf den Bildschirm (-1: nicht übernommen) |
+| `mouse_recv(z, puffer, max) -> int` | ältestes Zeiger-Ereignis: x, y, Tasten, Rad (je 8 Bytes) -> 32, 0 = keins; wartet nie |
 | `nic_mac(n) -> int` | MAC-Adresse der Netzkarte als Zahl (48 Bit) — Etappe 19; nur der Netz-Dienst hat die Karte |
 | `nic_recv(n, puffer, max) -> int` | ältesten empfangenen Ethernet-Rahmen abholen (Leserecht): kopierte Bytes (Rest abgeschnitten; 1514 reichen immer), 0 = keiner da; max < 14 bricht ab; wartet nie |
 | `nic_send(n, p, len) -> int` | Rahmen abschicken (Schreibrecht): 0, -1 = Länge nicht 14..1514, -2 = alle Sendepuffer belegt |
@@ -420,6 +431,48 @@ QEMU sein "user"-Netz ein). Beispiel: `programs/widerhall.vl` (UDP-Echo auf Port
 `recv_for(rx, puffer, max, ms)` ist `recv` mit Frist (-3 = Zeit um) — damit wartet `ping` höchstens
 eine Sekunde und der Netz-Dienst wiederholt ARP-Anfragen. Die Frist läuft auch über eine Sicherung
 hinweg weiter (`programs/geduld.vl`).
+
+### Fenster (Etappe 20)
+
+Der Kernel kennt keine Fenster: eine **Leinwand** (`canvas`) ist eine Pixelfläche, die ein Programm
+bemalt (`fill`, `blit`, `draw_text`); den **Bildschirm** hat nur der Fenster-Dienst
+(`programs/desktop.vl`, Shell-Befehl `desktop`). Er setzt das Bild aus den Leinwänden zusammen, zieht
+Fenster mit der Maus, holt sie nach vorn — und nur das vordere Fenster bekommt Mausereignisse (Klicks
+und Bewegungen mit gedrückter Taste auf seinem Inhalt, und das Loslassen).
+`run NAME +fenster` gibt einem Programm einen Zugang in Platz 7. Mit der Bibliothek `fenster.vl`:
+
+```
+import "fenster.vl" as fe;
+
+var e: fe.Ereignis;
+
+let l: handle = canvas(320, 200);                   // bezahlt aus der eigenen Bank
+fill(l, 0, 0, 320, 200, 0xfaf7f0);
+let rx: handle = channel();                         // hier kommen die Ereignisse an
+let f: handle = fe.oeffnen(cap_at(7), l, "malen", rx);   // der Dienst bekommt l nur zum Lesen
+fe.alles_zeigen(f, l);
+while fe.warten(rx, &e, 0 - 1) > 0 {
+    if e.art == fe.MAUS && (e.tasten & 1) != 0 {    // x, y in der Leinwand
+        fill(l, e.x, e.y, 3, 3, 0);
+        fe.zeigen(f, e.x, e.y, 3, 3);               // "dieser Teil hat sich geändert"
+    } else if e.art == fe.SCHLIESSEN {              // der Schließknopf — das Programm entscheidet
+        fe.schliessen(f);
+        return 0;
+    } else if e.art == fe.NEU_ZEICHNEN {            // nach dem Laden einer Sicherung: Leinwand ist leer
+        ...
+    }
+}
+```
+
+Ein Fenster ist mindestens `aus.MIN_B` Pixel breit (sonst passen Titel und Schließknopf nicht).
+Leinwand-Pixel werden nicht gesichert (sie können MiB groß sein): nach dem Laden bekommt jedes Fenster
+`NEU_ZEICHNEN`. `programs/malen.vl` hält sein Bild deshalb im eigenen Speicher und kopiert es dann mit
+einem `blit` zurück. Beispiele: `malen.vl`, `uhr.vl`.
+
+**Das Aussehen** steht in einer einzigen Datei, `programs/lib/aussehen.vl`: Farben, Maße, Rahmen,
+Titelleiste, Schließknopf, Mauszeiger. Der Kernel kennt keine Farben, und `desktop.vl` rechnet nur mit
+den Maßen von dort. Ein anderes Aussehen: die Datei ändern, oder `aussehen_hell.vl` nehmen
+(`import "aussehen_hell.vl" as aus;` in `desktop.vl`) und `make`.
 
 ### Verleihen und zurücknehmen
 

@@ -1,0 +1,35 @@
+// fensterlast — schickt dem Desktop ohne Pause Anfragen (Etappe 20, Funde aus dem Test).
+//
+// Früher (1) bekam dann niemand sonst mehr ein Fenster: wer flutet, nahm jeden frei werdenden Platz in
+// der Schlange des Desktops. Jetzt darf eine Marke höchstens die halbe Schlange belegen. Und (2) brach
+// ein Programm ab, das gerade blockierend sendete, als der Desktop beendet wurde — fenster.vl sendet
+// jetzt nur noch mit try_send. Läuft mit run fensterlast +fenster &, endet mit dem Desktop.
+
+import "std.vl";
+import "fenster.vl" as fe;
+
+var e: fe.Ereignis;
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let l: handle = canvas(120, 60);
+    let rx: handle = channel();
+    let f: handle = fe.oeffnen(cap_at(7), l, "fensterlast", rx);
+    if is_none(f) {
+        print(con, "fensterlast: kein Fenster\n");
+        return 1;
+    }
+    print(con, "fensterlast: flutet den Desktop\n");
+    let n: int = 0;
+    while true {
+        fill(l, 0, 0, 120, 60, n * 0x010203);
+        fe.neuer_titel(f, "fensterlast fensterlast fensterlast !!!!");
+        fe.alles_zeigen(f, l);
+        n += 1;
+        if n % 500 == 0 && fe.warten(rx, &e, 0) == fe.STUMM {
+            print(con, "fensterlast: der Desktop ist weg — Ende ohne Abbruch\n");
+            return 0;
+        }
+    }
+    return 0;
+}

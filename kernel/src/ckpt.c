@@ -14,13 +14,15 @@
 #include "revoke.h"
 #include "task.h"
 #include "nic.h"
+#include "gfx.h"
+#include "mouse.h"
 #include "timer.h"
 #include "trace.h"
 
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      6          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      7          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
 /* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
    gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
 #define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
@@ -304,6 +306,14 @@ static void write_object(struct ckpt_w *w, const struct kobj *o) {
         ckpt_w32(w, n);         // Inhalt erst hinter der Objekttabelle: er verweist auf andere Objekte
         break;
     }
+    case KOBJ_CANVAS: {
+        uint32_t cw, chh, key;
+        canvas_ckpt_info(o, &cw, &chh, &key);
+        ckpt_w32(w, cw);
+        ckpt_w32(w, chh);
+        ckpt_w32(w, key);
+        break;
+    }
     case KOBJ_DISK: {
         uint8_t kind;
         uint32_t d;
@@ -405,6 +415,7 @@ static bool take(void) {
     bank_ckpt_save(w, w->objs, w->nobjs);   // Etappe 17: wer bezahlt für wen
     uint32_t ntasks = task_ckpt_save(w);
     event_ckpt_save(w);
+    gfx_ckpt_save(w);           // Etappe 20: wem der Bildschirm gehört
     ckpt_w32(w, END_MARK);
     if (w->bad) {
         kprintf(ANSI_YELLOW "[Sicherung gescheitert: %s]" ANSI_RESET "\n", w->why);
@@ -625,6 +636,15 @@ static void read_objects(struct ckpt_r *r, uint32_t n, bool apply) {
         case KOBJ_TASKLIST:   o = kobj_tasklist(); break;
         case KOBJ_CHECKPOINT: o = kobj_checkpoint(); break;
         case KOBJ_NIC:        o = nic_object(); break;     // Etappe 19: auch ohne Karte (sendet dann nichts)
+        case KOBJ_SCREEN:     o = gfx_screen_object(); break;  // Etappe 20: auch ohne Bildschirm
+        case KOBJ_POINTER:    o = mouse_object(); break;
+        case KOBJ_CANVAS: {                                 // Etappe 20: leer — Pixel werden nicht gesichert
+            uint32_t cw = ckpt_r32(r), chh = ckpt_r32(r), key = ckpt_r32(r);
+            if (apply) {
+                o = canvas_ckpt_make(cw, chh, key);
+            }
+            break;
+        }
         case KOBJ_PROGRAM: {
             char name[64], err[128];
             ckpt_rstr(r, name, sizeof name);
@@ -747,6 +767,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
         bank_ckpt_recount();
     }
     event_ckpt_load(r);
+    gfx_ckpt_load(r);
     if (!r->bad && ckpt_r32(r) != END_MARK) {
         ckpt_fail(r, "Ende-Marke fehlt");
     }
@@ -754,6 +775,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
         task_ckpt_set_next_id((int)next_task);
         revoker_set_next_id(next_revoker);
         event_ckpt_end(true);
+        gfx_ckpt_end(true);     // Etappe 20: der Desktop bekommt "neu zeichnen"
         chan_ckpt_end(true);
         hlist_ckpt_end(true);
         kfree(rd.objs);
@@ -774,6 +796,7 @@ static bool load(const uint8_t *buf, size_t n, int *first) {
     }
     bank_ckpt_abort(rd.objs, nobjs);    // Etappe 17: Abrechnungen lösen, solange alle Objekte noch da sind
     event_ckpt_end(false);
+    gfx_ckpt_end(false);
     chan_ckpt_disarm();
     hlist_ckpt_disarm();
     chan_ckpt_release_messages();

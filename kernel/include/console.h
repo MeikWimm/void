@@ -37,6 +37,17 @@ const struct console_stats *console_stats(void);
 void console_clear(void);
 size_t console_cols(void);   // Zeichen pro Zeile, 0 = kein Bildschirm
 
+/*
+ * Etappe 20: Gehört der Bildschirm einem Programm (dem Fenster-Dienst), zeichnet die Konsole weiter
+ * ins Schattenbild, überträgt aber nichts mehr. console_suspend(false) zeigt danach den ganzen Text
+ * wieder (eine Panic tut das immer). Ohne Schattenbild lässt sich nicht anhalten (false).
+ */
+bool console_suspend(bool on);
+bool console_suspended(void);
+/* Für gfx.c: der Framebuffer — Adresse, Pixel pro Zeile, Größe, Lage der Farbanteile */
+bool console_framebuffer(volatile uint32_t **fb, size_t *stride, size_t *w, size_t *h, uint8_t *rs, uint8_t *gs,
+                         uint8_t *bs);
+
 /* Für panic: Escape/UTF-8-Zustand verwerfen bzw. Bildschirmausgabe ganz abschalten. */
 void console_reset_parser(void);
 void console_disable(void);

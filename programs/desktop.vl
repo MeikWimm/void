@@ -1,0 +1,554 @@
+// desktop — der Fenster-Dienst (Etappe 20): Fenster aus Leinwänden, Maus, vorne und hinten.
+//
+// Der Kernel kann nur Leinwände zeigen (screen_draw) und Rechtecke füllen. Was ein Fenster ist, wo es
+// liegt, welches vorne ist und wer einen Klick bekommt — das steht alles hier. Wie es AUSSIEHT, steht
+// in programs/lib/aussehen.vl (Import unten umstellen: ein anderes Aussehen).
+//
+// Handles beim Start: 0 Konsole, 1 Uhr, 2 ein Sendeende zum Abliefern des Zugangs, 3 der Bildschirm,
+// 4 der Zeiger (leer, wenn es keine Maus gibt).
+//
+//   ZUGANG   Sendeende zu unserem Kanal, Marke 1 — damit öffnet man Fenster (fenster.vl)
+//   FENSTER  Sendeende mit Marke  Generation << 10 | Nummer << 2 | 2
+//
+// Die Leinwand eines Fensters haben wir nur mit Leserecht: zeigen ja, bemalen nein. Mausereignisse
+// gehen nur an das vordere Fenster (und nur, solange der Zeiger darüber ist oder eine Taste gedrückt
+// ist) — kein Programm sieht, was in einem anderen Fenster passiert. Wir warten nie auf ein Programm
+// (Ereignisse mit try_send) und prüfen jedes fremde Handle, bevor wir es benutzen.
+
+import "std.vl";
+import "fenster.vl" as fe;
+import "aussehen.vl" as aus;
+
+const ART_ZUGANG: int = 1;
+const ART_FENSTER: int = 2;
+const FENSTER: int = 12;
+const MARKE_NEU: int = 1;               // notify-Marken der Kernel-Nachrichten
+const MARKE_ZEIGER: int = 2;
+
+struct Fenster {
+    belegt: bool,
+    gen: int,
+    x: int,                             // Inhalt (die Leinwand) auf dem Bildschirm
+    y: int,
+    b: int,
+    h: int,
+    titellen: int,
+    titel: [40]byte,
+}
+
+var fenster: [FENSTER]Fenster;
+var ordnung: [FENSTER]int;              // ordnung[0] liegt vorne
+var anzahl: int;
+var sb: int;                            // Bildschirm
+var sh: int;
+var zx: int;                            // Zeiger
+var zy: int;
+var tasten: int;
+var ziehen: int = 0 - 1;                // dieses Fenster wird gerade gezogen
+var zdx: int;
+var zdy: int;
+var naechste: int;                      // für die Stufen neuer Fenster
+buf post[256];
+buf ereignis[32];
+buf maus_post[32];
+buf zeile[96];
+
+// ---------------------------------------------------------------- Rechtecke
+
+fn aussen_x(f: &Fenster) -> int {
+    return f.x - aus.RAND;
+}
+
+fn aussen_y(f: &Fenster) -> int {
+    return f.y - aus.OBEN;
+}
+
+fn aussen_b(f: &Fenster) -> int {
+    return f.b + 2 * aus.RAND;
+}
+
+fn aussen_h(f: &Fenster) -> int {
+    return f.h + aus.OBEN + aus.RAND;
+}
+
+fn schneiden(ax: int, ay: int, ab: int, ah: int, bx: int, by: int, bb: int, bh: int) -> bool {
+    return ax < bx + bb && bx < ax + ab && ay < by + bh && by < ay + ah;
+}
+
+fn min(a: int, b: int) -> int {
+    if a < b {
+        return a;
+    }
+    return b;
+}
+
+fn max(a: int, b: int) -> int {
+    if a > b {
+        return a;
+    }
+    return b;
+}
+
+// Titel übernehmen: Steuerzeichen werden '?' (sie landeten sonst in unseren Meldungen — Test-Fund)
+fn titel_setzen(f: &Fenster, von: int, n: int) {
+    f.titellen = n;
+    for k in 0..n {
+        let c: int = post[von + k];
+        if c < 0x20 || c == 0x7F {
+            c = '?';
+        }
+        f.titel[k] = c;
+    }
+}
+
+fn titel_von(f: &Fenster) -> str {
+    return text(f.titel[..f.titellen]);
+}
+
+// ---------------------------------------------------------------- Zeichnen
+
+// Das Rechteck x, y, b, h neu zusammensetzen: Hintergrund, Fenster von hinten nach vorn, Zeiger
+fn neu(s: handle, liste: handle, zl: handle, x: int, y: int, b: int, h: int) {
+    if b <= 0 || h <= 0 {
+        return;
+    }
+    screen_clip(s, x, y, b, h);
+    aus.hintergrund(s, x, y, b, h);
+    let k: int = anzahl - 1;
+    while k >= 0 {
+        let f: &Fenster = &fenster[ordnung[k]];
+        if schneiden(aussen_x(f), aussen_y(f), aussen_b(f), aussen_h(f), x, y, b, h) {
+            // Rahmen und Inhalt nur innerhalb des Fensters: ein langer Titel malt nie daneben (Test-Fund)
+            let cx: int = max(x, aussen_x(f));
+            let cy: int = max(y, aussen_y(f));
+            screen_clip(s, cx, cy, min(x + b, aussen_x(f) + aussen_b(f)) - cx, min(y + h, aussen_y(f) + aussen_h(f)) - cy);
+            aus.rahmen(s, f.x, f.y, f.b, f.h, titel_von(f), k == 0);
+            let l: handle = hget(liste, 2 * ordnung[k]);
+            screen_draw(s, l, f.x, f.y, 0, 0, f.b, f.h);    // (widerrufen: der Kernel zeigt sie einfach nicht)
+            drop(l);
+        }
+        k -= 1;
+    }
+    screen_clip(s, x, y, b, h);
+    screen_draw(s, zl, zx, zy, 0, 0, aus.ZEIGER_B, aus.ZEIGER_H);
+    _ = screen_show(s, x, y, b, h);
+}
+
+fn alles(s: handle, liste: handle, zl: handle) {
+    neu(s, liste, zl, 0, 0, sb, sh);
+}
+
+fn fenster_neu(s: handle, liste: handle, zl: handle, i: int) {
+    let f: &Fenster = &fenster[i];
+    neu(s, liste, zl, aussen_x(f), aussen_y(f), aussen_b(f), aussen_h(f));
+}
+
+// ---------------------------------------------------------------- Fenster verwalten
+
+fn platz_in_ordnung(i: int) -> int {
+    for k in 0..anzahl {
+        if ordnung[k] == i {
+            return k;
+        }
+    }
+    return 0 - 1;
+}
+
+fn nach_vorn(i: int) -> bool {
+    let k: int = platz_in_ordnung(i);
+    if k <= 0 {
+        return false;
+    }
+    while k > 0 {
+        ordnung[k] = ordnung[k - 1];
+        k -= 1;
+    }
+    ordnung[0] = i;
+    return true;
+}
+
+// Ein Ereignis an Fenster i (try_send: wir warten nie). false: das Programm ist weg
+fn melden(liste: handle, i: int, art: int, x: int, y: int, t: int) -> bool {
+    store64(ereignis, art);
+    store64(ereignis + 8, x);
+    store64(ereignis + 16, y);
+    store64(ereignis + 24, t);
+    let h: handle = hget(liste, 2 * i + 1);
+    let r: int = try_send(h, text(ereignis, 32));
+    drop(h);
+    return r != 0 - 1;
+}
+
+fn schliessen(con: handle, s: handle, liste: handle, zl: handle, i: int) {
+    let f: &Fenster = &fenster[i];
+    if !f.belegt {
+        return;
+    }
+    let k: int = platz_in_ordnung(i);
+    while k >= 0 && k + 1 < anzahl {
+        ordnung[k] = ordnung[k + 1];
+        k += 1;
+    }
+    anzahl -= 1;
+    f.belegt = false;
+    f.gen += 1;                         // alte Fenster-Handles passen nicht mehr
+    hput(liste, 2 * i, none());
+    hput(liste, 2 * i + 1, none());
+    if ziehen == i {
+        ziehen = 0 - 1;
+    }
+    let n: int = copy(zeile[..], "desktop: Fenster ");
+    n += fmt_int(zeile[n..], i);
+    n += copy(zeile[n..], " geschlossen\n");
+    write_bytes(con, zeile, n);
+    neu(s, liste, zl, aussen_x(f), aussen_y(f), aussen_b(f), aussen_h(f));
+    if anzahl > 0 {
+        fenster_neu(s, liste, zl, ordnung[0]);     // das neue vordere bekommt die aktive Titelleiste
+    }
+}
+
+// Fenster, deren Programm weg ist (Leinwand abgeschnitten: die Shell hat seine Bank zerstört)
+fn aufraeumen(con: handle, s: handle, liste: handle, zl: handle) {
+    for i in 0..FENSTER {
+        if fenster[i].belegt {
+            let l: handle = hget(liste, 2 * i);
+            let weg: bool = is_none(l);
+            drop(l);
+            if weg {
+                schliessen(con, s, liste, zl, i);
+            }
+        }
+    }
+}
+
+// Ist h ein Sendeende, in das wir schreiben und das wir aufbewahren dürfen — und nicht unser eigenes?
+fn sendeende(rx: handle, h: handle) -> bool {
+    return !is_none(h) && kind(h) == T_CHANNEL && (rights(h) & (R_WRITE | R_TRANSFER)) == (R_WRITE | R_TRANSFER)
+        && !sends_to(h, rx);
+}
+
+fn antworten(an: handle, wert: int, h: handle) {
+    store64(post, wert);
+    if is_none(h) {
+        _ = try_send(an, text(post, 8));
+    } else {
+        _ = try_send(an, text(post, 8), h);
+    }
+}
+
+fn oeffnen(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int, an: handle, l: handle, ev: handle) {
+    if !sendeende(rx, an) {
+        return;
+    }
+    // Die Größe steht in der Anfrage: eine fremde Leinwand fragen wir nicht ab — ihr Besitzer könnte sie
+    // genau jetzt widerrufen, und dann bräche canvas_w ab (Review-Fund). Lügt er, zeigt sein Fenster eben
+    // weniger (oder Hintergrund): der Kernel zeigt nie mehr, als die Leinwand hat.
+    if n < 5 || is_none(l) || kind(l) != T_CANVAS || (rights(l) & (R_READ | R_TRANSFER)) != (R_READ | R_TRANSFER)
+        || !sendeende(rx, ev) || n - 5 > fe.TITEL_MAX {
+        antworten(an, fe.UNGUELTIG, none());
+        return;
+    }
+    let b: int = (post[1] << 8) | post[2];
+    let h: int = (post[3] << 8) | post[4];
+    if b < aus.MIN_B || h < 1 {
+        antworten(an, fe.UNGUELTIG, none());       // zu schmal: Titel und Schließknopf passten nicht (Test-Fund)
+        return;
+    }
+    if b + 2 * aus.RAND > sb || h + aus.OBEN + aus.RAND > sh {
+        antworten(an, fe.ZU_GROSS, none());
+        return;
+    }
+    let i: int = 0 - 1;
+    for k in 0..FENSTER {
+        if !fenster[k].belegt {
+            i = k;
+            break;
+        }
+    }
+    if i < 0 {
+        antworten(an, fe.VOLL, none());
+        return;
+    }
+    let f: &Fenster = &fenster[i];
+    f.belegt = true;
+    f.b = b;
+    f.h = h;
+    // Stufen: jedes neue Fenster etwas weiter rechts unten (und wieder von vorn, wenn es nicht passt)
+    f.x = 40 + aus.RAND + 32 * naechste;
+    f.y = 40 + aus.OBEN + 32 * naechste;
+    naechste = (naechste + 1) % 8;
+    if f.x + b + aus.RAND > sb || f.y + h + aus.RAND > sh {
+        f.x = aus.RAND;
+        f.y = aus.OBEN;
+    }
+    titel_setzen(f, 5, n - 5);
+    hput(liste, 2 * i, l);
+    hput(liste, 2 * i + 1, ev);
+    for k in 0..anzahl {
+        ordnung[anzahl - k] = ordnung[anzahl - k - 1];
+    }
+    ordnung[0] = i;
+    anzahl += 1;
+    let fh: handle = sender(rx, (f.gen << 10) | (i << 2) | ART_FENSTER);
+    antworten(an, i, fh);
+    drop(fh);
+    let m: int = copy(zeile[..], "desktop: Fenster ");
+    m += fmt_int(zeile[m..], i);
+    m += copy(zeile[m..], " \"");
+    m += copy(zeile[m..], titel_von(f));
+    m += copy(zeile[m..], "\" bei ");
+    m += fmt_int(zeile[m..], f.x);
+    m += copy(zeile[m..], ",");
+    m += fmt_int(zeile[m..], f.y);
+    m += copy(zeile[m..], " (");
+    m += fmt_int(zeile[m..], b);
+    m += copy(zeile[m..], " × ");
+    m += fmt_int(zeile[m..], h);
+    m += copy(zeile[m..], ")\n");
+    write_bytes(con, zeile, m);
+    if anzahl > 1 {
+        fenster_neu(s, liste, zl, ordnung[1]);     // das bisher vordere wird inaktiv
+    }
+    fenster_neu(s, liste, zl, i);
+}
+
+fn bearbeiten(con: handle, s: handle, rx: handle, liste: handle, zl: handle, n: int, b: int, an: handle, l: handle,
+              ev: handle) {
+    if n < 1 {
+        return;
+    }
+    let op: int = post[0];
+    if (b & 3) == ART_ZUGANG {
+        if op == fe.OP_NEU {
+            oeffnen(con, s, rx, liste, zl, n, an, l, ev);
+        }
+        return;
+    }
+    if (b & 3) != ART_FENSTER {
+        return;
+    }
+    let i: int = (b >> 2) & 0xFF;
+    if i >= FENSTER || !fenster[i].belegt || fenster[i].gen != (b >> 10) {
+        return;                         // veraltet: das Fenster ist schon zu
+    }
+    let f: &Fenster = &fenster[i];
+    if op == fe.OP_ZEIGEN && n >= 9 {
+        // Nur der geänderte Teil, und nur innerhalb der Leinwand
+        let x: int = (post[1] << 8) | post[2];
+        let y: int = (post[3] << 8) | post[4];
+        let w: int = (post[5] << 8) | post[6];
+        let h: int = (post[7] << 8) | post[8];
+        if x < f.b && y < f.h {
+            if x + w > f.b {
+                w = f.b - x;
+            }
+            if y + h > f.h {
+                h = f.h - y;
+            }
+            neu(s, liste, zl, f.x + x, f.y + y, w, h);
+        }
+    } else if op == fe.OP_TITEL && n - 1 <= fe.TITEL_MAX {
+        titel_setzen(f, 1, n - 1);
+        neu(s, liste, zl, aussen_x(f), aussen_y(f), aussen_b(f), aus.OBEN);
+    } else if op == fe.OP_SCHLIESSEN {
+        schliessen(con, s, liste, zl, i);
+    }
+}
+
+// ---------------------------------------------------------------- Maus
+
+// Welches Fenster liegt vorne an px, py? -1: keins (der Desktop)
+fn treffer(px: int, py: int) -> int {
+    for k in 0..anzahl {
+        let f: &Fenster = &fenster[ordnung[k]];
+        if px >= aussen_x(f) && px < aussen_x(f) + aussen_b(f) && py >= aussen_y(f) && py < aussen_y(f) + aussen_h(f) {
+            return ordnung[k];
+        }
+    }
+    return 0 - 1;
+}
+
+fn zeiger_weg(s: handle, liste: handle, zl: handle, x: int, y: int) {
+    neu(s, liste, zl, x, y, aus.ZEIGER_B, aus.ZEIGER_H);
+}
+
+fn maus_ereignis(con: handle, s: handle, liste: handle, zl: handle, nx: int, ny: int, t: int) {
+    let ax: int = zx;
+    let ay: int = zy;
+    let gedrueckt: bool = (t & 1) != 0 && (tasten & 1) == 0;
+    let los: bool = (t & 1) == 0 && (tasten & 1) != 0;
+    let vorher: int = tasten;
+    zx = nx;
+    zy = ny;
+    tasten = t;
+    if ziehen >= 0 {
+        // Ein Fenster am Titel ziehen: alte und neue Stelle neu zusammensetzen
+        let f: &Fenster = &fenster[ziehen];
+        let ox: int = aussen_x(f);
+        let oy: int = aussen_y(f);
+        f.x = nx - zdx;
+        f.y = ny - zdy;
+        // mindestens 40 Pixel der Titelleiste bleiben auf dem Bildschirm (sonst fängt man es kaum wieder)
+        f.x = max(f.x, 40 - f.b);
+        f.x = min(f.x, sb - 40);
+        if f.y - aus.OBEN < 0 {
+            f.y = aus.OBEN;             // die Titelleiste bleibt erreichbar
+        }
+        if f.y > sh - 8 {
+            f.y = sh - 8;
+        }
+        neu(s, liste, zl, ox, oy, aussen_b(f), aussen_h(f));
+        fenster_neu(s, liste, zl, ziehen);
+        if los {
+            ziehen = 0 - 1;
+        }
+        zeiger_weg(s, liste, zl, ax, ay);
+        return;
+    }
+    if gedrueckt {
+        let i: int = treffer(nx, ny);
+        if i >= 0 {
+            let f: &Fenster = &fenster[i];
+            if nach_vorn(i) {
+                if anzahl > 1 {
+                    fenster_neu(s, liste, zl, ordnung[1]);
+                }
+                fenster_neu(s, liste, zl, i);
+            }
+            if aus.knopf_getroffen(f.x, f.y, f.b, nx, ny) {
+                if !melden(liste, i, fe.SCHLIESSEN, 0, 0, 0) {
+                    schliessen(con, s, liste, zl, i);
+                }
+            } else if aus.titel_getroffen(f.x, f.y, f.b, nx, ny) {
+                ziehen = i;
+                zdx = nx - f.x;
+                zdy = ny - f.y;
+            }
+        }
+    }
+    // Ins vordere Fenster: Klicks und Bewegungen mit gedrückter Taste, solange der Zeiger auf dem Inhalt
+    // ist (oder eine Taste losgelassen wird, die dort gedrückt wurde)
+    if anzahl > 0 && (t != 0 || vorher != 0) {
+        let i: int = ordnung[0];
+        let f: &Fenster = &fenster[i];
+        let drin: bool = nx >= f.x && nx < f.x + f.b && ny >= f.y && ny < f.y + f.h;
+        if drin || (vorher != 0 && t == 0) {
+            if !melden(liste, i, fe.MAUS, nx - f.x, ny - f.y, t) {
+                schliessen(con, s, liste, zl, i);
+            }
+        }
+    }
+    if ax != nx || ay != ny {
+        zeiger_weg(s, liste, zl, ax, ay);
+        zeiger_weg(s, liste, zl, nx, ny);
+    }
+}
+
+fn maus(con: handle, s: handle, z: handle, liste: handle, zl: handle) {
+    for _i in 0..64 {
+        if is_none(z) || mouse_recv(z, maus_post, size(maus_post)) == 0 {
+            return;
+        }
+        maus_ereignis(con, s, liste, zl, load64(maus_post), load64(maus_post + 8), load64(maus_post + 16));
+    }
+}
+
+// ---------------------------------------------------------------- Hauptschleife
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let abliefern: handle = cap_at(2);
+    let s: handle = cap_at(3);
+    let z: handle = cap_at(4);
+    if kind(s) != T_SCREEN {
+        print(con, "desktop: kein Bildschirm\n");
+        return 1;
+    }
+    if screen_take(s) != 0 {
+        print(con, "desktop: den Bildschirm hat schon jemand\n");
+        return 1;
+    }
+    sb = screen_w(s);
+    sh = screen_h(s);
+    zx = sb / 2;
+    zy = sh / 2;
+    let rx: handle = channel();
+    let liste: handle = hlist(2 * FENSTER);         // 2i: Leinwand von Fenster i, 2i + 1: sein Ereignis-Kanal
+    let zl: handle = canvas(aus.ZEIGER_B, aus.ZEIGER_H);
+    aus.zeiger(zl);
+    let tx: handle = sender(rx);
+    notify(s, tx, MARKE_NEU);                       // nach dem Laden einer Sicherung: alles neu zeichnen
+    if kind(z) == T_POINTER {
+        notify(z, tx, MARKE_ZEIGER);
+    }
+    drop(tx);
+    alles(s, liste, zl);
+    let n: int = copy(zeile[..], "desktop: läuft auf ");
+    n += fmt_int(zeile[n..], sb);
+    n += copy(zeile[n..], " × ");
+    n += fmt_int(zeile[n..], sh);
+    if kind(z) != T_POINTER {
+        n += copy(zeile[n..], " (ohne Maus)");
+    }
+    n += copy(zeile[n..], "\n");
+    write_bytes(con, zeile, n);
+    let zugang: handle = sender(rx, ART_ZUGANG);
+    if !is_none(abliefern) {
+        _ = try_send(abliefern, "desktop", zugang);
+    }
+    drop(zugang);
+    drop(abliefern);
+    let geraeumt: int = now(uhr);
+    while true {
+        let m: int = recv_for(rx, post, size(post), 1000);
+        if now(uhr) - geraeumt >= 1000000 {
+            // Jede Sekunde (nach der Uhr, nicht erst, wenn es still ist — Review-Fund): Fenster, deren
+            // Programm weg ist (seine Leinwand ist abgeschnitten)
+            aufraeumen(con, s, liste, zl);
+            geraeumt = now(uhr);
+        }
+        if m == 0 - 3 {
+            continue;
+        }
+        if m < 0 {
+            continue;
+        }
+        let nh: int = handles(rx);
+        let an: handle = none();
+        let l: handle = none();
+        let ev: handle = none();
+        if nh > 0 {
+            an = take(rx, 0);
+        }
+        if nh > 1 {
+            l = take(rx, 1);
+        }
+        if nh > 2 {
+            ev = take(rx, 2);
+        }
+        for i in 3..nh {
+            drop(take(rx, i));
+        }
+        let b: int = badge(rx);
+        if b == 0 && m == 8 && load64(post) == MARKE_ZEIGER {
+            maus(con, s, z, liste, zl);
+        } else if b == 0 && m == 8 && load64(post) == MARKE_NEU {
+            // Nach dem Laden: Rückpuffer und Leinwände sind leer — auch unser Zeiger (Review-Fund). Alles neu,
+            // und die Programme malen neu
+            aus.zeiger(zl);
+            alles(s, liste, zl);
+            for i in 0..FENSTER {
+                if fenster[i].belegt {
+                    _ = melden(liste, i, fe.NEU_ZEICHNEN, 0, 0, 0);
+                }
+            }
+        } else if b != 0 {
+            bearbeiten(con, s, rx, liste, zl, m, b, an, l, ev);
+        }
+        drop(an);
+        drop(l);
+        drop(ev);
+    }
+    return 0;
+}

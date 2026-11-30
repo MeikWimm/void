@@ -58,7 +58,8 @@ void task_watch(struct kobj *task_obj, struct cap_ref *tx, uint64_t tag);
 /* Etappe 13: in allen Tasks abschneiden, was an Widerrufer w hängt (revoke.c) */
 uint32_t task_revoke_sweep(const struct cap_cut *w, struct cap_drops *d);
 bool task_waits_on(int id, const struct kobj *chan_end);    // wartet dieser Task gerade in recv auf diesem Kanal?
-void task_changed(void);            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
+void task_changed(void);
+bool task_live(int id);             // Etappe 20: läuft (oder wartet) ein Task mit dieser id?            // etwas, das Wartende wecken kann, hat sich geändert (Verklemmungs-Suche)
 
 /* Etappe 15: Tasks sichern und laden (ckpt.c) */
 struct ckpt_w;

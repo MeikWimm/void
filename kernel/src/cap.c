@@ -37,6 +37,9 @@ const char *kobj_type_name(enum kobj_type t) {
     case KOBJ_HLIST:   return "Handle-Liste";
     case KOBJ_BANK:    return "Speicherbank";
     case KOBJ_NIC:     return "Netzkarte";
+    case KOBJ_CANVAS:  return "Leinwand";
+    case KOBJ_SCREEN:  return "Bildschirm";
+    case KOBJ_POINTER: return "Zeiger";
     default:           return "?";
     }
 }

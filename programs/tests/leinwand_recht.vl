@@ -1,0 +1,8 @@
+// Etappe 20: malen braucht das Schreibrecht auf die Leinwand.
+
+fn main() -> int {
+    let l: handle = canvas(4, 4);
+    let nur: handle = restrict(l, R_READ);
+    fill(nur, 0, 0, 1, 1, 0);
+    return 0;
+}

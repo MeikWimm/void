@@ -2,8 +2,8 @@
 //
 // Handles: 0 Konsole (lesen, schreiben, weitergeben), 1 Uhr, 2 Katalog,
 //          3 Unterbrechung (Strg+C), 4 Taskliste (ps), 5 Platte (der Teil für Programme),
-//          6 Sicherung (Etappe 15), 7 die Wurzel-Speicherbank (Etappe 17), 8 die Netzkarte (Etappe 19)
-//          — hat nur die erste Shell, sonst leer.
+//          6 Sicherung (Etappe 15), 7 die Wurzel-Speicherbank (Etappe 17), 8 die Netzkarte (Etappe 19),
+//          9 der Bildschirm, 10 der Zeiger (Etappe 20) — hat nur die erste Shell, sonst leer.
 // Die Shell hat keine Sonderrechte. Startet sie ein Programm, bekommt es nur, was
 // beim Befehl steht:   run NAME [+lesen] [+katalog] [+platte] [&]
 //   immer:      Konsole (schreiben, weitergeben) und Uhr (lesen, weitergeben)
@@ -15,6 +15,7 @@
 //               benannte — das Programm sieht genau deren Inhalt, nichts darüber
 //   +netz[=PORT] einen Zugang zum Netz-Dienst in Platz 6 (Etappe 19); mit PORT darf das Programm nur
 //               diesen einen UDP-Port öffnen (und nicht pingen)
+//   +fenster    einen Zugang zum Fenster-Dienst in Platz 7 (Etappe 20; erst desktop starten)
 //   +speicher=N so viele KiB bekommt die Bank des Jobs (Standard 4096); alles, was der Job und seine
 //               Kinder anlegen, zählt dort — und endet der Job, zerstört die Shell die Bank: nichts bleibt
 //   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
@@ -34,6 +35,10 @@
 // Etappe 19: Ebenso startet sie den Netz-Dienst (programs/netz.vl), gibt IHM die Netzkarte und
 // schließt ihr eigenes Handle darauf: danach hat nur noch der Dienst die Karte. Die Shell behält
 // einen Zugang, verteilt Zugänge (run … +netz[=PORT]) und kann selbst ping, sende und netz.
+//
+// Etappe 20: Mit "desktop" startet sie den Fenster-Dienst (programs/desktop.vl) und gibt ihm Bildschirm
+// und Zeiger; "desktop ende" zerstört seine Bank, und die Text-Konsole ist wieder da. Programme
+// bekommen mit run … +fenster einen Zugang zum Desktop (Platz 7). Die Shell selbst bleibt Text (20a).
 
 import "std.vl";
 import "text.vl" as text;
@@ -61,6 +66,10 @@ const ABLAGE_BANK: int = 2 * JOBS;      // Platz in jt: die Bank der Ablage (Eta
 const ABLAGE_KIB: int = 1024;
 const NETZ_BANK: int = 2 * JOBS + 1;    // Platz in jt: die Bank des Netz-Dienstes (Etappe 19)
 const NETZ_KIB: int = 512;
+const DESK_BANK: int = 2 * JOBS + 2;    // Platz in jt: die Bank des Fenster-Dienstes (Etappe 20)
+const DESK_KIB: int = 512;
+const DESK_TASK: int = 2 * JOBS + 3;    // ... und sein Task (läuft er noch?)
+buf desk_post[16];
 var netz_info: ip.Info;
 var netz_von: ip.Absender;
 var eintrag_info: sch.Eintrag;
@@ -161,6 +170,7 @@ fn hilfe(con: handle) {
     print(con, "                               +bank: die eigene Speicherbank (Platz 4), +speicher=KiB: wie groß sie ist\n");
     print(con, "                               +schublade=PFAD: diese Schublade der Ablage (Platz 5; ohne PFAD: NAME)\n");
     print(con, "                               +netz: ein Zugang zum Netz (Platz 6), +netz=PORT: nur für diesen UDP-Port\n");
+    print(con, "                               +fenster: ein Zugang zum Desktop (Platz 7; erst desktop starten)\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
@@ -177,6 +187,7 @@ fn hilfe(con: handle) {
     print(con, "  netz                       Adresse und Zähler des Netz-Dienstes\n");
     print(con, "  ping ADRESSE [N]           N Echo-Anfragen (Standard 3), z. B. ping 10.0.2.2\n");
     print(con, "  sende ADRESSE:PORT TEXT    ein UDP-Datagramm schicken und 1 s auf eine Antwort warten\n");
+    print(con, "  desktop [ende]             Fenster-Dienst starten (Bildschirm und Maus) bzw. beenden\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -432,6 +443,15 @@ fn speicher_zeigen(con: handle, wurzel: handle, jt: handle) {
         print(con, " KiB\n");
     }
     drop(nb);
+    let db: handle = hget(jt, DESK_BANK);
+    if !is_none(db) {
+        print(con, "  Desktop: ");
+        print_int(con, bank_used(db) / 1024);
+        print(con, " von ");
+        print_int(con, bank_limit(db) / 1024);
+        print(con, " KiB\n");
+    }
+    drop(db);
     for k in 1..JOBS + 1 {
         if job(k).laeuft {
             let b: handle = hget(jt, JOBS + k - 1);
@@ -891,8 +911,72 @@ fn sende_befehl(con: handle, netz: handle, rest: str) {
     drop(rx);
 }
 
+// ---------------------------------------------------------------- Desktop (Etappe 20)
+
+// Den Fenster-Dienst starten: eigene Bank, Bildschirm und Zeiger, ein Kanal für seinen Zugang.
+// Rückgabe: der Zugang (leer, wenn es nicht ging)
+fn desktop_starten(con: handle, kat: handle, uhr: handle, bild: handle, zeiger: handle, wurzel: handle,
+                   jt: handle) -> handle {
+    let p: handle = open(kat, "desktop");
+    if is_none(p) {
+        zeige_fehler(con, "desktop");
+        return none();
+    }
+    let b: handle = bank_sub(wurzel, DESK_KIB * 1024);
+    if is_none(b) {
+        drop(p);
+        zeige_fehler(con, "desktop");
+        return none();
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let k_con: handle = restrict(con, R_WRITE | R_TRANSFER);
+    let t: handle = spawn_in(b, p, k_con, uhr, tx, bild, zeiger);
+    drop(k_con);
+    drop(tx);
+    drop(p);
+    let z: handle = none();
+    if !is_none(t) && recv(rx, desk_post, size(desk_post)) >= 0 && handles(rx) > 0 {
+        z = take(rx, 0);
+    }
+    drop(rx);
+    if is_none(t) || is_none(z) {
+        if is_none(t) {
+            zeige_fehler(con, "desktop");
+        }
+        drop(t);
+        _ = bank_destroy(b);
+        drop(b);
+        return none();
+    }
+    hput(jt, DESK_TASK, t);
+    drop(t);
+    hput(jt, DESK_BANK, b);             // "desktop ende" zerstört sie: dann endet der Dienst samt allem
+    drop(b);
+    return z;
+}
+
+// Läuft der Fenster-Dienst noch? (Er kann abbrechen; dann soll "desktop" ihn neu starten können — Review-Fund)
+fn desktop_lebt(jt: handle) -> bool {
+    let t: handle = hget(jt, DESK_TASK);
+    let lebt: bool = !is_none(t) && status(t) == 0;
+    drop(t);
+    return lebt;
+}
+
+// Seine Bank zerstören: der Dienst endet (falls er noch lief), und mit ihm alles, was er angelegt hat
+fn desktop_weg(jt: handle) {
+    let db: handle = hget(jt, DESK_BANK);
+    if !is_none(db) {
+        _ = bank_destroy(db);
+    }
+    drop(db);
+    hput(jt, DESK_BANK, none());
+    hput(jt, DESK_TASK, none());
+}
+
 fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev_rx: handle, ev_tx: handle,
-       jt: handle, ablage: handle, netz: handle, rest: str) {
+       jt: handle, ablage: handle, netz: handle, desk: handle, rest: str) {
     let prog: str = text.word(rest, 0);
     if len(prog) == 0 {
         print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]\n");
@@ -909,6 +993,7 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     let fach_pfad: str = prog;          // +schublade ohne PFAD: die nach dem Programm benannte
     let mit_netz: bool = false;
     let netz_port: int = 0;             // +netz=PORT: nur dieser Port (0: alle)
+    let mit_fenster: bool = false;
     let p: int = text.word_end(rest, text.skip_spaces(rest, 0));
     while true {
         let opt: str = text.word(rest, p);
@@ -931,6 +1016,8 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
         } else if starts_with(opt, "+schublade=") {
             fach = true;
             fach_pfad = opt[11..];
+        } else if str_eq(opt, "+fenster") {
+            mit_fenster = true;
         } else if str_eq(opt, "+netz") {
             mit_netz = true;
         } else if starts_with(opt, "+netz=") {
@@ -964,6 +1051,10 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     }
     if fach && is_none(ablage) {
         print(con, "  +schublade: diese Shell hat keine Ablage\n");
+        return;
+    }
+    if mit_fenster && (is_none(desk) || !desktop_lebt(jt)) {
+        print(con, "  +fenster: kein Desktop — erst desktop starten\n");
         return;
     }
     if mit_netz && is_none(netz) {
@@ -1054,7 +1145,11 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
             return;
         }
     }
-    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach, k_netz);
+    let k_fenster: handle = none();     // Etappe 20: Platz 7
+    if mit_fenster {
+        k_fenster = desk;
+    }
+    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach, k_netz, k_fenster);
     drop(konsole);
     drop(programm);
     drop(k_fach);
@@ -1117,6 +1212,9 @@ fn main() -> int {
     let sicherung: handle = cap_at(6);  // Etappe 15: die Sicherung der Welt — ebenso
     let wurzel: handle = cap_at(7);     // Etappe 17: die Wurzel-Speicherbank — ebenso
     let karte: handle = cap_at(8);      // Etappe 19: die Netzkarte — ebenso (nur, wenn es eine gibt)
+    let bild: handle = cap_at(9);       // Etappe 20: Bildschirm und Zeiger — ebenso
+    let zeiger: handle = cap_at(10);
+    let desk: handle = none();          // Zugang zum Fenster-Dienst, solange er läuft
 
     // Ein Kanal für alle Ereignisse: Ende von Jobs (Marke k) und Strg+C (Marke 0)
     let ev_rx: handle = channel();
@@ -1126,7 +1224,7 @@ fn main() -> int {
     }
     // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1),
     // Etappe 18/19: die Bänke von Ablage und Netz-Dienst
-    let jt: handle = hlist(2 * JOBS + 2);
+    let jt: handle = hlist(2 * JOBS + 4);
     // Etappe 18: die Ablage — nur die erste Shell (sie hat die Wurzel-Bank)
     let ablage: handle = none();
     if kind(wurzel) == T_BANK {
@@ -1170,7 +1268,7 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, netz, rest);
+            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, netz, desk, rest);
         } else if str_eq(befehl, "jobs") {
             jobs_zeigen(con, uhr, jt);
         } else if str_eq(befehl, "ps") {
@@ -1201,6 +1299,15 @@ fn main() -> int {
             }
             if !is_none(netz) {
                 zeige_rechte(con, netz, "Netz-Zugang (alle Ports, ping)");
+            }
+            if kind(bild) == T_SCREEN {
+                zeige_rechte(con, bild, "Bildschirm");
+            }
+            if kind(zeiger) == T_POINTER {
+                zeige_rechte(con, zeiger, "Zeiger (Maus)");
+            }
+            if !is_none(desk) {
+                zeige_rechte(con, desk, "Desktop-Zugang");
             }
         } else if str_eq(befehl, "sichern") {
             if kind(sicherung) != T_CHECKPOINT {
@@ -1260,6 +1367,35 @@ fn main() -> int {
                 ping_befehl(con, uhr, netz, rest);
             } else {
                 sende_befehl(con, netz, rest);
+            }
+        } else if str_eq(befehl, "desktop") {
+            let was: str = text.word(rest, 0);
+            if !is_none(desk) && !desktop_lebt(jt) {
+                print(con, "  (der Desktop war nicht mehr da)\n");
+                desktop_weg(jt);
+                drop(desk);
+                desk = none();
+            }
+            if str_eq(was, "ende") {
+                if is_none(desk) {
+                    print(con, "  der Desktop läuft nicht\n");
+                } else {
+                    // Seine Bank zerstören: der Dienst endet, und mit ihm alles, was er angelegt hat — der
+                    // Kernel gibt den Bildschirm der Konsole zurück. (Fenster-Programme laufen weiter; ihre
+                    // Fenster-Handles senden ins Leere, warten() meldet STUMM.)
+                    desktop_weg(jt);
+                    drop(desk);
+                    desk = none();
+                    print(con, "  Desktop beendet\n");
+                }
+            } else if len(was) > 0 {
+                print(con, "  desktop [ende]\n");
+            } else if !is_none(desk) {
+                print(con, "  der Desktop läuft schon (desktop ende beendet ihn)\n");
+            } else if kind(bild) != T_SCREEN || kind(wurzel) != T_BANK {
+                print(con, "  diese Shell hat keinen Bildschirm (nur die erste, und nur mit Framebuffer)\n");
+            } else {
+                desk = desktop_starten(con, kat, uhr, bild, zeiger, wurzel, jt);
             }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;

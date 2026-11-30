@@ -1,0 +1,6 @@
+// erwartet: screen_draw erwartet 8 Argument(e), nicht 4
+fn main() -> int {
+    let l: handle = canvas(4, 4);
+    screen_draw(cap(0), l, 0, 0);
+    return 0;
+}

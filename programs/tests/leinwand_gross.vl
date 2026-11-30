@@ -1,0 +1,7 @@
+// Etappe 20: eine Leinwand hat höchstens 2048 × 2048 Pixel (und höchstens 2 Mio.).
+
+fn main() -> int {
+    let l: handle = canvas(4096, 4);
+    drop(l);
+    return 0;
+}

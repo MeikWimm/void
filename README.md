@@ -32,7 +32,9 @@ zeigt, wer wie viel belegt. Seit Etappe 18 gibt es statt Dateien die **Ablage**:
 (`programs/ablage.vl`), der Texte und Handles unter Namen in Schubladen aufbewahrt — `leg`, `lies`,
 `ablage` in der Shell, `run notizbuch +schublade` für Programme. Seit Etappe 19 gibt es **Netz**: der
 Kernel bewegt nur Ethernet-Rahmen, ARP/IP/ICMP/UDP sind ein Programm (`programs/netz.vl`) —
-`ping 10.0.2.2` und `netz` in der Shell, `run widerhall +netz=7 &` für einen UDP-Echo-Dienst.
+`ping 10.0.2.2` und `netz` in der Shell, `run widerhall +netz=7 &` für einen UDP-Echo-Dienst. Seit
+Etappe 20 gibt es **Fenster**: `desktop` startet den Fenster-Dienst, `run malen +fenster &` malt mit der
+Maus — wie alles aussieht, steht in einer Datei (`programs/lib/aussehen.vl`).
 
 ## Bauen & Starten
 
@@ -75,6 +77,20 @@ void> ping 10.0.2.2                    # das Gateway antwortet
 void> sende 10.0.2.2:6000 hallo        # an Port 6000 des Rechners (z. B. nc -u -l 6000)
 ```
 
+Seit Etappe 20 hat `make run` auch einen **Zeiger** (virtio-tablet: absolute Koordinaten, QEMU fängt
+die Maus nicht ein). Im QEMU-Fenster:
+
+```sh
+void> desktop                  # der Fenster-Dienst übernimmt den Bildschirm
+void> run malen +fenster &     # links gedrückt malen, rechts leeren, Titelleiste ziehen, x schließt
+void> run uhr +fenster &
+void> desktop ende             # zurück zur Text-Konsole
+```
+
+Die Shell bleibt solange im Terminal bedienbar, in dem `make run` läuft (Etappe 20b holt sie in ein
+Fenster). Ein anderes Aussehen: `programs/lib/aussehen.vl` ändern oder in `programs/desktop.vl` den
+Import auf `aussehen_hell.vl` umstellen, dann `make run`.
+
 Seit Etappe 15 überlebt die **ganze Welt** einen Neustart: der Kernel sichert alle 30 Sekunden
 (und beim Shell-Befehl `sichern`) alle Tasks, Kanäle und Handles in die hintere Hälfte der Platte.
 Probieren: `run uhrwerk &`, `sichern`, QEMU schließen, `make run` — die Shell und `uhrwerk` laufen
@@ -108,12 +124,13 @@ QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
 |---|---|
 | `hilfe` | alle Befehle |
 | `ls` | Programme im Katalog |
-| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte), `+netz` einen Zugang zum Netz-Dienst (Platz 6; `+netz=PORT`: nur dieser UDP-Port, kein ping); `&` im Hintergrund |
+| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [+fenster] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte), `+netz` einen Zugang zum Netz-Dienst (Platz 6; `+netz=PORT`: nur dieser UDP-Port, kein ping), `+fenster` einen Zugang zum Desktop (Platz 7); `&` im Hintergrund |
 | `jobs`, `kill N` | Hintergrund-Jobs ansehen, beenden (mit allem, was sie gestartet und angelegt haben) |
 | `ps` | alle Tasks im System |
 | `rechte` | welche Handles die Shell selbst hat |
 | `platte`, `sichern`, `speicher` | Plattengröße; die Welt jetzt sichern; was die Speicherbänke belegen |
 | `ablage [PFAD]`, `leg PFAD TEXT`, `lies PFAD`, `weg PFAD` | Etappe 18: was in einer Schublade liegt; Text ablegen (Schubladen auf dem Weg werden angelegt, z. B. `leg briefe/gruss Hallo`); zeigen; entfernen (Schubladen nur leer) |
+| `desktop`, `desktop ende` | Etappe 20: Fenster-Dienst starten (übernimmt Bildschirm und Maus) bzw. beenden (die Text-Konsole kommt zurück) |
 | `netz`, `ping ADRESSE [N]`, `sende ADRESSE:PORT TEXT` | Etappe 19: Adresse und Zähler des Netz-Dienstes; N Echo-Anfragen (Standard 3); ein UDP-Datagramm schicken und 1 s auf eine Antwort warten |
 | `zeit`, `echo TEXT`, `ende` | Zeit seit dem Start; Text ausgeben; Shell (und Welt) beenden |
 | Strg+C | bricht den Vordergrund-Job ab |
@@ -139,6 +156,8 @@ Zum Ausprobieren (Auswahl, `ls` zeigt alle):
 | `run widerhall +netz=7 &`, dann auf dem Rechner `echo hallo \| nc -u -w1 localhost 5555` | ein UDP-Echo-Dienst in void, vom Rechner aus erreichbar |
 | `run widerhall +netz=8` | ein Zugang nur für Port 8 kann Port 7 nicht öffnen |
 | `run geduld &`, `sichern`, neu starten | `recv_for`: eine Frist, die den Neustart übersteht |
+| `desktop`, `run malen +fenster &`, `run uhr +fenster &` | Fenster aus Leinwänden, Maus nur fürs vordere Fenster |
+| … dann `sichern`, QEMU schließen, `make run` | Desktop und malen zeichnen nach dem Laden neu — malen hat sein Bild im eigenen Speicher |
 
 `make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
 Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
@@ -178,6 +197,8 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme wachsen (`mem.grow`, in VL `new [n]T`), bezahlt aus ihrer Speicherbank — auch Kanäle, Listen, Widerrufer, Programme; jeder Job der Shell hat eine eigene (`+speicher=KiB`), zerstört man sie, endet alles daraus | ✅ |
 | 18 | Ablage: ein Dienst als VL-Programm (`programs/ablage.vl`), der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt. Dazu Marken an Sendeenden (`sender(rx, marke)`, `badge`) und `try_send` | ✅ |
 | 19 | Netz: virtio-net als Capability (der Kernel kennt nur Ethernet-Rahmen; `notify` meldet "Rahmen da"), ARP/IPv4/ICMP/UDP als VL-Programm (`programs/netz.vl`), Zugänge und Ports als Sendeenden mit Marke (`+netz=PORT`), `ping`, `sende`, UDP-Echo `widerhall` vom Rechner aus; dazu `recv_for` (recv mit Frist) | ✅ |
+| 20a | Grafik: Leinwände als Capability (Pixelflächen aus der eigenen Bank), der Bildschirm (nur einer übernimmt ihn, die Text-Konsole hält solange an), Zeiger über virtio-tablet; Fenster-Dienst `desktop.vl` (Fenster ziehen, nach vorn, schließen; Maus nur fürs vordere), `malen`, `uhr`; das ganze Aussehen in `programs/lib/aussehen.vl` | ✅ |
+| 20b | Terminal als Objekt, die Shell im Fenster, Tastatur nur fürs vordere Fenster, Protokoll-Fenster für Kernel-Meldungen, Desktop als Standard (`text=1` für reine Text-Shell) | geplant |
 
 ## Aufbau
 
@@ -190,7 +211,9 @@ kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, di
                     Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c;
                     Etappe 16: hlist.c Handle-Listen; Etappe 17: bank.c Speicherbänke;
                     Etappe 18: Marken in cap.c/chan.c; Etappe 19: virtio.c gemeinsam für virtio-blk/-net,
-                    virtio_net.c Treiber, nic.c Netzkarte als Capability, recv_for in chan.c)
+                    virtio_net.c Treiber, nic.c Netzkarte als Capability, recv_for in chan.c;
+                    Etappe 20: gfx.c Leinwand und Bildschirm, mouse.c Zeiger (virtio-tablet),
+                    Ereignisquellen in event.c)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -201,7 +224,8 @@ tools/vbcrun.py     führt Bytecode auf dem Entwicklungsrechner aus (nur Konsole
 tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
 programs/           void-Programme (VL und Bytecode-Assembler), tests/ = absichtlich fehlerhafte,
                     lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl, ip.vl); ablage.vl = die Ablage (Etappe 18),
-                    netz.vl = der Netz-Dienst (Etappe 19)
+                    netz.vl = der Netz-Dienst (Etappe 19), desktop.vl = der Fenster-Dienst (Etappe 20);
+                    lib/aussehen.vl = wie der Desktop aussieht, lib/fenster.vl = Fenster für Programme
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
 ```
@@ -360,6 +384,17 @@ nachvollziehen oder ändern kann.
 | 19 | `recv_for(rx, puffer, max, ms)`: recv mit Frist (-3 = Zeit um); die Frist übersteht das Sichern | ping braucht eine Zeitgrenze und der Dienst ARP-Wiederholungen — ohne eine zweite Art zu warten. Für die Verklemmungs-Suche ist ein `recv_for` immer weckbar (die Zeit läuft ab) |
 | 19 | Rahmen, die beim Sichern unterwegs waren, sind nach dem Laden verloren; die Bindung der Netzkarte und der Dienst (mit seiner Nachbar-Tabelle) bleiben | das Netz ist Außenwelt, wie Konsole und Platte. Nach dem Laden läuft der Dienst weiter; ARP und ping wiederholen sich ohnehin |
 | 19 | Ein Paket mit 0 Bytes (nur über `-netdev dgram` möglich) legt QEMUs Empfang still | eine QEMU-Eigenheit: virtio-net nimmt "0 Bytes" an, QEMU liest das als "später noch einmal". Echte Ethernet-Rahmen sind nie leer; der Fuzz-Test in `make test` schickt deshalb mindestens 1 Byte |
-| Kern | Pro Marke höchstens die halbe Schlange eines Kanals (4 von 8 Plätzen) | ein Dienst bekommt von vielen über EINEN Kanal; wer ohne Pause sendet, nahm sonst jeden frei werdenden Platz, und die anderen kamen nie dran (Fund aus dem Test zu Etappe 20, gui-dev). Gilt für Ablage und Netz-Dienst genauso |
-| Kern | Geräte-Ereignisse laufen über eine gemeinsame "Ereignisquelle" in event.c | eine Bindung pro Quelle, eine Nachricht unterwegs, Widerruf und Sicherung an einer Stelle — Etappe 19 hatte das nur für die Netzkarte |
+| 20 | Der Kernel kennt keine Fenster, Farben oder Formen — nur Leinwände (füllen, Pixel kopieren, Text) und einen Bildschirm, auf den man Leinwände kopiert | was ein Fenster ist und wie es aussieht, entscheidet ein VL-Programm. Zusammensetzen tut der Kernel (`gfx.draw`): 1280 × 800 Pixel im Interpreter einzeln zu kopieren wäre viel zu langsam |
+| 20 | Das ganze Aussehen in einer Datei (`programs/lib/aussehen.vl`), ein zweites Thema daneben (`aussehen_hell.vl`) | Wunsch: das Aussehen leicht anpassen. `desktop.vl` rechnet nur mit den Maßen von dort, die Tests lesen sie ebenfalls aus der Datei |
+| 20 | Leinwände kosten b·h·4 Bytes aus der Bank ihres Erzeugers; der Fenster-Dienst bekommt sie nur mit Leserecht | ein Programm bezahlt seine Fenster selbst, und der Dienst kann sie zeigen, aber nicht bemalen. Endet ein Job, zerstört die Shell seine Bank — die Leinwand wird abgeschnitten, der Dienst schließt das Fenster binnen einer Sekunde |
+| 20 | Der Bildschirm gehört einem Task (`take`); solange zeichnet die Konsole nur ins Schattenbild und seriell. Endet er (oder bei einer Panic), zeigt sie wieder alles | so übermalt kein Kernel-Text den Desktop, und kein Programm, das den Bildschirm nicht hat, malt über die Konsole (`show` geht nur für den Besitzer). Die Shell bleibt über die serielle Konsole bedienbar |
+| 20 | Pixel von Leinwänden und Rückpuffer werden nicht gesichert; nach dem Laden meldet der Bildschirm "neu zeichnen", der Desktop gibt es als `NEU_ZEICHNEN` an jedes Fenster weiter | eine Leinwand kann MiB groß sein, und das Bild lässt sich aus dem Zustand des Programms neu malen (wie "Expose" in X11). Wer sein Bild behalten will, hält es im eigenen Speicher (`malen`) |
+| 20 | Mausereignisse gehen nur an das vordere Fenster: Klicks und Bewegungen mit gedrückter Taste, solange der Zeiger auf seinem Inhalt ist, und das Loslassen | kein Programm sieht, was in einem anderen Fenster passiert — Rechte sieht man buchstäblich |
+| 20 | Zeiger über virtio-tablet (absolute Koordinaten), nicht PS/2 | der Zeiger folgt der echten Maus im QEMU-Fenster, ohne Einfangen; der Treiber nutzt den virtio-Code aus Etappe 14/19. Auf echter Hardware bräuchte es später PS/2 oder USB |
+| 20 | Eine widerrufene Leinwand zeigt `gfx.draw` einfach nicht; die Größe eines Fensters sagt der Client in der Anfrage | der Desktop zeigt fremde Leinwände, die jederzeit widerrufen werden können (geliehen, oder ihr Job endet) — wie bei `try_send` darf das den Dienst nicht abbrechen lassen (Review-Fund). Lügt ein Client über die Größe, zeigt sein Fenster eben Hintergrund: der Kernel zeigt nie mehr, als die Leinwand hat |
+| 20 | Nur der Besitzer des Bildschirms zeichnet (clip, fill, text, show, gfx.draw); bei `take` beginnt das Clip-Rechteck neu | wer den Bildschirm nur hält, malt weder in den Rückpuffer des Desktops noch erbt der nächste Besitzer dessen Zustand (Review-Fund) |
+| 20 | Fenster ohne Leinwand (Job beendet) räumt der Desktop jede Sekunde weg; ein Programm, das endet, ohne dass seine Bank zerstört wird, behält sein Fenster, bis man es schließt | der Desktop sieht nur die abgeschnittene Leinwand. Fenster-Plätze (12) sind nicht pro Programm begrenzt — wie die Ports des Netz-Dienstes |
+| 20 | Pro Marke höchstens die halbe Schlange eines Kanals (4 von 8 Plätzen) | ein Dienst bekommt von vielen über EINEN Kanal; wer ohne Pause sendet, nahm sonst jeden frei werdenden Platz, und z. B. kein anderes Programm bekam mehr ein Fenster (Test-Fund). Gilt für Ablage und Netz-Dienst genauso |
+| 20 | `fenster.vl` sendet nur mit `try_send` (ein neues Fenster: höchstens 3 s lang wiederholt); Fenster sind mindestens `aus.MIN_B` breit, Rahmen und Titel werden am eigenen Fenster abgeschnitten, Steuerzeichen im Titel werden `?`, ein Fenster lässt sich nicht ganz aus dem Bild ziehen | wird der Desktop beendet, während ein Programm blockierend sendet, bräche es sonst ab; zu schmale Fenster ließen sich nicht schließen und malten daneben (Test-Funde) |
+| 20 | Geräte-Ereignisse (Netzkarte, Zeiger, Bildschirm) laufen über eine gemeinsame "Ereignisquelle" in event.c | eine Bindung pro Quelle, eine Nachricht unterwegs, Widerruf und Sicherung an einer Stelle — Etappe 19 hatte das nur für die Netzkarte |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

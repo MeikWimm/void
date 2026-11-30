@@ -1,0 +1,74 @@
+// leinwand — Leinwände und der Bildschirm als Capability (Etappe 20), läuft beim Start.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog, 3 Bildschirm.
+//
+// Wir legen eine Leinwand an (bezahlt aus unserer Bank), malen darauf — Rechtecke, Pixel, Text —,
+// übernehmen kurz den Bildschirm und zeigen sie oben rechts. Die Text-Konsole hält solange an; geben
+// wir den Bildschirm zurück, zeigt sie wieder alles. Dann bekommt ein Kind die Leinwand nur zum
+// Lesen (so gibt man sie einem Fenster-Dienst) und bricht ab, als es darauf malen will.
+
+import "std.vl";
+
+const B: int = 240;
+const H: int = 96;
+
+var verlauf: [240]int;          // eine Pixelzeile, je Pixel 8 Bytes (0xRRGGBB)
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    let s: handle = cap_at(3);
+    if kind(s) != T_SCREEN || kind(kat) != T_CATALOG {
+        print(con, "  leinwand braucht den Bildschirm (Platz 3) und den Katalog\n");
+        return 1;
+    }
+    let l: handle = canvas(B, H);
+    if is_none(l) {
+        print(con, "  leinwand: keine Leinwand (Bank voll?)\n");
+        return 1;
+    }
+    fill(l, 0, 0, B, H, 0x1a1625);                      // Hintergrund
+    fill(l, 0, 0, B, 2, 0xc678dd);                      // Rand oben
+    for x in 0..B {
+        verlauf[x] = ((x * 255 / B) << 16) | (80 << 8) | (255 - x * 255 / B);
+    }
+    for y in 60..72 {
+        blit(l, 0, y, B, 1, addr(verlauf));             // Pixel aus unserem Speicher
+    }
+    _ = draw_text(l, 8, 12, "void — eine Leinwand", 0xffffff, 0 - 1);
+    _ = draw_text(l, 8, 34, "fill · blit · text", 0x98c379, 0 - 1);
+    fill(l, 0 - 20, 80, 50, 100, 0xe5c07b);             // ragt hinaus: wird abgeschnitten, kein Fehler
+    print(con, "  leinwand: ");
+    print_int(con, canvas_w(l));
+    print(con, " × ");
+    print_int(con, canvas_h(l));
+    print(con, " Pixel, bezahlt aus unserer Bank; Bildschirm ");
+    print_int(con, screen_w(s));
+    print(con, " × ");
+    print_int(con, screen_h(s));
+    print(con, "\n");
+    if screen_take(s) != 0 {
+        print(con, "  leinwand: den Bildschirm hat schon jemand\n");
+        return 1;
+    }
+    let x: int = screen_w(s) - B - 16;
+    screen_draw(s, l, x, 16, 0, 0, B, H);              // in den Rückpuffer ...
+    _ = screen_show(s, x, 16, B, H);                    // ... und auf den Bildschirm
+    sleep(uhr, 1500);
+    _ = screen_release(s);                              // die Konsole zeigt wieder ihren Text
+    print(con, "  leinwand: 1,5 s oben rechts gezeigt, Bildschirm zurückgegeben\n");
+
+    let p: handle = open(kat, "leinwand_kind");
+    if is_none(p) {
+        print(con, "  leinwand: leinwand_kind fehlt\n");
+        return 1;
+    }
+    let k: handle = spawn(p, con, restrict(l, R_READ | R_TRANSFER));
+    drop(p);
+    _ = wait(k);
+    if status(k) == 2 {
+        print(con, "  leinwand: das Kind wollte ohne Schreibrecht malen — abgebrochen\n");
+    }
+    drop(k);
+    return 0;
+}

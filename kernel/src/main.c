@@ -1,5 +1,7 @@
 #include "net.h"
 #include "nic.h"
+#include "gfx.h"
+#include "mouse.h"
 #include <stddef.h>
 #include <stdint.h>
 #include "acpi.h"
@@ -108,6 +110,14 @@ static void print_devices(void) {
     } else {
         kprintf("  Netzkarte    %s\n", net_init_error() ? net_init_error() : "keine (virtio-net nicht gefunden)");
     }
+    // Etappe 20: der Zeiger
+    if (kobj_mouse() != NULL) {
+        const struct mouse_stats *ms = mouse_stats();
+        kprintf("  Zeiger       virtio-tablet, Achsen 0..%d × 0..%d, %s\n", ms->abs_max_x, ms->abs_max_y,
+                ms->msix ? "Interrupt über MSI-X" : "ohne Interrupt (abgefragt)");
+    } else {
+        kprintf("  Zeiger       %s\n", mouse_init_error() ? mouse_init_error() : "keiner (virtio-tablet nicht gefunden)");
+    }
     if (blk_count() == 0) {
         kprintf("  Platte       %s\n", blk_init_error() ? blk_init_error() : "keine (virtio-blk nicht gefunden)");
         return;
@@ -169,8 +179,9 @@ static uint32_t disk_rights(void) {
 
 /* shell: die erste Shell — sie bekommt zusätzlich Strg+C, die Taskliste und die Platte (Platz 3–5).
    disk: Platte in Platz 3 (für das Vorführprogramm beim Start). */
-static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt, bool disk,
-                                       bool bank, bool nic) {
+/* extra: ein Objekt für Platz 3 (Vorführungen: Platte, Netzkarte, Bildschirm) mit diesen Rechten */
+static enum task_state run_first_task(const char *name, uint32_t console_rights, bool interrupt, struct kobj *extra,
+                                       uint32_t extra_rights, bool bank) {
     char err[128];
     struct kobj *prog = program_open(name, err, sizeof err);
     if (prog == NULL) {
@@ -211,16 +222,20 @@ static enum task_state run_first_task(const char *name, uint32_t console_rights,
         if (kobj_nic() != NULL) {
             cap_grant(&t->vm->caps, 8, kobj_nic(), CAP_R_ALL);
         }
+        // Etappe 20: Bildschirm und Zeiger — die Shell gibt sie dem Fenster-Dienst (Befehl desktop)
+        if (kobj_screen() != NULL) {
+            cap_grant(&t->vm->caps, 9, kobj_screen(), CAP_R_ALL);
+        }
+        if (kobj_mouse() != NULL) {
+            cap_grant(&t->vm->caps, 10, kobj_mouse(), CAP_R_READ | CAP_R_TRANSFER);
+        }
         ckpt_world_begin(id);       // die Welt der Shell: ab jetzt wird gesichert
     }
-    if (disk && kobj_disk(0) != NULL) {
-        cap_grant(&t->vm->caps, 3, kobj_disk_demo(), disk_rights());
+    if (extra != NULL) {
+        cap_grant(&t->vm->caps, 3, extra, extra_rights);
     }
     if (bank) {
         cap_grant(&t->vm->caps, 4, kobj_bank_root(), CAP_R_READ | CAP_R_WRITE);   // Etappe 17: Vorführung (wie run … +bank)
-    }
-    if (nic && kobj_nic() != NULL) {
-        cap_grant(&t->vm->caps, 3, kobj_nic(), CAP_R_ALL);     // Etappe 19: Vorführung netzkarte
     }
     return run_world(id);
 }
@@ -370,6 +385,8 @@ __attribute__((noreturn)) void kmain(void) {
     pci_init();
     blk_init();
     net_init();             // Etappe 19: die Netzkarte (virtio-net)
+    gfx_init();             // Etappe 20: der Bildschirm als Capability (gibt es einen Framebuffer?)
+    mouse_init();           // Etappe 20: der Zeiger (virtio-tablet)
     disk_init();
     ckpt_layout();          // Etappe 15: Platte aufteilen — Programme, Sicherung A, Sicherung B
     explain_step(PH_PCI);
@@ -400,44 +417,44 @@ __attribute__((noreturn)) void kmain(void) {
     kprintf("\n" ANSI_BOLD "Tasks" ANSI_RESET " (Scheduler, präemptiv über den Timer)\n");
     bank_init();            // Etappe 17: die Wurzel-Bank — so viel Speicher bekommen alle Tasks zusammen
     task_init();
-    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
+    run_first_task("tasks", CAP_R_WRITE | CAP_R_TRANSFER, false, NULL, 0, false);
     explain_step(PH_TASKS);
 
     // --- Etappe 8: Nachrichten zwischen Tasks ----------------------------------
     trace_phase(PH_CHANNELS);
     kprintf("\n" ANSI_BOLD "Kanäle" ANSI_RESET " (Nachrichten mit Text und Handles)\n");
-    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
+    run_first_task("kanal", CAP_R_WRITE | CAP_R_TRANSFER, false, NULL, 0, false);
     explain_step(PH_CHANNELS);
 
     // --- Etappe 13: Widerruf ----------------------------------------------------
     trace_phase(PH_REVOKE);
     kprintf("\n" ANSI_BOLD "Widerruf" ANSI_RESET " (Handles verleihen und zurücknehmen)\n");
-    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
+    run_first_task("widerruf", CAP_R_WRITE | CAP_R_TRANSFER, false, NULL, 0, false);
     explain_step(PH_REVOKE);
 
     // --- Etappe 16: Handle-Listen -----------------------------------------------
     trace_phase(PH_HLIST);
     kprintf("\n" ANSI_BOLD "Handle-Listen" ANSI_RESET " (Handles aufbewahren — mehr, als die eigene Tabelle fasst)\n");
-    run_first_task("bund", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
+    run_first_task("bund", CAP_R_WRITE | CAP_R_TRANSFER, false, NULL, 0, false);
     explain_step(PH_HLIST);
 
     // --- Etappe 17: Speicherbänke ---------------------------------------------------
     trace_phase(PH_BANK);
     kprintf("\n" ANSI_BOLD "Speicherbänke" ANSI_RESET " (wer anlegt, bezahlt — zerstört man die Bank, endet alles daraus)\n");
-    run_first_task("speicher", CAP_R_WRITE | CAP_R_TRANSFER, false, false, true, false);
+    run_first_task("speicher", CAP_R_WRITE | CAP_R_TRANSFER, false, NULL, 0, true);
     explain_step(PH_BANK);
 
     // --- Etappe 18: Marken und die Ablage ---------------------------------------------
     trace_phase(PH_ABLAGE);
     kprintf("\n" ANSI_BOLD "Ablage" ANSI_RESET " (Schubladen statt Dateien — eine Marke sagt dem Dienst, welche)\n");
-    run_first_task("schubladen", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
+    run_first_task("schubladen", CAP_R_WRITE | CAP_R_TRANSFER, false, NULL, 0, false);
     explain_step(PH_ABLAGE);
 
     // --- Etappe 14: die Platte als Capability --------------------------------------
     trace_phase(PH_DISK);
     kprintf("\n" ANSI_BOLD "Platte" ANSI_RESET " (ein Handle, Ausschnitte davon, Rechte)\n");
     if (kobj_disk(0) != NULL) {
-        run_first_task("platte", CAP_R_WRITE | CAP_R_TRANSFER, false, true, false, false);
+        run_first_task("platte", CAP_R_WRITE | CAP_R_TRANSFER, false, kobj_disk_demo(), disk_rights(), false);
     } else {
         kprintf("  keine Platte — Vorführung übersprungen (QEMU: -drive ... -device virtio-blk-pci)\n");
     }
@@ -447,11 +464,21 @@ __attribute__((noreturn)) void kmain(void) {
     trace_phase(PH_NET);
     kprintf("\n" ANSI_BOLD "Netzkarte" ANSI_RESET " (der Kernel bewegt nur Rahmen — ARP, IP, UDP sind ein Programm)\n");
     if (kobj_nic() != NULL) {
-        run_first_task("netzkarte", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, true);
+        run_first_task("netzkarte", CAP_R_WRITE | CAP_R_TRANSFER, false, kobj_nic(), CAP_R_ALL, false);
     } else {
         kprintf("  keine Netzkarte — Vorführung übersprungen (QEMU: -netdev user,id=n -device virtio-net-pci,netdev=n)\n");
     }
     explain_step(PH_NET);
+
+    // --- Etappe 20: Leinwände und der Bildschirm ------------------------------------
+    trace_phase(PH_GFX);
+    kprintf("\n" ANSI_BOLD "Grafik" ANSI_RESET " (Leinwände, und der Bildschirm als Capability)\n");
+    if (kobj_screen() != NULL) {
+        run_first_task("leinwand", CAP_R_WRITE | CAP_R_TRANSFER, false, kobj_screen(), CAP_R_ALL, false);
+    } else {
+        kprintf("  kein Bildschirm (Framebuffer) — Vorführung übersprungen\n");
+    }
+    explain_step(PH_GFX);
 
     // --- Etappe 15: Persistenz — gibt es eine Sicherung der Welt? ---------------------
     trace_phase(PH_PERSIST);
@@ -501,7 +528,7 @@ __attribute__((noreturn)) void kmain(void) {
         kprintf(ANSI_YELLOW "(die geladene Shell ist abgebrochen — starte eine frische)" ANSI_RESET "\n");
     }
     for (int tries = 0; tries < 10; tries++) {
-        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true, false, false, false);
+        how = run_first_task("shell", CAP_R_READ | CAP_R_WRITE | CAP_R_TRANSFER, true, NULL, 0, false);
         if (how == TASK_DONE || how == TASK_FREE) {
             break;
         }

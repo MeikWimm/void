@@ -45,6 +45,9 @@ enum kobj_type {
     KOBJ_HLIST,         // Etappe 16: Handle-Liste — bewahrt Handles außerhalb der Tabelle auf (hlist.h)
     KOBJ_BANK,          // Etappe 17: Speicherbank — wer anlegt, bezahlt aus ihr (bank.h)
     KOBJ_NIC,           // Etappe 19: die Netzkarte — Ethernet-Rahmen senden und empfangen (nic.h)
+    KOBJ_CANVAS,        // Etappe 20: Leinwand — eine Pixelfläche, aus der Bank des Erzeugers (gfx.h)
+    KOBJ_SCREEN,        // Etappe 20: der Bildschirm — nur der Fenster-Dienst (gfx.h)
+    KOBJ_POINTER,       // Etappe 20: der Zeiger (Maus, virtio-tablet) — nur der Fenster-Dienst (mouse.h)
     KOBJ_TYPE_COUNT,
 };
 

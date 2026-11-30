@@ -13,6 +13,7 @@
 #include "event.h"
 #include "disk.h"
 #include "ckpt.h"
+#include "gfx.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -226,6 +227,7 @@ static void task_finish(struct task *t, enum task_state how) {
         t->vm = NULL;
     }
     bank_uncharge(&t->ch);          // Etappe 17: sein Speicher geht an die Bank zurück
+    gfx_task_ended(t->id);          // Etappe 20: gehörte ihm der Bildschirm, zeigt die Konsole wieder Text
     if (t->prog != NULL) {
         kobj_put(t->prog);
         t->prog = NULL;
@@ -589,6 +591,15 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
     return chan_callh(t, e, op, a, n, out);
 }
 
+bool task_live(int id) {
+    for (int i = 0; i < MAX_TASKS; i++) {
+        if (id != 0 && tasks[i].id == id && (tasks[i].state == TASK_READY || tasks[i].state == TASK_BLOCKED)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /* ===== Scheduler ============================================================ */
 
 static bool wakeable(struct task *t) {
@@ -863,7 +874,7 @@ void sched_run(int first) {
             ckpt_world_end();       // Etappe 15: die Welt ist zu Ende — der nächste Start beginnt frisch
         }
         ckpt_tick();                // Etappe 15: Sicherung fällig (Zeit um oder erbeten)? Jetzt ist die Welt stimmig
-        event_tick();               // Etappe 19: Rahmen angekommen (oder sonst ein Gerät)? Dem Zuhörer eine Nachricht
+        event_tick();               // Etappe 19/20: Rahmen, Mausbewegung ...? Dem Zuhörer eine Nachricht schicken
         bool any = false;
         // Blockierte prüfen: ist ihre Bedingung erfüllt?
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -918,7 +929,7 @@ void sched_run(int first) {
                 disk_ready = tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_DISK &&
                              disk_wakeable(tasks[i].vm);
             }
-            if (disk_ready || event_due()) {     // Etappe 19: ebenso ein Rahmen, der eben ankam
+            if (disk_ready || event_due()) {     // Etappe 19/20: ebenso ein Rahmen oder eine Mausbewegung
                 __asm__ volatile ("sti");
             } else if (!key_wanted || !input_available()) {
                 __asm__ volatile ("sti; hlt");

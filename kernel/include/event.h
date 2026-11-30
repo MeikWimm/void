@@ -27,7 +27,8 @@
 struct kobj *kobj_interrupt(void);
 
 /*
- * Geräte, die "es gibt etwas abzuholen" melden — bisher die Netzkarte (Rahmen; Etappe 19). Alle gleich: eine Bindung pro Quelle (notify ersetzt
+ * Etappe 20: Geräte, die "es gibt etwas abzuholen" melden — Netzkarte (Rahmen), Zeiger (Maus),
+ * Bildschirm ("neu zeichnen" nach dem Laden). Alle gleich: eine Bindung pro Quelle (notify ersetzt
  * sie), und nur EINE Nachricht unterwegs — der Zuhörer holt alles ab, bis nichts mehr da ist; kommt
  * danach Neues, gibt es die nächste. Die Quellen stehen fest in event.c (EVENT_SOURCES); jede
  * definiert ihr struct ev_source selbst.

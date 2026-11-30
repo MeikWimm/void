@@ -206,7 +206,7 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
         *result = (uint64_t)-1;     // niemand empfängt mehr: kein Abbruch, der Absender entscheidet
         return NULL;
     }
-    // Kontingent (Fund aus dem Test zu Etappe 20): pro Marke höchstens die halbe Schlange. Ein Dienst bekommt von vielen
+    // Etappe 20 (Fund aus dem Test): pro Marke höchstens die halbe Schlange. Ein Dienst bekommt von vielen
     // über EINEN Kanal — wer flutet, nimmt sonst jeden frei werdenden Platz, und die anderen kommen nie
     // dran. Ohne Marke (und Kernel-Nachrichten) wie bisher.
     bool full = c->count == QUEUE || (e->badge != 0 && badge_queued(c, e->badge) >= QUEUE / 2);

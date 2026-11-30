@@ -178,6 +178,7 @@ bool panic_enter(const char *what, uint64_t where) {
         // Ring wartete, kommt vorher heraus (es ist älter als die Panic). Davor und danach
         // den Parser zurücksetzen: der Fehler kann mitten in einer Escape-Sequenz passiert
         // sein — sonst läse die Konsole den Ring-Rest bzw. die Meldung als Befehl.
+        console_suspend(false);    // Etappe 20: gehörte der Bildschirm dem Desktop — die Panic muss man sehen
         console_reset_parser();
         kprintf_panic_mode();
         console_reset_parser();

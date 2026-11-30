@@ -1,0 +1,191 @@
+// fenster.vl — ein Fenster beim Fenster-Dienst (Etappe 20).
+//
+// Ein Programm malt auf seine eigene LEINWAND (canvas, bezahlt aus seiner Bank) und gibt dem
+// Fenster-Dienst (programs/desktop.vl) eine Kopie davon NUR ZUM LESEN: er kann sie zeigen, aber nicht
+// bemalen. Dafür bekommt es ein FENSTER — ein Sendeende zum Dienst mit Marke, wie eine Schublade.
+// Was im Fenster passiert (Klicks, Schließen, "neu zeichnen"), kommt als Nachricht an einen Kanal
+// des Programms. Mausereignisse bekommt nur das Fenster, das vorne liegt.
+//
+//   import "fenster.vl" as fe;
+//   var e: fe.Ereignis;
+//   let l: handle = canvas(320, 200);
+//   fill(l, 0, 0, 320, 200, 0xffffff);
+//   let rx: handle = channel();
+//   let f: handle = fe.oeffnen(cap_at(7), l, "malen", rx);     // run NAME +fenster: Platz 7
+//   fe.neuer_titel(f, "malen (3)");
+//   fe.alles_zeigen(f, l);                                   // "bitte zeigen"
+//   while fe.warten(rx, &e, 0 - 1) > 0 { if e.art == fe.MAUS { ... } }
+
+import "std.vl";
+
+// Anfragen an den Dienst (Byte 0)
+pub const OP_NEU: int = 1;          // Zugang: Breite, Höhe (je 2 Bytes), Titel  + Antwort-Kanal, Leinwand (lesen), Ereignis-Kanal
+pub const OP_ZEIGEN: int = 2;       // Fenster: x, y, b, h (je 2 Bytes) — dieser Teil der Leinwand hat sich geändert
+pub const OP_TITEL: int = 3;        // Fenster: neuer Titel
+pub const OP_SCHLIESSEN: int = 4;   // Fenster
+
+// Ereignisse vom Dienst (Feld art)
+pub const MAUS: int = 1;            // x, y (in der Leinwand), tasten (Bit 0 links, 1 rechts, 2 Mitte)
+pub const SCHLIESSEN: int = 2;      // der Schließknopf wurde gedrückt — das Programm entscheidet
+pub const NEU_ZEICHNEN: int = 3;    // nach dem Laden einer Sicherung ist die Leinwand leer: neu malen
+pub const TASTE: int = 4;           // (Etappe 20b) x = das Zeichen
+
+// Fehler (negativ)
+pub const UNGUELTIG: int = 0 - 1;   // Leinwand oder Kanal unbrauchbar, Titel zu lang, Leinwand zu schmal
+pub const ZU_GROSS: int = 0 - 2;    // die Leinwand ist größer als der Bildschirm
+pub const VOLL: int = 0 - 3;        // der Dienst hat keine Fensterplätze mehr (oder die eigene Bank ist voll)
+pub const STUMM: int = 0 - 4;       // kein Fenster-Dienst (kein Desktop gestartet?)
+pub const ZEIT: int = 0 - 5;        // warten: keine Nachricht in der Zeit
+
+pub const TITEL_MAX: int = 40;
+
+pub struct Ereignis {
+    art: int,
+    x: int,
+    y: int,
+    tasten: int,
+}
+
+buf fe_frage[64];
+buf fe_antwort[64];
+var fe_letzter: int;
+
+pub fn letzter_fehler() -> int {
+    return fe_letzter;
+}
+
+pub fn fehler(r: int) -> str {
+    if r == UNGUELTIG {
+        return "Leinwand oder Kanal unbrauchbar";
+    }
+    if r == ZU_GROSS {
+        return "die Leinwand ist größer als der Bildschirm";
+    }
+    if r == VOLL {
+        return "kein Platz mehr";
+    }
+    if r == STUMM {
+        return "kein Fenster-Dienst (desktop gestartet?)";
+    }
+    if r == ZEIT {
+        return "keine Nachricht";
+    }
+    return "unbekannter Fehler";
+}
+
+fn zahl16(p: int, v: int) {
+    fe_frage[p] = (v >> 8) & 255;
+    fe_frage[p + 1] = v & 255;
+}
+
+// Fenster für die Leinwand l öffnen, mit diesem Titel; Ereignisse kommen an rx (ein eigenes
+// Empfangsende). Rückgabe: das Fenster — leer bei Fehler (letzter_fehler() sagt warum).
+pub fn oeffnen(zugang: handle, l: handle, titel: str, rx: handle) -> handle {
+    fe_letzter = STUMM;
+    if is_none(zugang) || kind(zugang) != T_CHANNEL {
+        return none();
+    }
+    fe_letzter = UNGUELTIG;
+    if kind(l) != T_CANVAS || kind(rx) != T_CHANNEL || len(titel) > TITEL_MAX {
+        return none();
+    }
+    let antwort: handle = channel();
+    if is_none(antwort) {
+        fe_letzter = VOLL;
+        return none();
+    }
+    // Die Größe sagen wir selbst: der Dienst fragt eine fremde Leinwand nicht ab (sie könnte gerade
+    // widerrufen werden) — und zeigt ohnehin nie mehr, als die Leinwand hat
+    fe_frage[0] = OP_NEU;
+    zahl16(1, canvas_w(l));
+    zahl16(3, canvas_h(l));
+    for i in 0..len(titel) {
+        fe_frage[5 + i] = titel[i];
+    }
+    let tx: handle = sender(antwort);
+    let blick: handle = restrict(l, R_READ | R_TRANSFER);      // zeigen ja, bemalen nein
+    let ereignisse: handle = sender(rx);
+    // try_send: nie warten — sonst bräche das Programm ab, wenn der Desktop währenddessen beendet wird
+    // (Test-Fund). Ist seine Schlange voll, kurz warten (recv_for auf den eigenen Antwort-Kanal, auf dem
+    // noch nichts kommen kann) und noch einmal — höchstens 3 s
+    let r: int = 0 - 2;
+    for _versuch in 0..300 {
+        r = try_send(zugang, text(fe_frage, 5 + len(titel)), tx, blick, ereignisse);
+        if r != 0 - 2 {
+            break;
+        }
+        _ = recv_for(antwort, fe_antwort, size(fe_antwort), 10);
+    }
+    drop(tx);
+    drop(blick);
+    drop(ereignisse);
+    let f: handle = none();
+    fe_letzter = STUMM;
+    if r == 0 && recv(antwort, fe_antwort, size(fe_antwort)) >= 8 {
+        fe_letzter = load64(fe_antwort);
+        if fe_letzter >= 0 && handles(antwort) > 0 {
+            f = take(antwort, 0);
+        } else if fe_letzter >= 0 {
+            fe_letzter = STUMM;         // Antwort ohne Fenster (sollte nicht vorkommen)
+        }
+    }
+    drop(antwort);
+    return f;
+}
+
+// Dieser Teil der Leinwand hat sich geändert: bitte zeigen
+pub fn zeigen(f: handle, x: int, y: int, b: int, h: int) {
+    if is_none(f) || kind(f) != T_CHANNEL || b <= 0 || h <= 0 {
+        return;
+    }
+    fe_frage[0] = OP_ZEIGEN;
+    zahl16(1, x & 0xFFFF);
+    zahl16(3, y & 0xFFFF);
+    zahl16(5, b & 0xFFFF);
+    zahl16(7, h & 0xFFFF);
+    _ = try_send(f, text(fe_frage, 9));        // ist seine Schlange voll, zeigt er es beim nächsten Mal
+}
+
+pub fn alles_zeigen(f: handle, l: handle) {
+    zeigen(f, 0, 0, canvas_w(l), canvas_h(l));
+}
+
+pub fn neuer_titel(f: handle, t: str) {
+    if is_none(f) || kind(f) != T_CHANNEL || len(t) > TITEL_MAX {
+        return;
+    }
+    fe_frage[0] = OP_TITEL;
+    for i in 0..len(t) {
+        fe_frage[1 + i] = t[i];
+    }
+    _ = try_send(f, text(fe_frage, 1 + len(t)));     // nie warten (der Desktop könnte gerade enden)
+}
+
+pub fn schliessen(f: handle) {
+    if !is_none(f) && kind(f) == T_CHANNEL {
+        fe_frage[0] = OP_SCHLIESSEN;
+        _ = try_send(f, text(fe_frage, 1));
+    }
+}
+
+// Auf das nächste Ereignis warten (ms: höchstens so lange, -1: ohne Frist).
+// Rückgabe: 1 = Ereignis in e, ZEIT, STUMM (das Fenster gibt es nicht mehr)
+pub fn warten(rx: handle, e: &Ereignis, ms: int) -> int {
+    let n: int = 0;
+    if ms < 0 || ms > 86400000 {
+        n = recv(rx, fe_antwort, size(fe_antwort));
+    } else {
+        n = recv_for(rx, fe_antwort, size(fe_antwort), ms);
+    }
+    if n == 0 - 3 {
+        return ZEIT;
+    }
+    if n < 32 {
+        return STUMM;
+    }
+    e.art = load64(fe_antwort);
+    e.x = load64(fe_antwort + 8);
+    e.y = load64(fe_antwort + 16);
+    e.tasten = load64(fe_antwort + 24);
+    return 1;
+}

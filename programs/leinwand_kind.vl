@@ -1,0 +1,18 @@
+// leinwand_kind — bekommt von "leinwand" die Leinwand nur zum Lesen (Etappe 20).
+// Handles: 0 Konsole, 1 Leinwand (lesen, weitergeben). So bekommt sie ein Fenster-Dienst:
+// er darf sie zeigen, aber nicht bemalen.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let l: handle = cap(1);
+    print(con, "  leinwand_kind: ich sehe eine Leinwand mit ");
+    print_int(con, canvas_w(l));
+    print(con, " × ");
+    print_int(con, canvas_h(l));
+    print(con, " Pixeln — jetzt malen:\n");
+    fill(l, 0, 0, 10, 10, 0xff0000);                    // kein Schreibrecht: hier ist Schluss
+    print(con, "  leinwand_kind: gemalt?! (das darf nicht passieren)\n");
+    return 1;
+}

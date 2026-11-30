@@ -703,6 +703,24 @@ BUILTINS = {
     "nic_count": (["handle", "int"], "int"),    # Zähler: 0 empfangen, 1 gesendet, 2 voll, 3 kaputt, 4 Interrupts
     "recv_for": (["handle", "ptr", "int", "int"], "int"),  # wie recv, aber höchstens ms warten: -3 = Zeit um
     "sends_to": (["handle", "handle"], "bool"),  # sends_to(h, rx): ist h ein Sendeende des Kanals von rx?
+    # Etappe 20: Leinwände, Bildschirm, Zeiger (Farben als 0xRRGGBB)
+    "canvas":   (["int", "int"], "handle"),     # neue Leinwand b × h (leer: Bank voll, last_error)
+    "canvas_w": (["handle"], "int"),
+    "canvas_h": (["handle"], "int"),
+    "fill":     (["handle", "int", "int", "int", "int", "int"], None),   # (l, x, y, b, h, farbe)
+    "blit":     (["handle", "int", "int", "int", "int", "ptr"], None),   # (l, x, y, b, h, pixel): je Pixel 8 Bytes
+    "draw_text": (["handle", "int", "int", "str", "int", "int"], "int"),  # (l, x, y, text, vg, hg) -> Breite; hg -1: durchsichtig
+    "canvas_key": (["handle", "int"], None),    # diese Farbe ist beim Zeigen durchsichtig (-1: keine)
+    "screen_w": (["handle"], "int"),
+    "screen_h": (["handle"], "int"),
+    "screen_take": (["handle"], "int"),         # übernehmen: die Text-Konsole hält an -> 0, -1
+    "screen_release": (["handle"], "int"),
+    "screen_clip": (["handle", "int", "int", "int", "int"], None),
+    "screen_fill": (["handle", "int", "int", "int", "int", "int"], None),
+    "screen_text": (["handle", "int", "int", "str", "int", "int"], "int"),
+    "screen_show": (["handle", "int", "int", "int", "int"], "int"),
+    "screen_draw": (["handle", "handle", "int", "int", "int", "int", "int", "int"], None),  # (s, l, x, y, sx, sy, b, h)
+    "mouse_recv": (["handle", "ptr", "int"], "int"),   # ältestes Zeiger-Ereignis: x, y, Tasten, Rad (je 8 Bytes) -> 32 / 0
 }
 BUILTIN_CODE = {
     "write": ["cap.call write 2", "drop"], "write_bytes": ["cap.call write 2", "drop"],
@@ -730,6 +748,13 @@ BUILTIN_CODE = {
     "bank_destroy": ["cap.call 2 0"],
     "nic_mac": ["cap.call 0 0"], "nic_recv": ["cap.call 1 2"], "nic_send": ["cap.call 2 2"],
     "nic_count": ["cap.call 3 1"], "recv_for": ["cap.call 6 3"], "sends_to": ["chan.owns"],
+    "canvas": ["gfx.new"], "canvas_w": ["cap.call 0 0"], "canvas_h": ["cap.call 1 0"],
+    "fill": ["cap.call 2 5", "drop"], "blit": ["cap.call 3 5", "drop"], "draw_text": ["cap.call 4 6"],
+    "canvas_key": ["cap.call 5 1", "drop"],
+    "screen_w": ["cap.call 0 0"], "screen_h": ["cap.call 1 0"], "screen_take": ["cap.call 2 0"],
+    "screen_release": ["cap.call 3 0"], "screen_clip": ["cap.call 4 4", "drop"], "screen_fill": ["cap.call 5 5", "drop"],
+    "screen_text": ["cap.call 6 6"], "screen_show": ["cap.call 7 4"], "screen_draw": ["gfx.draw"],
+    "mouse_recv": ["cap.call 0 2"],
 }
 # Welche Art von Objekt erwartet eine eingebaute Funktion als erstes Argument? (T_* von unten)
 # Nur für cap.call: dort bedeutet dieselbe Operationsnummer bei jedem Objekttyp etwas anderes (hlen auf
@@ -747,12 +772,15 @@ BUILTIN_KIND = {
     "hlen": 12,
     "bank_limit": 13, "bank_used": 13, "bank_destroy": 13,
     "nic_mac": 14, "nic_recv": 14, "nic_send": 14, "nic_count": 14, "recv_for": 6,
+    "canvas_w": 15, "canvas_h": 15, "fill": 15, "blit": 15, "draw_text": 15, "canvas_key": 15,
+    "screen_w": 16, "screen_h": 16, "screen_take": 16, "screen_release": 16, "screen_clip": 16, "screen_fill": 16,
+    "screen_text": 16, "screen_show": 16, "mouse_recv": 17,
 }
 VM_TYPE = {"int": "i", "bool": "i", "ptr": "i", "handle": "h"}
 BUILTIN_CONSTS = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2, "T_CATALOG": 3,
                   "T_PROGRAM": 4, "T_TASK": 5, "T_CHANNEL": 6, "T_INTERRUPT": 7, "T_TASKLIST": 8,
                   "T_REVOKER": 9, "T_DISK": 10, "T_CHECKPOINT": 11, "T_HLIST": 12, "T_BANK": 13,
-                  "T_NIC": 14, "SECTOR": 512, "PAGE": 4096}
+                  "T_NIC": 14, "T_CANVAS": 15, "T_SCREEN": 16, "T_POINTER": 17, "SECTOR": 512, "PAGE": 4096}
 
 # Trap-Gründe (kernel/src/vm.c): 1 Puffer, 2 abort, 3 Text, 4 Feld/Ausschnitt, 5 Bereich a..b
 TRAP_BUF, TRAP_TEXT, TRAP_ELEM, TRAP_RANGE, TRAP_KIND = 1, 3, 4, 5, 6
@@ -2011,7 +2039,8 @@ class Compiler:
         # gleich nach max, dass es hineinpasst (sonst schriebe der Kernel in den nächsten Puffer).
         # Seit Etappe 19 nicht immer das letzte Argument: recv_for(rx, puffer, max, ms).
         target = {"recv": 1, "program_name": 2, "last_error": 0, "task_list": 1,
-                  "disk_read": 2, "disk_write": 2, "recv_for": 1, "nic_recv": 1, "nic_send": 1}.get(name)
+                  "disk_read": 2, "disk_write": 2, "recv_for": 1, "nic_recv": 1, "nic_send": 1,
+                  "mouse_recv": 1}.get(name)
         for k, (a, pt) in enumerate(zip(e.args, ptys)):
             self.want(a, self.rvalue(a), PRIMS[pt])
             if k == 0 and name in BUILTIN_KIND:

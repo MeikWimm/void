@@ -59,6 +59,7 @@ OPS = {
     "list.new": (0x83, ""), "list.put": (0x84, ""),
     "mem.grow": (0x85, ""), "task.spawnb": (0x86, "u8"), "chan.trysend": (0x87, "u8"),
     "chan.owns": (0x88, ""),
+    "gfx.new": (0x89, ""), "gfx.draw": (0x8A, ""),
 }
 CAP_OPS = {"write": 0, "getc": 1, "now": 0}
 CONSTS_BUILTIN = {"R_READ": 1, "R_WRITE": 2, "R_TRANSFER": 4, "T_NONE": 0, "T_CONSOLE": 1, "T_CLOCK": 2}

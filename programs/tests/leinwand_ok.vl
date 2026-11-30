@@ -1,0 +1,26 @@
+// Etappe 20: Leinwände — was ohne Scheduler gehen muss (Exit-Code 0 = alles stimmt).
+
+var px: [4]int;
+
+fn main() -> int {
+    let l: handle = canvas(16, 8);
+    if is_none(l) || kind(l) != T_CANVAS || canvas_w(l) != 16 || canvas_h(l) != 8 {
+        return 1;
+    }
+    fill(l, 0 - 100, 0 - 100, 1000, 1000, 0x123456);   // ragt überall hinaus: abgeschnitten
+    fill(l, 5, 5, 0, 3, 0xffffff);                      // leer: nichts
+    px[0] = 0xff0000;
+    px[1] = 0x00ff00;
+    blit(l, 14, 7, 2, 2, addr(px));                     // nur ein Pixel davon liegt auf der Leinwand
+    if draw_text(l, 0, 0, "äb", 0xffffff, 0 - 1) != 16 {
+        return 2;                                       // zwei Zeichen à 8 Pixel (UTF-8)
+    }
+    canvas_key(l, 0x123456);
+    canvas_key(l, 0 - 1);
+    let r: handle = restrict(l, R_READ);
+    if canvas_w(r) != 16 {
+        return 3;                                       // Größe sehen geht ohne Recht
+    }
+    drop(r);
+    return 0;
+}

@@ -1,0 +1,138 @@
+// aussehen_hell.vl — ein zweites Aussehen für den Desktop (Etappe 20): hell und schlicht.
+// Zum Ausprobieren in programs/desktop.vl den Import umstellen:  import "aussehen_hell.vl" as aus;
+// (Erklärung, was eine Aussehen-Datei anbieten muss: aussehen.vl.)
+//
+// --- ab hier wie aussehen.vl, nur andere Werte ---
+//
+// aussehen.vl — wie der Desktop aussieht: Farben, Maße, Rahmen, Mauszeiger (Etappe 20).
+//
+// ALLES Sichtbare des Fenster-Dienstes steht in dieser einen Datei. Der Kernel kennt keine Farben und
+// keine Formen, und programs/desktop.vl rechnet nur mit den Maßen unten — wer das Aussehen ändern will,
+// ändert diese Datei (oder legt eine zweite daneben, wie aussehen_hell.vl, und stellt in desktop.vl den
+// Import um: import "aussehen_hell.vl" as aus;). Nach make startet desktop mit dem neuen Aussehen.
+//
+// Eine andere Datei muss dasselbe anbieten: die Konstanten bis ZEIGER_H und die Funktionen
+// hintergrund, rahmen, knopf_getroffen, titel_getroffen, zeiger. Farben sind 0xRRGGBB.
+//
+// Thema "Hell": helles Grau, blaue Titelleiste, dünner Rahmen, kein Punktraster.
+
+// ---------------------------------------------------------------- Farben
+
+pub const HINTERGRUND: int = 0xd8dde3;     // der Desktop
+pub const MUSTER: int = 0xd8dde3;          // kleine Punkte im Raster darauf (= HINTERGRUND: keine)
+pub const RASTER: int = 24;                // Abstand der Punkte
+
+const TITEL_VORNE: int = 0x2f6fb5;         // Titelleiste des vorderen Fensters
+const TITEL_HINTEN: int = 0xb4bcc6;
+const SCHRIFT_VORNE: int = 0xffffff;
+const SCHRIFT_HINTEN: int = 0x4a525c;
+const RAHMEN_VORNE: int = 0x2f6fb5;
+const RAHMEN_HINTEN: int = 0x98a2ae;
+const KNOPF_FARBE: int = 0xc94040;         // der Schließknopf
+const KNOPF_ZEICHEN: int = 0xffffff;
+const ZEIGER_FARBE: int = 0xffffff;
+const ZEIGER_RAND: int = 0x000000;
+const DURCHSICHTIG: int = 0xff00ff;        // diese Farbe zeigt der Kernel beim Zeiger nicht
+
+// ---------------------------------------------------------------- Maße (der Desktop rechnet damit)
+
+pub const RAND: int = 1;                   // Rahmen links, rechts, unten
+pub const TITEL: int = 20;                 // Höhe der Titelleiste (über dem Inhalt, im Rahmen)
+pub const OBEN: int = RAND + TITEL;        // so viel liegt über dem Inhalt
+pub const KNOPF: int = 12;                 // Schließknopf: Quadrat in der Titelleiste, rechts
+pub const MIN_B: int = KNOPF + 40;         // schmaler darf ein Fenster nicht sein (Titel und Knopf passen)
+pub const ZEIGER_B: int = 12;
+pub const ZEIGER_H: int = 19;
+
+// ---------------------------------------------------------------- Zeichnen (auf den Bildschirm s)
+
+// Den Desktop-Hintergrund im Rechteck x, y, b, h (der Kernel schneidet am Clip-Rechteck ab)
+pub fn hintergrund(s: handle, x: int, y: int, b: int, h: int) {
+    screen_fill(s, x, y, b, h, HINTERGRUND);
+    if MUSTER == HINTERGRUND {
+        return;
+    }
+    // ein Punkt alle RASTER Pixel — nur die, die im Rechteck liegen
+    let px: int = x - x % RASTER;
+    while px < x + b {
+        let py: int = y - y % RASTER;
+        while py < y + h {
+            screen_fill(s, px, py, 2, 2, MUSTER);
+            py += RASTER;
+        }
+        px += RASTER;
+    }
+}
+
+// Rahmen, Titelleiste und Schließknopf um den Inhalt x, y, b, h. vorne: das aktive Fenster
+pub fn rahmen(s: handle, x: int, y: int, b: int, h: int, titel: str, vorne: bool) {
+    let r: int = RAHMEN_HINTEN;
+    let t: int = TITEL_HINTEN;
+    let schrift: int = SCHRIFT_HINTEN;
+    if vorne {
+        r = RAHMEN_VORNE;
+        t = TITEL_VORNE;
+        schrift = SCHRIFT_VORNE;
+    }
+    screen_fill(s, x - RAND, y - OBEN, b + 2 * RAND, OBEN, r);          // oben (Rahmen + Titel)
+    screen_fill(s, x - RAND, y, RAND, h + RAND, r);                     // links
+    screen_fill(s, x + b, y, RAND, h + RAND, r);                        // rechts
+    screen_fill(s, x, y + h, b, RAND, r);                               // unten
+    screen_fill(s, x, y - TITEL, b, TITEL - 1, t);                      // Titelleiste
+    _ = screen_text(s, x + 6, y - TITEL + 3, titel, schrift, 0 - 1);
+    let kx: int = x + b - KNOPF - 4;
+    let ky: int = y - TITEL + (TITEL - 1 - KNOPF) / 2;
+    screen_fill(s, kx, ky, KNOPF, KNOPF, KNOPF_FARBE);
+    _ = screen_text(s, kx + (KNOPF - 8) / 2, ky + (KNOPF - 16) / 2, "x", KNOPF_ZEICHEN, 0 - 1);
+}
+
+// Trifft px, py den Schließknopf des Fensters mit Inhalt x, y, b?
+pub fn knopf_getroffen(x: int, y: int, b: int, px: int, py: int) -> bool {
+    let kx: int = x + b - KNOPF - 4;
+    let ky: int = y - TITEL + (TITEL - 1 - KNOPF) / 2;
+    return px >= kx && px < kx + KNOPF && py >= ky && py < ky + KNOPF;
+}
+
+// Trifft px, py die Titelleiste (dort zieht man ein Fenster)?
+pub fn titel_getroffen(x: int, y: int, b: int, px: int, py: int) -> bool {
+    return px >= x - RAND && px < x + b + RAND && py >= y - OBEN && py < y;
+}
+
+// Die Form des Mauszeigers auf die Leinwand l (ZEIGER_B × ZEIGER_H) zeichnen. Spitze: oben links.
+// Jede Zeile ein Text: '#' Rand, '.' Füllung, ' ' durchsichtig.
+pub fn zeiger(l: handle) {
+    fill(l, 0, 0, ZEIGER_B, ZEIGER_H, DURCHSICHTIG);
+    canvas_key(l, DURCHSICHTIG);
+    for y in 0..ZEIGER_H {
+        let zeile: str = zeiger_zeile(y);
+        for x in 0..len(zeile) {
+            if zeile[x] == '#' {
+                fill(l, x, y, 1, 1, ZEIGER_RAND);
+            } else if zeile[x] == '.' {
+                fill(l, x, y, 1, 1, ZEIGER_FARBE);
+            }
+        }
+    }
+}
+
+fn zeiger_zeile(y: int) -> str {
+    if y == 0 { return "#"; }
+    if y == 1 { return "##"; }
+    if y == 2 { return "#.#"; }
+    if y == 3 { return "#..#"; }
+    if y == 4 { return "#...#"; }
+    if y == 5 { return "#....#"; }
+    if y == 6 { return "#.....#"; }
+    if y == 7 { return "#......#"; }
+    if y == 8 { return "#.......#"; }
+    if y == 9 { return "#........#"; }
+    if y == 10 { return "#.........#"; }
+    if y == 11 { return "#......#####"; }
+    if y == 12 { return "#...#..#"; }
+    if y == 13 { return "#..##..#"; }
+    if y == 14 { return "#.#  #..#"; }
+    if y == 15 { return "##   #..#"; }
+    if y == 16 { return "#     #..#"; }
+    if y == 17 { return "      #..#"; }
+    return "       ##";
+}

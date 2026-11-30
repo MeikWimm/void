@@ -10,7 +10,7 @@
 
 static struct kobj nic_obj = { .type = KOBJ_NIC, .refs = 1, .name = "Netzkarte" };
 
-/* Die notify-Bindung ist eine allgemeine Ereignisquelle (event.h) */
+/* Etappe 20: die notify-Bindung ist eine allgemeine Ereignisquelle (event.h) */
 struct ev_source nic_source = { .type = KOBJ_NIC, .what = "Netzkarte: Rahmen da", .ready = net_pending };
 static struct nic_info info;
 

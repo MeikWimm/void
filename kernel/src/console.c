@@ -50,6 +50,7 @@ static struct {
     struct { uint16_t lo, hi; } dirty[CONSOLE_MAX_ROWS];   // geänderte Spalten [lo, hi) je Textzeile
     struct console_stats stats;
     bool     cont[CONSOLE_MAX_ROWS];    // Zeile r ist die Fortsetzung von r - 1 (automatisch umgebrochen)
+    bool     suspended;         // Etappe 20: der Bildschirm gehört gerade einem Programm
 } con;
 
 /* Die 16 Standard-ANSI-Farben (0–7 normal, 8–15 hell), als 0xRRGGBB. */
@@ -255,8 +256,8 @@ void console_clear(void) {
 
 /* Geänderte Stellen des Schattenbilds in den Framebuffer übertragen (nur schreiben, nie lesen). */
 void console_flush(void) {
-    if (!con.ready || con.shadow == NULL) {
-        return;
+    if (!con.ready || con.shadow == NULL || con.suspended) {
+        return;                 // angehalten: die Änderungen bleiben vorgemerkt
     }
     bool any = false;
     for (size_t r = 0; r < con.rows && r < CONSOLE_MAX_ROWS; r++) {
@@ -304,6 +305,46 @@ bool console_use_shadow(void) {
     con.top = 0;
     con.shadow = buf;
     con.stats.shadow_bytes = bytes;
+    return true;
+}
+
+bool console_suspend(bool on) {
+    if (on && con.shadow == NULL) {
+        return false;           // ohne Schattenbild ginge der Text verloren
+    }
+    if (con.suspended && !on) {
+        con.all_dirty = true;   // alles, was inzwischen kam, und was der Desktop übermalt hat
+        con.suspended = false;
+        console_flush();
+        // Ränder rechts und unten, die kein ganzes Zeichen fassen: die Konsole zeichnet dort nie (Review-Fund)
+        uint32_t px = pixel(DEFAULT_BG_RGB);
+        if (con.width > con.cols * FONT_WIDTH) {
+            fill_rect(con.cols * FONT_WIDTH, 0, con.width - con.cols * FONT_WIDTH, con.height, px);
+        }
+        if (con.height > con.rows * FONT_HEIGHT) {
+            fill_rect(0, con.rows * FONT_HEIGHT, con.width, con.height - con.rows * FONT_HEIGHT, px);
+        }
+    }
+    con.suspended = on;
+    return true;
+}
+
+bool console_suspended(void) {
+    return con.suspended;
+}
+
+bool console_framebuffer(volatile uint32_t **fb, size_t *stride, size_t *w, size_t *h, uint8_t *rs, uint8_t *gs,
+                         uint8_t *bs) {
+    if (!con.ready) {
+        return false;
+    }
+    *fb = con.fb;
+    *stride = con.stride;
+    *w = con.width;
+    *h = con.height;
+    *rs = con.rshift;
+    *gs = con.gshift;
+    *bs = con.bshift;
     return true;
 }
 

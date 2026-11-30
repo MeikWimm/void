@@ -1,0 +1,44 @@
+// widerruf_fenster — versucht, den Fenster-Dienst abstürzen zu lassen (Etappe 20, Fund aus dem Review).
+//
+// Wir leihen dem Desktop unsere Leinwand nur (wrap) und widerrufen sie in zufälligen Momenten, während er
+// sie gerade zeigt. Früher brach er dann ab ("Handle wurde widerrufen") — und alle verloren den Desktop.
+// Jetzt zeigt der Kernel eine widerrufene Leinwand einfach nicht. Läuft mit run widerruf_fenster +fenster.
+
+import "std.vl";
+import "fenster.vl" as fe;
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let zugang: handle = cap_at(7);
+    let rx: handle = channel();
+    let verzoegerung: int = 0;
+    for versuch in 0..300 {
+        let l: handle = canvas(300, 300);
+        let w: handle = revoker();
+        let geliehen: handle = wrap(l, w);
+        let f: handle = fe.oeffnen(zugang, geliehen, "geliehen", rx);
+        if is_none(f) {
+            print(con, "widerruf_fenster: kein Fenster — ");
+            print(con, fe.fehler(fe.letzter_fehler()));
+            print(con, "\n");
+            return 1;
+        }
+        for _k in 0..8 {
+            fe.zeigen(f, 0, 0, 300, 300);
+        }
+        verzoegerung = (verzoegerung * 31 + versuch) % 2000;
+        for _k in 0..verzoegerung {
+            verzoegerung += 0;
+        }
+        sleep(uhr, 1 + versuch % 3);
+        _ = revoke(w);                  // mitten im Zeigen weg
+        fe.schliessen(f);
+        drop(f);
+        drop(geliehen);
+        drop(w);
+        drop(l);
+    }
+    print(con, "widerruf_fenster: 300 geliehene Fenster widerrufen — der Desktop lebt\n");
+    return 0;
+}

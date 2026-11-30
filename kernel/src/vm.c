@@ -15,6 +15,8 @@
 #include "hlist.h"
 #include "bank.h"
 #include "nic.h"
+#include "gfx.h"
+#include "mouse.h"
 #include "serial.h"
 #include "timer.h"
 #include "trace.h"
@@ -35,6 +37,7 @@ enum {
     OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
     OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82, OP_LISTNEW = 0x83, OP_LISTPUT = 0x84,
     OP_MEMGROW = 0x85, OP_SPAWNB = 0x86, OP_CHANTRY = 0x87, OP_CHANOWNS = 0x88,
+    OP_GFXNEW = 0x89, OP_GFXDRAW = 0x8A,
 };
 
 volatile bool vm_preempt;
@@ -77,6 +80,8 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_SPAWNB)          return "task.spawnb";
     if (op == OP_CHANTRY)         return "chan.trysend";
     if (op == OP_CHANOWNS)        return "chan.owns";
+    if (op == OP_GFXNEW)          return "gfx.new";
+    if (op == OP_GFXDRAW)         return "gfx.draw";
     return NULL;
 }
 
@@ -359,6 +364,12 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_CAPWRAP: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;       // [h, Widerrufer] -> [h']
         case OP_LISTNEW: POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;                         // [n] -> [Liste]
         case OP_CHANOWNS: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_I); break;       // [h, Empfangsende] -> [0|1]
+        case OP_GFXNEW: POP(VM_TYPE_I); POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;          // [b, h] -> [Leinwand]
+        case OP_GFXDRAW:      // [Bildschirm, Leinwand, x, y, sx, sy, b, h] -> []
+            for (int i = 0; i < 6; i++) POP(VM_TYPE_I);
+            POP(VM_TYPE_H);
+            POP(VM_TYPE_H);
+            break;
         case OP_LISTPUT: POP(VM_TYPE_H); POP(VM_TYPE_I); POP(VM_TYPE_H); break;        // [Liste, i, h] -> []
         case OP_CHANSEND:     // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
         case OP_CHANTRY: {    // Etappe 18: dasselbe, wartet aber nie (-2 = Schlange voll)
@@ -705,6 +716,9 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_HLIST:   return op == 0 ? 0 : RIGHTS_UNKNOWN;                                    // len
     case KOBJ_BANK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // limit, used, destroy
     case KOBJ_NIC:     return op == 0 ? 0 : op == 1 || op == 3 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // mac, recv, send, count
+    case KOBJ_CANVAS:  return op <= 1 ? 0 : op <= 5 ? CAP_R_WRITE : RIGHTS_UNKNOWN;     // width, height, fill, blit, text, key
+    case KOBJ_SCREEN:  return op <= 1 ? 0 : op <= 7 ? CAP_R_WRITE : RIGHTS_UNKNOWN;     // width, height, take ... show
+    case KOBJ_POINTER: return op == 0 ? CAP_R_READ : op == 1 ? 0 : RIGHTS_UNKNOWN;      // recv, present
     default:           return RIGHTS_UNKNOWN;
     }
 }
@@ -785,6 +799,12 @@ static const char *cap_call(struct vm_task *t, uint64_t h, uint8_t op, const uin
         return bank_call(t, e, op, a, n, out);
     case KOBJ_NIC:
         return nic_call(t, e, op, a, n, out);
+    case KOBJ_CANVAS:
+        return canvas_call(t, e, op, a, n, out);
+    case KOBJ_SCREEN:
+        return screen_call(t, e, op, a, n, out);
+    case KOBJ_POINTER:
+        return mouse_call(t, e, op, a, n, out);
     default:
         return kobj_call(t, e, op, a, n, out);
     }
@@ -1187,6 +1207,24 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             }
             t->sp--;
             S[t->sp - 1] = out;
+            break;
+        }
+        case OP_GFXNEW: {           // Etappe 20: [b, h] -> [neue Leinwand] (leer: Bank voll, last_error)
+            const char *why;
+            cap_handle h = gfx_new(t, S[t->sp - 2], S[t->sp - 1], &why);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp--;
+            S[t->sp - 1] = h;
+            break;
+        }
+        case OP_GFXDRAW: {          // Etappe 20: [Bildschirm, Leinwand, x, y, sx, sy, b, h] -> []
+            const char *why = gfx_draw(t, S[t->sp - 8], S[t->sp - 7], &S[t->sp - 6]);
+            if (why != NULL) {
+                return trap(t, why, fr->func, pc);
+            }
+            t->sp -= 8;
             break;
         }
         case OP_CHANOWNS: {         // Etappe 19: [h, Empfangsende] -> [1, wenn h ein Sendeende dieses Kanals ist]

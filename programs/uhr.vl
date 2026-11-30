@@ -1,0 +1,74 @@
+// uhr — ein Fenster, das jede Sekunde die Laufzeit der Welt zeigt (Etappe 20).
+//
+//   void> desktop
+//   void> run uhr +fenster &
+//
+// Wartet mit fenster.warten(…, 1000): kommt eine Sekunde lang nichts, ist es Zeit für die nächste
+// Anzeige. Die Uhr zählt auch über sichern + Neustart weiter (die Zeit der Welt läuft weiter).
+
+import "std.vl";
+import "fenster.vl" as fe;
+
+const B: int = 220;
+const H: int = 44;
+
+var e: fe.Ereignis;
+buf zeile[40];
+
+fn zwei(n: int, z: int) -> int {
+    let m: int = n;
+    if z < 10 {
+        zeile[m] = '0';
+        m += 1;
+    }
+    return m + fmt_int(zeile[m..], z);
+}
+
+fn zeichnen(l: handle, uhr: handle) {
+    let s: int = now(uhr) / 1000000;
+    let n: int = copy(zeile[..], "Laufzeit ");
+    n = zwei(n, s / 3600);
+    n += copy(zeile[n..], ":");
+    n = zwei(n, (s / 60) % 60);
+    n += copy(zeile[n..], ":");
+    n = zwei(n, s % 60);
+    fill(l, 0, 0, B, H, 0x1d1730);
+    fill(l, 0, H - 4, (s % 60) * B / 60, 4, 0x56b6c2);      // ein Balken für die Sekunden
+    _ = draw_text(l, 12, 12, text(zeile, n), 0xe5c07b, 0 - 1);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let zugang: handle = cap_at(7);
+    if kind(zugang) != T_CHANNEL {
+        print(con, "uhr: kein Desktop — erst desktop, dann run uhr +fenster &\n");
+        return 1;
+    }
+    let l: handle = canvas(B, H);
+    if is_none(l) {
+        print(con, "uhr: keine Leinwand (die Bank ist voll)\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let f: handle = fe.oeffnen(zugang, l, "uhr", rx);
+    if is_none(f) {
+        print(con, "uhr: kein Fenster — ");
+        print(con, fe.fehler(fe.letzter_fehler()));
+        print(con, "\n");
+        return 1;
+    }
+    while true {
+        zeichnen(l, uhr);
+        fe.alles_zeigen(f, l);
+        let r: int = fe.warten(rx, &e, 1000);
+        if r == fe.STUMM {
+            return 0;
+        }
+        if r > 0 && e.art == fe.SCHLIESSEN {
+            fe.schliessen(f);
+            return 0;
+        }
+    }
+    return 0;
+}

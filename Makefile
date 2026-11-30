@@ -63,7 +63,9 @@ DISK_FLAGS := -drive file=$(DISK),if=none,format=raw,id=platte -device virtio-bl
 # spielt das Gateway 10.0.2.2 (beantwortet ARP und ping, leitet weiter). hostfwd: UDP an Port 5555 des
 # Rechners landet auf Port 7 im Gast (run widerhall +netz=7 &, dann: echo hallo | nc -u -w1 localhost 5555).
 NET_FLAGS  := -netdev user,id=netz,hostfwd=udp:127.0.0.1:5555-:7 -device virtio-net-pci,netdev=netz,disable-legacy=on
-QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown $(DISK_FLAGS) $(NET_FLAGS)
+# Etappe 20: ein Zeiger mit absoluten Koordinaten (virtio-tablet) — QEMU muss die Maus nicht einfangen
+INPUT_FLAGS := -device virtio-tablet-pci
+QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown $(DISK_FLAGS) $(NET_FLAGS) $(INPUT_FLAGS)
 
 .PHONY: all run run-uefi run-headless debug trace check-vl test clean distclean disk-reset
 

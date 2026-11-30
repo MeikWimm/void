@@ -80,9 +80,8 @@ def free_udp_port():
 class Vm:
     """Ein laufendes void in QEMU. COM1 = stdin/stdout, COM2 = Datei, Monitor = Unix-Socket."""
 
-    def __init__(self, iso, uefi=False, mem="256M", disk="fresh", net=None):
-        """disk: "fresh" = neue, leere 64-MiB-Platte (wie make run); "fresh8" = die alte 8-MiB-Platte (für Tests,
-        die mit ihrer Aufteilung rechnen); None = keine; sonst Pfad eines Abbilds.
+    def __init__(self, iso, uefi=False, mem="256M", disk="fresh", net=None, tablet=False):
+        """disk: "fresh" = neue, leere 8-MiB-Platte; None = keine; sonst Pfad eines Abbilds.
         net (Etappe 19): None = keine Netzkarte; "user" = QEMUs eingebautes Netz (Gateway 10.0.2.2),
         UDP-Port self.udp_port des Rechners -> Port 7 im Gast; ("dgram", peer) = die Rahmen gehen als
         UDP-Pakete an einen Partner im Test (peer: ein Peer-Objekt, siehe EthPeer)."""
@@ -125,6 +124,12 @@ class Vm:
             cmd += ["-netdev", "dgram,id=netz,local.type=inet,local.host=127.0.0.1,local.port=%d,"
                     "remote.type=inet,remote.host=127.0.0.1,remote.port=%d" % (peer.qemu_port, peer.port),
                     "-device", "virtio-net-pci,netdev=netz,disable-legacy=on"]
+        # Etappe 20: Zeiger (virtio-tablet) und QMP, um ihn zu bewegen
+        self.tablet = tablet
+        self.qmp_path = os.path.join(self.tmp, "q")
+        cmd += ["-qmp", "unix:%s,server=on,wait=off" % self.qmp_path]
+        if tablet:
+            cmd += ["-device", "virtio-tablet-pci"]
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                      stderr=subprocess.PIPE)
         self.raw = bytearray()
@@ -195,6 +200,44 @@ class Vm:
         s.sendall((cmd + "\n").encode())
         time.sleep(0.3)
         s.close()
+
+    def qmp(self, execute, arguments=None):
+        """Ein QMP-Befehl (Etappe 20: input-send-event für den Zeiger). Rückgabe: die Antwort."""
+        import json
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        for _ in range(100):
+            try:
+                s.connect(self.qmp_path)
+                break
+            except OSError:
+                time.sleep(0.05)
+        f = s.makefile("rw")
+        f.readline()                                # Begrüßung
+        f.write(json.dumps({"execute": "qmp_capabilities"}) + "\n")
+        f.flush()
+        f.readline()
+        cmd = {"execute": execute}
+        if arguments is not None:
+            cmd["arguments"] = arguments
+        f.write(json.dumps(cmd) + "\n")
+        f.flush()
+        while True:
+            r = json.loads(f.readline())
+            if "return" in r or "error" in r:
+                break
+        s.close()
+        return r
+
+    def mouse(self, x, y, button=None, down=None, w=1280, h=800):
+        """Zeiger an Pixel x, y (absolut, wie virtio-tablet), optional eine Taste drücken/loslassen."""
+        ev = [{"type": "abs", "data": {"axis": "x", "value": int(x * 32768 / w)}},
+              {"type": "abs", "data": {"axis": "y", "value": int(y * 32768 / h)}}]
+        if button is not None:
+            ev.append({"type": "btn", "data": {"down": down, "button": button}})
+        r = self.qmp("input-send-event", {"events": ev})
+        if "error" in r:
+            raise Failed("QMP: %r" % r["error"])
+        time.sleep(0.15)
 
     def com2_text(self, wait_for=TRACE_END, timeout=30):
         deadline = time.time() + timeout
@@ -301,9 +344,9 @@ def check_screen(vm, nlines=4, lines=None):
 TESTS = []      # (name, kommandozeile, funktion, optionen)
 
 
-def test(name, cmdline="", uefi=False, needs=None, disk="fresh", net=None):
+def test(name, cmdline="", uefi=False, needs=None, disk="fresh", net=None, tablet=False):
     def deco(fn):
-        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "disk": disk, "net": net,
+        TESTS.append((name, cmdline, fn, {"uefi": uefi, "needs": needs, "disk": disk, "net": net, "tablet": tablet,
                                           "doc": (fn.__doc__ or "").strip()}))
         return fn
     return deco
@@ -327,7 +370,7 @@ def boot_to_shell(vm, timeout=120):
 def reboot(vm, iso=None):
     """QEMU beenden und mit derselben Platte neu starten (der Aufrufer schließt die neue VM)."""
     vm.stop()
-    nvm = Vm(iso or vm.iso, disk=vm.disk, net=vm.net)
+    nvm = Vm(iso or vm.iso, disk=vm.disk, net=vm.net, tablet=vm.tablet)
     nvm.peer = getattr(vm, "peer", None)
     return nvm
 
@@ -369,6 +412,10 @@ BOOT_PROGRAMS = [
     ("frist", r"beendet +Exit-Code 0"),
     ("frist_negativ", r"abgebrochen recv_for: höchstens einen Tag, und nicht negativ"),
     ("nic_art", r"abgebrochen Handle ist von der falschen Art"),
+    # Etappe 20: Leinwände
+    ("leinwand_ok", r"beendet +Exit-Code 0"),
+    ("leinwand_gross", r"abgebrochen gfx\.new: eine Leinwand hat 1\.\.2048"),
+    ("leinwand_recht", r"abgebrochen Handle hat kein Schreibrecht"),
     # Etappe 18: Marken
     ("marke_ok", r"beendet +Exit-Code 0"),
     ("marke_fremd", r"abgebrochen Handle hat kein Leserecht"),
@@ -436,8 +483,8 @@ def t_shell(vm):
     """Shell-Befehle: hilfe, ls, rechte, zeit, echo, run (mit und ohne Rechte), ende."""
     boot_to_shell(vm)
     vm.pos = len(vm.text())
-    t = vm.line("hilfe")
-    if "run NAME" not in t[-2000:]:
+    t = out(vm, "hilfe")
+    if "run NAME" not in t or "desktop [ende]" not in t:
         raise Failed("hilfe zeigt run nicht")
     before = len(vm.text())
     vm.line("ls")
@@ -2089,10 +2136,187 @@ def t_netz_partner(vm):
     vm.expect_not(r"netz\.vbc abgebrochen|widerhall\.vbc abgebrochen")
 
 
+# ============================================================ Etappe 20: Desktop
+
+def theme():
+    """Maße aus programs/lib/aussehen.vl (der Test folgt dem Aussehen, statt Zahlen zu raten)."""
+    src = open(os.path.join(ROOT, "programs", "lib", "aussehen.vl")).read()
+    val = {}
+    for name in ("RAND", "TITEL", "KNOPF", "HINTERGRUND"):
+        val[name] = int(re.search(r"pub const %s: int = (\w+);" % name, src).group(1), 0)
+    for name in ("TITEL_VORNE", "TITEL_HINTEN"):
+        val[name] = int(re.search(r"const %s: int = (\w+);" % name, src).group(1), 0)
+    return val
+
+
+def pixel(vm, x, y):
+    w, h, d = screendump(vm)
+    o = (y * w + x) * 3
+    return d[o] << 16 | d[o + 1] << 8 | d[o + 2]
+
+
+def open_window(vm, cmd, title):
+    vm.line(cmd)
+    m = vm.expect(r'desktop: Fenster (\d+) "%s" bei (\d+),(\d+) \((\d+) × (\d+)\)' % title, 30)
+    time.sleep(0.5)
+    return tuple(map(int, m.groups()))
+
+
+def close_button(t, x, y, b):
+    kx = x + b - t["KNOPF"] - 4
+    ky = y - t["TITEL"] + (t["TITEL"] - 1 - t["KNOPF"]) // 2
+    return kx + t["KNOPF"] // 2, ky + t["KNOPF"] // 2
+
+
+@test("desktop", "", tablet=True)
+def t_desktop(vm):
+    """Etappe 20: Fenster-Dienst — malen mit der Maus, Fenster ziehen, nach vorn, schließen, desktop ende."""
+    th = theme()
+    boot_to_shell(vm)
+    t = vm.text()
+    for want in ["leinwand: 240 × 96 Pixel, bezahlt aus unserer Bank", "leinwand: 1,5 s oben rechts gezeigt",
+                 "leinwand_kind.vbc abgebrochen: Handle hat kein Schreibrecht",
+                 "leinwand: das Kind wollte ohne Schreibrecht malen — abgebrochen", "Zeiger       virtio-tablet"]:
+        if want not in t:
+            raise Failed("Start: %r fehlt" % want)
+    if "malen: kein Desktop" not in out(vm, "run malen +fenster", timeout=30) and \
+            "+fenster: kein Desktop" not in vm.text():
+        raise Failed("+fenster ohne Desktop")
+    if "desktop: läuft auf 1280 × 800\n" not in out(vm, "desktop", timeout=30):
+        raise Failed("desktop startet nicht")
+    if "läuft schon" not in out(vm, "desktop"):
+        raise Failed("desktop zweimal")
+    time.sleep(0.5)
+    if pixel(vm, 5, 5) != th["HINTERGRUND"]:
+        raise Failed("Hintergrund des Desktops fehlt")
+    i, x, y, b, h = open_window(vm, "run malen +fenster &", "malen")
+    if pixel(vm, x + 10, y + 10) != 0xfaf7f0 or pixel(vm, x + 100, y - th["TITEL"] // 2) != th["TITEL_VORNE"]:
+        raise Failed("das Fenster von malen ist nicht zu sehen")
+    # malen: mit gedrückter linker Taste von (50,50) nach (150,60)
+    vm.mouse(x + 50, y + 50)
+    vm.mouse(x + 50, y + 50, "left", True)
+    vm.mouse(x + 150, y + 60)
+    vm.mouse(x + 150, y + 60, "left", False)
+    time.sleep(0.5)
+    if pixel(vm, x + 100, y + 55) != 0x2a1f3d:
+        raise Failed("der Strich von malen fehlt")
+    # ein zweites Fenster liegt vorne, malen wird inaktiv
+    j, ux, uy, ub, uh = open_window(vm, "run uhr +fenster &", "uhr")
+    time.sleep(1.2)
+    if pixel(vm, x + 100, y - th["TITEL"] // 2) != th["TITEL_HINTEN"]:
+        raise Failed("malen ist nicht inaktiv, obwohl uhr vorne liegt")
+    # Klick auf die Titelleiste von malen holt es nach vorn, Ziehen verschiebt es
+    vm.mouse(x + 30, y - 10)
+    vm.mouse(x + 30, y - 10, "left", True)
+    vm.mouse(x + 330, y + 190)
+    vm.mouse(x + 330, y + 190, "left", False)
+    time.sleep(0.5)
+    nx, ny = x + 300, y + 200
+    if pixel(vm, nx + 100, ny - th["TITEL"] // 2) != th["TITEL_VORNE"] or pixel(vm, nx + 100, ny + 55) != 0x2a1f3d:
+        raise Failed("malen ist nicht verschoben (oder nicht vorne)")
+    if pixel(vm, x + 100, y + 55) == 0x2a1f3d:
+        raise Failed("an der alten Stelle von malen steht noch etwas")
+    # Schließknopf: malen endet selbst
+    cx, cy = close_button(th, nx, ny, b)
+    vm.mouse(cx, cy)
+    vm.mouse(cx, cy, "left", True)
+    vm.mouse(cx, cy, "left", False)
+    vm.expect(r"malen: Fenster geschlossen", 20)
+    vm.expect(r"desktop: Fenster %d geschlossen" % i, 20)
+    # kill auf uhr: seine Bank ist weg, das Fenster verschwindet von selbst
+    vm.line("kill 2")
+    vm.expect(r"desktop: Fenster %d geschlossen" % j, 20)
+    time.sleep(0.5)
+    if pixel(vm, ux + 10, uy + 10) != th["HINTERGRUND"] and pixel(vm, ux + 10, uy + 10) != 0x1d1730:
+        raise Failed("das Fenster von uhr ist nach kill noch da")
+    # Review-Fund: eine Leinwand, die mitten im Zeigen widerrufen wird, darf den Desktop nicht abbrechen lassen
+    t = out(vm, "run widerruf_fenster +fenster", timeout=120)
+    if "der Desktop lebt" not in t:
+        raise Failed("widerruf_fenster: %r" % t[-400:])
+    # Review-Fund: auch während uhr jede Sekunde zeichnet, verschwinden Fenster gestorbener Programme
+    k, ux2, uy2, ub2, uh2 = open_window(vm, "run uhr +fenster &", "uhr")
+    m2, mx, my, mb, mh = open_window(vm, "run malen +fenster &", "malen")
+    vm.line("jobs")
+    jm = re.findall(r"\[(\d+)\] malen", vm.text())
+    vm.line("kill %s" % jm[-1])
+    vm.expect(r"desktop: Fenster %d geschlossen" % m2, 20)
+    jn = re.findall(r"\[(\d+)\] uhr", vm.text())
+    vm.line("kill %s" % jn[-1])
+    vm.expect(r"desktop: Fenster %d geschlossen" % k, 20)
+    # Test-Funde: ein Programm, das flutet, sperrt die anderen nicht aus — und endet ohne Abbruch, wenn
+    # der Desktop währenddessen beendet wird
+    vm.line("run fensterlast +fenster &")
+    vm.expect(r"fensterlast: flutet den Desktop", 30)
+    open_window(vm, "run uhr +fenster &", "uhr")
+    if "Desktop-Zugang" not in out(vm, "rechte") or not re.search(r"Desktop: \d+ von 512 KiB", out(vm, "speicher")):
+        raise Failed("rechte/speicher zeigen den Desktop nicht")
+    if "Desktop beendet" not in out(vm, "desktop ende"):
+        raise Failed("desktop ende")
+    vm.expect(r"fensterlast: der Desktop ist weg — Ende ohne Abbruch", 30)
+    vm.line("echo zurück im Text")
+    check_screen(vm, 2)                 # die Text-Konsole zeigt wieder alles
+    vm.expect_not(NO_CRASH)
+    vm.expect_not(r"desktop\.vbc abgebrochen|malen\.vbc abgebrochen|uhr\.vbc abgebrochen")
+
+
+@test("desktop-ohne-maus", "")
+def t_desktop_ohne_maus(vm):
+    """Etappe 20: ohne Zeiger läuft der Desktop trotzdem; Fenster erscheinen."""
+    th = theme()
+    boot_to_shell(vm)
+    if "desktop: läuft auf 1280 × 800 (ohne Maus)" not in out(vm, "desktop", timeout=30):
+        raise Failed("desktop ohne Maus")
+    i, x, y, b, h = open_window(vm, "run uhr +fenster &", "uhr")
+    if pixel(vm, x + b // 2, y - th["TITEL"] // 2) != th["TITEL_VORNE"]:
+        raise Failed("das Fenster von uhr fehlt")
+    vm.line("desktop ende")
+    vm.line("jobs")
+    vm.expect_not(NO_CRASH)
+
+
+@test("welt-desktop", "", tablet=True)
+def t_welt_desktop(vm):
+    """Etappe 20: sichern + Neustart — der Desktop und malen zeichnen neu (Pixel werden nicht gesichert)."""
+    th = theme()
+    boot_to_shell(vm)
+    vm.line("desktop")
+    i, x, y, b, h = open_window(vm, "run malen +fenster &", "malen")
+    vm.mouse(x + 20, y + 20)
+    vm.mouse(x + 20, y + 20, "left", True)
+    vm.mouse(x + 120, y + 20)
+    vm.mouse(x + 120, y + 20, "left", False)
+    time.sleep(0.5)
+    if pixel(vm, x + 70, y + 20) != 0x2a1f3d:
+        raise Failed("vor dem Sichern: kein Strich")
+    if not re.search(r"gesichert: Sicherung Nr\. \d+\n", vm.line("sichern")):
+        raise Failed("sichern ging nicht")
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"Welt aus Sicherung Nr\. \d+ wiederhergestellt", 120)
+        time.sleep(2)
+        if pixel(vm2, x + 100, y - th["TITEL"] // 2) != th["TITEL_VORNE"]:
+            raise Failed("nach dem Neustart: der Desktop hat nicht neu gezeichnet")
+        if pixel(vm2, x + 70, y + 20) != 0x2a1f3d:
+            raise Failed("nach dem Neustart: malen hat sein Bild nicht wieder hineinkopiert")
+        vm2.send("\r")
+        vm2.expect(r"void> ", 30)
+        vm2.mouse(x + 20, y + 60)       # die Maus geht weiter
+        vm2.mouse(x + 20, y + 60, "left", True)
+        vm2.mouse(x + 120, y + 60)
+        vm2.mouse(x + 120, y + 60, "left", False)
+        time.sleep(0.5)
+        if pixel(vm2, x + 70, y + 60) != 0x2a1f3d:
+            raise Failed("nach dem Neustart: malen bekommt keine Maus mehr")
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
+
+
 def run_one(entry, isos, verbose):
     name, cmdline, fn, opt = entry
     peer = EthPeer() if opt["net"] == "dgram" else None
-    vm = Vm(isos[cmdline], uefi=opt["uefi"], disk=opt["disk"], net=("dgram", peer) if peer else opt["net"])
+    vm = Vm(isos[cmdline], uefi=opt["uefi"], disk=opt["disk"], net=("dgram", peer) if peer else opt["net"],
+            tablet=opt["tablet"])
     vm.peer = peer
     t0 = time.time()
     try:

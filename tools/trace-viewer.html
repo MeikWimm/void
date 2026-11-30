@@ -547,6 +547,24 @@ const VIEWS = {
           .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
       ...VIEWS.tasks()];
   },
+  gfx: () => {
+    const g = TRACE.gfx;
+    return [$("h3", {}, "Grafik: Leinwände, Bildschirm, Zeiger"),
+      g ? stats([["Bildschirm", g.screen ? g.width + " × " + g.height : "keiner"], ["Leinwände angelegt", fmt(g.canvases)],
+                 ["leben noch", fmt(g.alive)], ["gefüllt", fmt(g.fills)], ["Texte", fmt(g.texts)], ["Pixel kopiert (blit)", fmt(g.blits)],
+                 ["gezeigt (gfx.draw)", fmt(g.draws)], ["auf den Bildschirm", fmt(g.shows)], ["übernommen", fmt(g.takes)],
+                 ["Zeiger", g.mouse ? "virtio-tablet" : "keiner"], ["Zeiger-Ereignisse", fmt(g.mouse_events)]])
+        : $("p", { class: "dim" }, "keine Zahlen im Trace"),
+      $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "was passiert")),
+        ...[["l = canvas(b, h)", "neue Leinwand, bezahlt aus der eigenen Bank (leer: Bank voll)"],
+            ["fill(l, x, y, b, h, farbe), blit(...), draw_text(...)", "auf die Leinwand zeichnen (Schreibrecht); alles am Rand abgeschnitten"],
+            ["screen_take(s)", "den Bildschirm übernehmen: die Text-Konsole hält an, bis man ihn zurückgibt oder endet"],
+            ["screen_draw(s, l, x, y, sx, sy, b, h)", "Ausschnitt einer Leinwand in den Rückpuffer (Leserecht auf die Leinwand)"],
+            ["screen_show(s, x, y, b, h)", "Rechteck des Rückpuffers auf den echten Bildschirm"],
+            ["mouse_recv(z, puffer, max)", "nächstes Zeiger-Ereignis: x, y, Tasten, Rad (wartet nie)"]]
+          .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
+      ...VIEWS.tasks()];
+  },
   hlist: () => {
     const h = TRACE.hlist;
     return [$("h3", {}, "Handle-Listen"),

@@ -25,10 +25,9 @@ static int          intr_owner;     // ID des Tasks, der gebunden hat
 
 static struct event_stats st;
 
-/* Alle Geräte-Quellen, in fester Reihenfolge (so stehen sie auch in der Sicherung). Bisher nur die
-   Netzkarte (Etappe 19); weitere Geräte reihen sich hier ein. */
-extern struct ev_source nic_source;
-static struct ev_source *const sources[] = { &nic_source };
+/* Etappe 20: alle Geräte-Quellen, in fester Reihenfolge (so stehen sie auch in der Sicherung) */
+extern struct ev_source nic_source, mouse_source, screen_source;
+static struct ev_source *const sources[] = { &nic_source, &mouse_source, &screen_source };
 #define NSOURCES (sizeof sources / sizeof sources[0])
 
 static struct ev_source *source_of(enum kobj_type type) {
@@ -186,7 +185,7 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
         }
     }
     if (src->obj->type != KOBJ_TASK && src->obj->type != KOBJ_INTERRUPT && source_of(src->obj->type) == NULL) {
-        return "notify: dieses Objekt meldet keine Ereignisse (nur Task, Unterbrechung, Netzkarte)";
+        return "notify: dieses Objekt meldet keine Ereignisse (nur Task, Unterbrechung, Netzkarte, Zeiger, Bildschirm)";
     }
     if (src->obj->type == KOBJ_TASK && (src->rights & CAP_R_WRITE) == 0) {
         // Wie kill: wer das Ende eines Tasks bestellt, ersetzt eine frühere Bestellung — das darf

@@ -88,7 +88,7 @@ Immediates folgen direkt dem Opcode.
 | `0x72` | `cap.restrict` | | `[h, i Maske] → [h']` neues Handle, Rechte = alt UND Maske |
 | `0x73` | `cap.drop` | | `[h] → []` Handle schließen (das leere Handle: nichts zu tun) |
 | `0x74` | `cap.rights` | | `[h] → [i]` Rechte (Bits: 1 lesen, 2 schreiben, 4 weitergeben; leeres oder widerrufenes Handle: 0) |
-| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank, 14 Netzkarte; widerrufen: 0) |
+| `0x75` | `cap.type` | | `[h] → [i]` Objekttyp (0 leer, 1 Konsole, 2 Uhr, 3 Katalog, 4 Programm, 5 Task, 6 Kanal, 7 Unterbrechung, 8 Taskliste, 9 Widerrufer, 10 Platte, 11 Sicherung, 12 Handle-Liste, 13 Speicherbank, 14 Netzkarte, 15 Leinwand, 16 Bildschirm, 17 Zeiger; widerrufen: 0) |
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
@@ -105,6 +105,8 @@ Immediates folgen direkt dem Opcode.
 | `0x86` | `task.spawnb` | u8 n | `[Bank, Programm, h × n] → [Task]` wie `task.spawn`, aber der neue Task bezahlt aus dieser Bank (Schreibrecht; das leere Handle: die eigene) |
 | `0x87` | `chan.trysend` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` wie `chan.send`, wartet aber nie: -2 = Schlange voll; ein widerrufenes Sendeende liefert -1 (statt Abbruch), widerrufene Handles reisen als Grabstein mit (Etappe 18) |
 | `0x88` | `chan.owns` | | `[h, h Empfangsende] → [i]` 1, wenn h ein Sendeende des Kanals hinter dem Empfangsende ist (Leserecht auf das Empfangsende); leer oder widerrufen: 0 — damit erkennt ein Dienst, ob man ihm seinen eigenen Kanal unterschiebt (Etappe 19) |
+| `0x89` | `gfx.new` | | `[i Breite, i Höhe] → [h]` neue Leinwand (1..2048 × 1..2048, höchstens 2 Mio. Pixel; sonst Abbruch), bezahlt aus der eigenen Bank — das leere Handle, wenn sie voll ist (`err.text`) — Etappe 20 |
+| `0x8A` | `gfx.draw` | | `[h Bildschirm, h Leinwand, i x, i y, i sx, i sy, i b, i h] → []` Ausschnitt (sx, sy, b, h) der Leinwand an (x, y) in den Rückpuffer des Bildschirms, abgeschnitten am Clip-Rechteck; ihre durchsichtige Farbe bleibt weg (Schreibrecht auf den Bildschirm, Leserecht auf die Leinwand); nur für den Besitzer des Bildschirms, eine widerrufene Leinwand wird übergangen (kein Abbruch) — Etappe 20 |
 | `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn, ein widerrufenes legt einen Grabstein ab (seit Etappe 18) |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
@@ -162,6 +164,19 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Netzkarte | 1 | `recv` | Adresse, max | kopierte Bytes des ältesten empfangenen Ethernet-Rahmens (höchstens max, höchstens 1514, Rest abgeschnitten); 0 = keiner da; max < 14: Abbruch. Wartet nie (Leserecht) |
 | Netzkarte | 2 | `send` | Adresse, Länge | 0 = unterwegs; -1 = Länge nicht 14..1514; -2 = alle 16 Sendepuffer belegt. Wartet nie; kürzer als 60 Bytes füllt der Treiber mit Nullen auf (Schreibrecht) |
 | Netzkarte | 3 | `count` | i | Zähler: 0 empfangene, 1 gesendete Rahmen, 2 abgewiesen (voll), 3 kaputt empfangen, 4 Interrupts; sonst -1 (Leserecht) |
+| Leinwand | 0, 1 | `width`, `height` | – | Größe in Pixeln; braucht kein Recht — Etappe 20 |
+| Leinwand | 2 | `fill` | x, y, b, h, Farbe | 0; Rechteck füllen (0xRRGGBB), am Rand abgeschnitten (Schreibrecht) |
+| Leinwand | 3 | `blit` | x, y, b, h, Adresse | 0; b·h Pixel aus dem Programmspeicher, je 8 Bytes (unten 0xRRGGBB) — so passt ein VL-Feld `[n]int` (Schreibrecht) |
+| Leinwand | 4 | `text` | x, y, Adresse, Länge, Vordergrund, Hintergrund | Breite in Pixeln; UTF-8 in der Kernel-Schrift (8 × 16, bis U+00FF), Hintergrund -1 = durchsichtig (Schreibrecht) |
+| Leinwand | 5 | `key` | Farbe | 0; diese Farbe ist beim Zeigen durchsichtig (-1: keine) (Schreibrecht) |
+| Bildschirm | 0, 1 | `width`, `height` | – | Größe in Pixeln — Etappe 20 |
+| Bildschirm | 2 | `take` | – | 0: übernommen, die Text-Konsole hält an; -1: gehört einem anderen lebenden Task (oder ohne Scheduler) (Schreibrecht) |
+| Bildschirm | 3 | `release` | – | 0: zurückgegeben, die Konsole zeigt wieder ihren Text; -1: gehörte einem nicht (Schreibrecht) |
+| Bildschirm | 4 | `clip` | x, y, b, h | 0; alles Weitere (fill, text, gfx.draw) nur in diesem Rechteck; `take` setzt es auf den ganzen Schirm zurück (Schreibrecht) |
+| Bildschirm | 5, 6 | `fill`, `text` | wie bei der Leinwand | in den Rückpuffer (Schreibrecht). clip, fill, text und show nur für den Besitzer, sonst -1; ein Bildschirm aus einer Sicherung ohne Framebuffer liefert für alles -1 |
+| Bildschirm | 7 | `show` | x, y, b, h | 0: dieses Rechteck des Rückpuffers ist jetzt auf dem Bildschirm; -1: nicht übernommen (Schreibrecht) |
+| Zeiger | 0 | `recv` | Adresse, max | 32: ältestes Ereignis als x, y, Tasten (Bit 0 links, 1 rechts, 2 Mitte), Rad — je 8 Bytes; 0 = keins. max < 32: Abbruch. Wartet nie (Leserecht) — Etappe 20 |
+| Zeiger | 1 | `present` | – | 1 = es gibt ein Gerät |
 | Handle-Liste | 0 | `len` | – | Anzahl Plätze; braucht kein Recht |
 | Handle-Liste | callh 0 | `get` | i | Kopie des Handles in Platz i in der eigenen Tabelle (Leserecht; leerer Platz: das leere Handle, widerrufener: ein Grabstein); Platz außerhalb oder Tabelle voll: Abbruch |
 | Platte | callh 0 | `slice` | erster, Anzahl | Handle auf einen Ausschnitt: dessen Sektor 0 ist Sektor `erster`; gleiche Rechte, gleiche Widerrufer; ragt er hinaus: Abbruch |
@@ -197,10 +212,19 @@ schon im Kanal wartet. Wer sie bekommt, holt mit `recv` (op 1) alle Rahmen ab, b
 danach neue, gibt es die nächste Nachricht. Ein Kanal, an den die Netzkarte gebunden ist, gilt für die
 Verklemmungs-Suche als "von außen weckbar" (wie die Strg+C-Bindung), ebenso jeder `recv_for`.
 
-**Kontingent pro Marke**: über Sendeenden mit derselben Marke dürfen höchstens 4 der 8 Plätze einer
-Schlange belegt sein; ist das erreicht, wartet `chan.send` (bzw. `chan.trysend` liefert -2), auch wenn
-noch Plätze frei sind. So kann ein Auftraggeber, der einen Dienst flutet, die anderen nicht aussperren.
-Sendeenden ohne Marke und Kernel-Nachrichten zählen nicht mit.
+**Kontingent pro Marke** (Etappe 20): über Sendeenden mit derselben Marke dürfen höchstens 4 der 8
+Plätze einer Schlange belegt sein; ist das erreicht, wartet `chan.send` (bzw. `chan.trysend` liefert -2),
+auch wenn noch Plätze frei sind. So kann ein Auftraggeber, der einen Dienst flutet, die anderen nicht
+aussperren. Sendeenden ohne Marke und Kernel-Nachrichten zählen nicht mit.
+
+**Grafik** (Etappe 20): Leinwände (Typ 15) sind Pixelflächen im Kernel, bezahlt aus der Bank ihres
+Erzeugers (b·h·4 Bytes); ihre Pixel werden NICHT gesichert — nach dem Laden sind sie leer, und der
+Bildschirm meldet über `ev.bind` "neu zeichnen". Den Bildschirm (Typ 16) und den Zeiger (Typ 17,
+virtio-tablet) hat nur die erste Shell (Platz 9 und 10); sie gibt sie dem Fenster-Dienst. Wer den
+Bildschirm übernimmt (`take`), zeichnet in einen Rückpuffer und bringt Rechtecke mit `show` auf den
+Schirm; die Konsole schreibt solange nur ins Schattenbild und seriell. Endet der Besitzer (oder bei einer
+Panic), zeigt sie wieder alles. Der Zeiger fasst reine Bewegungen zusammen, Tastenwechsel nie; er
+meldet sich wie die Netzkarte über `ev.bind`.
 
 **Netzkarte** (Etappe 19, Typ 14): Der Kernel kennt nur Ethernet-Rahmen — keine Adressen, Ports oder
 Sockets. Der Treiber (virtio-net, `kernel/src/virtio_net.c`) hält 32 Empfangs- und 16 Sendepuffer;
