@@ -155,12 +155,15 @@ disk-reset:
 # --- Starten ----------------------------------------------------------------
 
 run: $(ISO) $(DISK)
+	@sh tools/plattenhinweis.sh $(DISK)
 	$(QEMU) $(QEMU_FLAGS)
 
 run-uefi: $(ISO) $(DISK)
+	@sh tools/plattenhinweis.sh $(DISK)
 	$(QEMU) $(QEMU_FLAGS) -drive if=pflash,unit=0,format=raw,file=$(OVMF),readonly=on
 
 run-headless: $(ISO) $(DISK)
+	@sh tools/plattenhinweis.sh $(DISK)
 	$(QEMU) $(QEMU_FLAGS) -display none
 
 debug: $(ISO) $(DISK)
