@@ -81,7 +81,8 @@ class Vm:
     """Ein laufendes void in QEMU. COM1 = stdin/stdout, COM2 = Datei, Monitor = Unix-Socket."""
 
     def __init__(self, iso, uefi=False, mem="256M", disk="fresh", net=None):
-        """disk: "fresh" = neue, leere 8-MiB-Platte; None = keine; sonst Pfad eines Abbilds.
+        """disk: "fresh" = neue, leere 64-MiB-Platte (wie make run); "fresh8" = die alte 8-MiB-Platte (für Tests,
+        die mit ihrer Aufteilung rechnen); None = keine; sonst Pfad eines Abbilds.
         net (Etappe 19): None = keine Netzkarte; "user" = QEMUs eingebautes Netz (Gateway 10.0.2.2),
         UDP-Port self.udp_port des Rechners -> Port 7 im Gast; ("dgram", peer) = die Rahmen gehen als
         UDP-Pakete an einen Partner im Test (peer: ein Peer-Objekt, siehe EthPeer)."""
@@ -98,17 +99,17 @@ class Vm:
             cmd += ["-drive", "if=pflash,unit=0,format=raw,file=%s,readonly=on" % OVMF]
         # Etappe 14: Platte (virtio-blk, nur die moderne Schnittstelle)
         self.disk = None
-        if disk == "fresh":
+        if disk in ("fresh", "fresh8"):
             self.disk = os.path.join(self.tmp, "disk.img")
             with open(self.disk, "wb") as f:
-                f.truncate(8 << 20)
+                f.truncate((8 if disk == "fresh8" else 64) << 20)
         elif disk is not None:
             self.disk = disk
         readonly = disk == "readonly"
         if readonly:
             self.disk = os.path.join(self.tmp, "disk.img")
             with open(self.disk, "wb") as f:
-                f.truncate(8 << 20)
+                f.truncate(64 << 20)
         if self.disk is not None:
             cmd += ["-drive", "file=%s,if=none,format=raw,id=platte%s" % (self.disk, ",readonly=on" if readonly else ""),
                     "-device", "virtio-blk-pci,drive=platte,disable-legacy=on"]
@@ -1116,7 +1117,7 @@ def t_uefi(vm):
     boot_to_shell(vm)
     vm.expect_not(NO_CRASH)
     # Etappe 14: OVMF legt die BARs anders (oft über 4 GiB) — die Platte muss trotzdem gehen
-    if not re.search(r"Platte 0 +virtio-blk, 8 MiB .*MSI-X", vm.text()):
+    if not re.search(r"Platte 0 +virtio-blk, 64 MiB .*MSI-X", vm.text()):
         raise Failed("virtio-blk unter UEFI nicht in Betrieb")
     if "platte_kind endete mit Exit-Code 0" not in vm.text():
         raise Failed("Platten-Vorführung unter UEFI gescheitert")
@@ -1130,7 +1131,7 @@ def disk_bytes(vm, sector, n=512):
         return f.read(n)
 
 
-@test("platte", "")
+@test("platte", "", disk="fresh8")
 def t_platte(vm):
     """Etappe 14: virtio-blk + Vorführung beim Start, notiz schreibt, ein Neustart liest es wieder."""
     boot_to_shell(vm)
@@ -1376,7 +1377,7 @@ def t_welt_platte(vm):
         vm2.close()
 
 
-@test("welt-kaputt", "")
+@test("welt-kaputt", "", disk="fresh8")
 def t_welt_kaputt(vm):
     """Etappe 15: die neueste Sicherung ist beschädigt -> die ältere wird geladen; fresh=1 lädt keine."""
     boot_to_shell(vm)
@@ -1455,7 +1456,7 @@ def patch_checkpoint(path, area_sector, offset, xor):
         f.write(body)
 
 
-@test("welt-unsinn", "")
+@test("welt-unsinn", "", disk="fresh8")
 def t_welt_unsinn(vm):
     """Etappe 15: Inhalt mit gültiger Prüfsumme, aber verfälscht — laden oder ablehnen, nie abstürzen."""
     boot_to_shell(vm)
@@ -1489,7 +1490,7 @@ def t_welt_unsinn(vm):
         raise Failed("keine der Verfälschungen wurde bemerkt")
 
 
-@test("welt-groesse", "")
+@test("welt-groesse", "", disk="fresh8")
 def t_welt_groesse(vm):
     """Etappe 15: Platte zwischen zwei Starts vergrößert — die Aufteilung stimmt nicht mehr: frisch starten."""
     boot_to_shell(vm)
@@ -1516,7 +1517,7 @@ def t_platte_nurlesen(vm):
     """Etappe 14: schreibgeschützte Platte — die Shell bekommt sie nur zum Lesen, nichts bricht ab."""
     boot_to_shell(vm)
     t = vm.text()
-    if not re.search(r"Platte 0 +virtio-blk, 8 MiB .*schreibgeschützt", t):
+    if not re.search(r"Platte 0 +virtio-blk, 64 MiB .*schreibgeschützt", t):
         raise Failed("schreibgeschützt wird nicht gemeldet")
     if "platte: die Platte ist schreibgeschützt" not in t:
         raise Failed("Vorführung beim Start merkt den Schreibschutz nicht")
