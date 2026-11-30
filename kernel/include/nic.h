@@ -35,13 +35,7 @@ struct kobj *nic_object(void);          // das Objekt, auch ohne Gerät (Sicheru
 const char *nic_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
                      uint64_t *out);
 
-/* notify (event.c): Bindung übernehmen (die Verweise in ref gehen über) */
-void        nic_bind(struct vm_task *t, struct cap_ref *ref, uint64_t tag);
-/* Vom Scheduler bei jeder Runde: Rahmen da und niemand benachrichtigt? Dann jetzt. */
-void        nic_tick(void);
-bool        nic_event_due(void);        // würde nic_tick jetzt eine Nachricht schicken? (nicht schlafen)
-bool        nic_external(const struct kobj *rx);    // ist dieser Kanal an die Netzkarte gebunden?
-uint32_t    nic_revoke_sweep(const struct cap_cut *w, struct cap_drops *d);
+/* notify: die Bindung ist eine Ereignisquelle (event.h, nic_source) */
 
 struct nic_info {
     bool     bound;                     // hört jemand zu?
@@ -49,11 +43,3 @@ struct nic_info {
     uint64_t events;                    // so viele Nachrichten hat der Kernel geschickt
 };
 const struct nic_info *nic_info(void);
-
-/* Etappe 15: die Bindung sichern und laden (wie die Strg+C-Bindung) */
-struct ckpt_w;
-struct ckpt_r;
-void nic_ckpt_collect(struct ckpt_w *w);
-void nic_ckpt_save(struct ckpt_w *w);
-void nic_ckpt_load(struct ckpt_r *r);
-void nic_ckpt_end(bool ok);

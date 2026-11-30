@@ -13,7 +13,6 @@
 #include "event.h"
 #include "disk.h"
 #include "ckpt.h"
-#include "nic.h"
 
 #define SLICE_BUDGET 200000     // höchstens so viele Anweisungen am Stück (zusätzlich zum Timer)
 
@@ -864,7 +863,7 @@ void sched_run(int first) {
             ckpt_world_end();       // Etappe 15: die Welt ist zu Ende — der nächste Start beginnt frisch
         }
         ckpt_tick();                // Etappe 15: Sicherung fällig (Zeit um oder erbeten)? Jetzt ist die Welt stimmig
-        nic_tick();                 // Etappe 19: Rahmen angekommen? Dem Zuhörer eine Nachricht schicken
+        event_tick();               // Etappe 19: Rahmen angekommen (oder sonst ein Gerät)? Dem Zuhörer eine Nachricht
         bool any = false;
         // Blockierte prüfen: ist ihre Bedingung erfüllt?
         for (int i = 0; i < MAX_TASKS; i++) {
@@ -919,7 +918,7 @@ void sched_run(int first) {
                 disk_ready = tasks[i].state == TASK_BLOCKED && tasks[i].vm->block == BLOCK_DISK &&
                              disk_wakeable(tasks[i].vm);
             }
-            if (disk_ready || nic_event_due()) {     // Etappe 19: ebenso ein Rahmen, der eben ankam
+            if (disk_ready || event_due()) {     // Etappe 19: ebenso ein Rahmen, der eben ankam
                 __asm__ volatile ("sti");
             } else if (!key_wanted || !input_available()) {
                 __asm__ volatile ("sti; hlt");

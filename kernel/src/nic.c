@@ -10,9 +10,8 @@
 
 static struct kobj nic_obj = { .type = KOBJ_NIC, .refs = 1, .name = "Netzkarte" };
 
-/* Die notify-Bindung: Sendeende + die Widerrufer von Netzkarte und Sendeende */
-static struct cap_ref  bind;
-static uint64_t        bind_tag;
+/* Die notify-Bindung ist eine allgemeine Ereignisquelle (event.h) */
+struct ev_source nic_source = { .type = KOBJ_NIC, .what = "Netzkarte: Rahmen da", .ready = net_pending };
 static struct nic_info info;
 
 struct kobj *kobj_nic(void) {
@@ -23,10 +22,10 @@ struct kobj *nic_object(void) {
     return &nic_obj;
 }
 
-static bool bound(void);
-
 const struct nic_info *nic_info(void) {
-    info.bound = bound();           // (löst eine Bindung, deren Empfänger weg ist — z. B. die Vorführung)
+    info.bound = event_source_bound(&nic_source);  // (löst eine Bindung, deren Empfänger weg ist — die Vorführung)
+    info.owner = nic_source.owner;
+    info.events = nic_source.events;
     return &info;
 }
 
@@ -74,94 +73,4 @@ const char *nic_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const u
         return NULL;
     }
     return "Netzkarte kennt diese Operation nicht";
-}
-
-void nic_bind(struct vm_task *t, struct cap_ref *ref, uint64_t tag) {
-    struct cap_ref old = bind;
-    bind = *ref;
-    *ref = (struct cap_ref){ 0 };
-    cap_ref_release(&old);
-    bind_tag = tag;
-    info.owner = t->owner ? ((struct task *)t->owner)->id : 0;
-    TRACE(TC_DEV, "Netzkarte: empfangene Rahmen melden sich ab jetzt als Nachricht bei Task %lu (Marke %lu)",
-          (uint64_t)info.owner, tag);
-}
-
-/* Lebt die Bindung noch? Sonst lösen (der Zuhörer ist weg). */
-static bool bound(void) {
-    if (bind.obj == NULL) {
-        return false;
-    }
-    if (!chan_kernel_alive(bind.obj)) {
-        cap_ref_release(&bind);
-        return false;
-    }
-    return true;
-}
-
-bool nic_event_due(void) {
-    // Nur EINE Nachricht unterwegs: wartet schon eine (oder ist sie gerade zurückgehalten), reicht das —
-    // der Zuhörer holt beim Abarbeiten alle Rahmen ab, bis recv 0 liefert
-    // Hält der Kanal schon 32 Kernel-Nachrichten zurück, ginge diese verloren — dann nicht jedes Mal
-    // neu versuchen (sonst schliefe der Scheduler nie, Review-Fund), sondern warten, bis er abholt
-    return net_pending() && bound() && !chan_kernel_has(bind.obj, bind_tag) && !chan_kernel_full(bind.obj);
-}
-
-void nic_tick(void) {
-    if (!nic_event_due()) {
-        return;
-    }
-    info.events++;
-    if (info.events <= 4) {             // nicht jedes Mal: der Trace soll nicht volllaufen
-        TRACE(TC_DEV, "Netzkarte: Rahmen da — Nachricht (Marke %lu) an den gebundenen Kanal", bind_tag);
-    }
-    kobj_get(bind.obj);
-    event_post(bind.obj, bind_tag);
-}
-
-bool nic_external(const struct kobj *rx) {
-    return bind.obj != NULL && chan_same(bind.obj, rx);
-}
-
-uint32_t nic_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
-    return cap_ref_cut(&bind, w, d) ? 1 : 0;
-}
-
-/* ===== Etappe 15: die Bindung sichern und laden ============================= */
-
-void nic_ckpt_collect(struct ckpt_w *w) {
-    ckpt_collect_ref(w, &bind);
-}
-
-void nic_ckpt_save(struct ckpt_w *w) {
-    ckpt_wref(w, &bind);
-    ckpt_w64(w, bind_tag);
-    ckpt_w32(w, (uint32_t)info.owner);
-}
-
-static struct cap_ref pending_ref;
-static uint64_t       pending_tag;
-static int            pending_owner;
-
-void nic_ckpt_load(struct ckpt_r *r) {
-    ckpt_rref(r, &pending_ref);
-    pending_tag = ckpt_r64(r);
-    pending_owner = (int)ckpt_r32(r);
-    if (pending_ref.obj != NULL && !chan_is_tx(pending_ref.obj)) {
-        ckpt_fail(r, "Bindung der Netzkarte zeigt nicht auf ein Sendeende");
-    }
-}
-
-/* Erst wenn die ganze Welt geladen ist, gilt die Bindung. Rahmen, die vor der Sicherung unterwegs
-   waren, sind verloren — wie bei jedem Netz: wer zuverlässig will, wiederholt. */
-void nic_ckpt_end(bool ok) {
-    if (!ok) {
-        cap_ref_release(&pending_ref);
-        return;
-    }
-    cap_ref_release(&bind);
-    bind = pending_ref;
-    pending_ref = (struct cap_ref){ 0 };
-    bind_tag = pending_tag;
-    info.owner = pending_owner;
 }

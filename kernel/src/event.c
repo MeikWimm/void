@@ -1,7 +1,7 @@
 #include "event.h"
 #include "ckpt.h"
 #include "chan.h"
-#include "nic.h"
+#include "kstring.h"
 #include "task.h"
 #include "trace.h"
 
@@ -24,6 +24,68 @@ static uint64_t     intr_tag;
 static int          intr_owner;     // ID des Tasks, der gebunden hat
 
 static struct event_stats st;
+
+/* Alle Geräte-Quellen, in fester Reihenfolge (so stehen sie auch in der Sicherung). Bisher nur die
+   Netzkarte (Etappe 19); weitere Geräte reihen sich hier ein. */
+extern struct ev_source nic_source;
+static struct ev_source *const sources[] = { &nic_source };
+#define NSOURCES (sizeof sources / sizeof sources[0])
+
+static struct ev_source *source_of(enum kobj_type type) {
+    for (size_t i = 0; i < NSOURCES; i++) {
+        if (sources[i]->type == type) {
+            return sources[i];
+        }
+    }
+    return NULL;
+}
+
+bool event_source_bound(struct ev_source *s) {
+    if (s->bind.obj == NULL) {
+        return false;
+    }
+    if (!chan_kernel_alive(s->bind.obj)) {
+        cap_ref_release(&s->bind);      // der Zuhörer ist weg
+        return false;
+    }
+    return true;
+}
+
+static bool source_due(struct ev_source *s) {
+    // Nur EINE Nachricht unterwegs: wartet schon eine (oder ist sie zurückgehalten), reicht das. Hält der
+    // Kanal schon 32 Kernel-Nachrichten zurück, ginge sie verloren — dann warten, bis er abholt (sonst
+    // schliefe der Scheduler nie, Review-Fund aus Etappe 19)
+    return s->ready() && event_source_bound(s) && !chan_kernel_has(s->bind.obj, s->tag) &&
+           !chan_kernel_full(s->bind.obj);
+}
+
+bool event_due(void) {
+    for (size_t i = 0; i < NSOURCES; i++) {
+        if (source_due(sources[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void event_tick(void) {
+    for (size_t i = 0; i < NSOURCES; i++) {
+        struct ev_source *s = sources[i];
+        if (!source_due(s)) {
+            continue;
+        }
+        s->events++;
+        if (s->events <= 4) {           // nicht jedes Mal: der Trace soll nicht volllaufen
+            TRACE(TC_DEV, "Gerät (Typ %lu): etwas abzuholen — Nachricht (Marke %lu) an den gebundenen Kanal",
+                  (uint64_t)s->type, s->tag);
+        }
+        kobj_get(s->bind.obj);
+        event_post(s->bind.obj, s->tag);
+        if (s->posted != NULL) {
+            s->posted();
+        }
+    }
+}
 
 void event_post(struct kobj *tx, uint64_t tag) {
     st.posted++;
@@ -63,7 +125,15 @@ bool event_interrupt(void) {
 }
 
 bool event_external(const struct kobj *rx) {
-    return (intr_tx != NULL && chan_same(intr_tx, rx)) || nic_external(rx);     // Etappe 19: auch die Netzkarte
+    if (intr_tx != NULL && chan_same(intr_tx, rx)) {
+        return true;
+    }
+    for (size_t i = 0; i < NSOURCES; i++) {     // Etappe 19/20: auch Netzkarte, Zeiger, Bildschirm
+        if (sources[i]->bind.obj != NULL && chan_same(sources[i]->bind.obj, rx)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void event_post_ref(struct cap_ref *r, uint64_t tag) {
@@ -75,7 +145,10 @@ void event_post_ref(struct cap_ref *r, uint64_t tag) {
 }
 
 uint32_t event_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {
-    uint32_t n = nic_revoke_sweep(w, d);    // Etappe 19: die Bindung der Netzkarte
+    uint32_t n = 0;
+    for (size_t i = 0; i < NSOURCES; i++) {
+        n += cap_ref_cut(&sources[i]->bind, w, d) ? 1 : 0;      // Etappe 19/20: die Geräte-Bindungen
+    }
     if (cap_ref_cut(&intr, w, d)) {
         st.listening = false;               // Strg+C ist wieder ein Zeichen
         n++;
@@ -112,8 +185,8 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
             via[nvia++] = e->via[i];
         }
     }
-    if (src->obj->type != KOBJ_TASK && src->obj->type != KOBJ_INTERRUPT && src->obj->type != KOBJ_NIC) {
-        return "notify: dieses Objekt meldet keine Ereignisse (nur Task, Unterbrechung und Netzkarte)";
+    if (src->obj->type != KOBJ_TASK && src->obj->type != KOBJ_INTERRUPT && source_of(src->obj->type) == NULL) {
+        return "notify: dieses Objekt meldet keine Ereignisse (nur Task, Unterbrechung, Netzkarte)";
     }
     if (src->obj->type == KOBJ_TASK && (src->rights & CAP_R_WRITE) == 0) {
         // Wie kill: wer das Ende eines Tasks bestellt, ersetzt eine frühere Bestellung — das darf
@@ -130,10 +203,7 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
     case KOBJ_TASK:
         task_watch(src->obj, &ref, tag);            // übernimmt die Verweise
         return NULL;
-    case KOBJ_NIC:
-        nic_bind(t, &ref, tag);                     // Etappe 19: empfangene Rahmen (übernimmt die Verweise)
-        return NULL;
-    default: {
+    case KOBJ_INTERRUPT: {
         struct cap_ref old = intr;
         intr = ref;
         cap_ref_release(&old);
@@ -142,6 +212,17 @@ const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t 
         st.listening = true;
         TRACE(TC_VM, "Strg+C geht ab jetzt als Nachricht an Task %lu (Marke %lu)",
               (uint64_t)(t->owner ? ((struct task *)t->owner)->id : 0), tag);
+        return NULL;
+    }
+    default: {                                      // Etappe 19/20: ein Gerät (übernimmt die Verweise)
+        struct ev_source *s = source_of(src->obj->type);
+        struct cap_ref old = s->bind;
+        s->bind = ref;
+        cap_ref_release(&old);
+        s->tag = tag;
+        s->owner = t->owner ? ((struct task *)t->owner)->id : 0;
+        TRACE(TC_DEV, "Gerät (Typ %lu) meldet sich ab jetzt bei Task %lu (Marke %lu)", (uint64_t)src->obj->type,
+              (uint64_t)s->owner, tag);
         return NULL;
     }
     }
@@ -155,14 +236,20 @@ const struct event_stats *event_stats(void) {
 
 void event_ckpt_collect(struct ckpt_w *w) {
     ckpt_collect_ref(w, &intr);
-    nic_ckpt_collect(w);
+    for (size_t i = 0; i < NSOURCES; i++) {
+        ckpt_collect_ref(w, &sources[i]->bind);
+    }
 }
 
 void event_ckpt_save(struct ckpt_w *w) {
     ckpt_wref(w, &intr);
     ckpt_w64(w, intr_tag);
     ckpt_w32(w, (uint32_t)intr_owner);
-    nic_ckpt_save(w);                       // Etappe 19
+    for (size_t i = 0; i < NSOURCES; i++) {     // Etappe 19/20: die Geräte-Bindungen
+        ckpt_wref(w, &sources[i]->bind);
+        ckpt_w64(w, sources[i]->tag);
+        ckpt_w32(w, (uint32_t)sources[i]->owner);
+    }
 }
 
 static struct cap_ref pending_ref;
@@ -176,12 +263,33 @@ void event_ckpt_load(struct ckpt_r *r) {
     if (pending_ref.obj != NULL && !chan_is_tx(pending_ref.obj)) {
         ckpt_fail(r, "Strg+C-Bindung zeigt nicht auf ein Sendeende");
     }
-    nic_ckpt_load(r);                       // Etappe 19
+    for (size_t i = 0; i < NSOURCES; i++) {
+        struct ev_source *s = sources[i];
+        ckpt_rref(r, &s->pending_ref);
+        s->pending_tag = ckpt_r64(r);
+        s->pending_owner = (int)ckpt_r32(r);
+        if (s->pending_ref.obj != NULL && !chan_is_tx(s->pending_ref.obj)) {
+            ckpt_fail(r, "Bindung eines Geräts zeigt nicht auf ein Sendeende");
+        }
+    }
 }
 
 /* Erst wenn die ganze Welt geladen ist, gilt die Bindung (sonst Verweise wieder abgeben) */
 void event_ckpt_end(bool ok) {
-    nic_ckpt_end(ok);
+    // Erst wenn die ganze Welt geladen ist, gelten die Geräte-Bindungen (sonst Verweise wieder abgeben).
+    // Was beim Sichern unterwegs war (Rahmen, Mausbewegungen), ist verloren — die Außenwelt.
+    for (size_t i = 0; i < NSOURCES; i++) {
+        struct ev_source *s = sources[i];
+        if (!ok) {
+            cap_ref_release(&s->pending_ref);
+            continue;
+        }
+        cap_ref_release(&s->bind);
+        s->bind = s->pending_ref;
+        s->pending_ref = (struct cap_ref){ 0 };
+        s->tag = s->pending_tag;
+        s->owner = s->pending_owner;
+    }
     if (!ok) {
         cap_ref_release(&pending_ref);
         return;

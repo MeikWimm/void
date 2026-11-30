@@ -26,6 +26,29 @@
 
 struct kobj *kobj_interrupt(void);
 
+/*
+ * Geräte, die "es gibt etwas abzuholen" melden — bisher die Netzkarte (Rahmen; Etappe 19). Alle gleich: eine Bindung pro Quelle (notify ersetzt
+ * sie), und nur EINE Nachricht unterwegs — der Zuhörer holt alles ab, bis nichts mehr da ist; kommt
+ * danach Neues, gibt es die nächste. Die Quellen stehen fest in event.c (EVENT_SOURCES); jede
+ * definiert ihr struct ev_source selbst.
+ */
+struct ev_source {
+    enum kobj_type type;                // zu welchem Objekttyp (notify(quelle, ...))
+    const char    *what;                // für den Trace: was gemeldet wird
+    bool         (*ready)(void);        // gibt es gerade etwas zu melden?
+    void         (*posted)(void);       // (oder NULL) nach dem Melden — z. B. ein einmaliges Ereignis löschen
+    struct cap_ref bind;                // Sendeende + Widerrufer von Quelle und Sendeende
+    uint64_t       tag;
+    int            owner;               // Task, der gebunden hat
+    uint64_t       events;              // so viele Nachrichten hat der Kernel geschickt
+    struct cap_ref pending_ref;         // beim Laden einer Sicherung, bis die Welt steht
+    uint64_t       pending_tag;
+    int            pending_owner;
+};
+bool event_source_bound(struct ev_source *s);   // gebunden und der Empfänger lebt? (löst sonst)
+void event_tick(void);                          // vom Scheduler: allen Quellen mit Neuem eine Nachricht
+bool event_due(void);                           // würde event_tick jetzt etwas schicken? (dann nicht schlafen)
+
 /* notify: Quelle h (Leserecht; ein Task zusätzlich Schreibrecht) an Sendeende tx (Schreibrecht) binden. */
 const char *event_bind(struct vm_task *t, cap_handle h, cap_handle tx, uint64_t tag);
 
