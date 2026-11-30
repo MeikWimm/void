@@ -109,6 +109,7 @@ struct vm_task {
     uint8_t           u8[4];            // Anfang eines UTF-8-Zeichens, das das letzte write abschnitt
     uint8_t           u8n;
     const struct kobj *inbox_from;      // Empfangsende, von dem die Nachricht kam (nur Vergleich)
+    uint64_t          inbox_badge;      // Etappe 18: Marke des Sendeendes, über das sie kam (badge)
     enum vm_status    status;
     int64_t           exit_code;
     const char       *trap;             // Grund des Abbruchs

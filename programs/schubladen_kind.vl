@@ -1,0 +1,38 @@
+// schubladen_kind — bekommt von schubladen genau eine Schublade, nur zum Lesen (Etappe 18).
+// Handles: 0 Konsole (schreiben), 1 die Schublade "offen" (nur lesen).
+
+import "std.vl";
+import "schublade.vl" as sch;
+
+buf puffer[64];
+var info: sch.Eintrag;
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let s: handle = cap(1);
+    print(con, "  schubladen_kind: in meiner Schublade liegt:");
+    let i: int = 0;
+    while sch.eintrag(s, i, &info) > 0 {
+        print(con, " ");
+        print(con, text(info.name[..info.namelen]));
+        i += 1;
+    }
+    print(con, "\n");
+    let n: int = sch.lesen(s, "plan", puffer[..]);
+    print(con, "  schubladen_kind: plan = ");
+    write_bytes(con, puffer, n);
+    print(con, "\n");
+    let uhr: handle = sch.holen(s, "uhr");
+    print(con, "  schubladen_kind: holen(\"uhr\") -> ");
+    print_int(con, now(uhr) / 1000);
+    print(con, " ms seit dem Start\n");
+    drop(uhr);
+    print(con, "  schubladen_kind: legen(\"plan\", ...) -> ");
+    print(con, sch.fehler(sch.legen(s, "plan", "alles anders")));
+    print(con, "\n  schubladen_kind: schublade(\"neu\") -> ");
+    if is_none(sch.schublade(s, "neu")) {
+        print(con, "leer (nur lesen: nichts anlegen)");
+    }
+    print(con, "\n  schubladen_kind: nach \"geheim\" oder \"gruss\" kann ich nicht einmal fragen — es gibt keinen Weg nach oben\n");
+    return 0;
+}

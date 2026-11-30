@@ -28,7 +28,9 @@ Der Boot-Eintrag **void: Programm echo starten** (`run=echo`) startet ein intera
 Seit Etappe 16 (VL 2.0) hat VL Strukturen, Felder, Ausschnitte und Module — `run strukturen` in
 der Shell zeigt sie, `run bund +katalog` die Handle-Listen. Seit Etappe 17 bezahlt jeder Job aus
 einer eigenen Speicherbank: `run wachsen +bank +speicher=512` wächst, bis sie voll ist, `speicher`
-zeigt, wer wie viel belegt.
+zeigt, wer wie viel belegt. Seit Etappe 18 gibt es statt Dateien die **Ablage**: einen Dienst
+(`programs/ablage.vl`), der Texte und Handles unter Namen in Schubladen aufbewahrt — `leg`, `lies`,
+`ablage` in der Shell, `run notizbuch +schublade` für Programme.
 
 ## Bauen & Starten
 
@@ -93,11 +95,12 @@ QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
 |---|---|
 | `hilfe` | alle Befehle |
 | `ls` | Programme im Katalog |
-| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel); `&` im Hintergrund |
+| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte); `&` im Hintergrund |
 | `jobs`, `kill N` | Hintergrund-Jobs ansehen, beenden (mit allem, was sie gestartet und angelegt haben) |
 | `ps` | alle Tasks im System |
 | `rechte` | welche Handles die Shell selbst hat |
 | `platte`, `sichern`, `speicher` | Plattengröße; die Welt jetzt sichern; was die Speicherbänke belegen |
+| `ablage [PFAD]`, `leg PFAD TEXT`, `lies PFAD`, `weg PFAD` | Etappe 18: was in einer Schublade liegt; Text ablegen (Schubladen auf dem Weg werden angelegt, z. B. `leg briefe/gruss Hallo`); zeigen; entfernen (Schubladen nur leer) |
 | `zeit`, `echo TEXT`, `ende` | Zeit seit dem Start; Text ausgeben; Shell (und Welt) beenden |
 | Strg+C | bricht den Vordergrund-Job ab |
 
@@ -114,6 +117,10 @@ Zum Ausprobieren (Auswahl, `ls` zeigt alle):
 | `run speicher +katalog +bank +speicher=512` | Speicherbänke: zerstört man eine, endet alles daraus |
 | `run wachsen +bank +speicher=512`, `run anbau &` | Speicher wächst, bis die Bank voll ist; `speicher` zeigt es |
 | `run endlos`, dann Strg+C | Strg+C beendet einen Job, der nie wartet |
+| `leg briefe/gruss Hallo`, `ablage briefe`, `lies briefe/gruss` | die Ablage: Texte unter Namen, ohne Dateisystem — überlebt `sichern` + Neustart |
+| `run notizbuch +schublade` (mehrmals) | ein Programm, das sich über die Ablage an frühere Läufe erinnert |
+| `run klingel +schublade=treff &`, dann `run rufer +schublade=treff` | ein Handle unter einem Namen finden — nur in derselben Schublade |
+| `run schubladen +katalog` | Marken, Schubladen nur zum Lesen, entfernte Schubladen |
 
 `make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
 Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
@@ -151,7 +158,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 15 | Persistenz: orthogonal wie EROS — der Kernel sichert die ganze Welt (Tasks, Kanäle, Handles, Widerrufer, Bindungen) alle 30 s und auf `sichern`, abwechselnd in zwei Bereiche mit Prüfsumme; nach dem Neustart läuft alles weiter | ✅ |
 | 16 | VL 2.0: Strukturen, Felder `[N]T` und Ausschnitte `[]T` mit Grenzprüfung, Verweise `&S`, `var`, `for`, `+=`, Texte als Ergebnis, Module mit `pub` und `import … as`, Fehlermeldungen mit Quellzeile und Hinweis; Handle-Listen als Kernel-Objekt (`hlist`, `hput`, `hget`) — die Shell hält ihre Jobs darin | ✅ |
 | 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme wachsen (`mem.grow`, in VL `new [n]T`), bezahlt aus ihrer Speicherbank — auch Kanäle, Listen, Widerrufer, Programme; jeder Job der Shell hat eine eigene (`+speicher=KiB`), zerstört man sie, endet alles daraus | ✅ |
-| 18 | Ablage: ein Dienst als VL-Programm, der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt | |
+| 18 | Ablage: ein Dienst als VL-Programm (`programs/ablage.vl`), der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt. Dazu Marken an Sendeenden (`sender(rx, marke)`, `badge`) und `try_send` | ✅ |
 
 ## Aufbau
 
@@ -162,7 +169,8 @@ kernel/linker.ld    Speicherlayout des Kernels (higher half, 0xffffffff80000000)
 kernel/include/     Header (limine.h ist aus limine-protocol übernommen, 0BSD)
 kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, disk.c Platte als Capability;
                     Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c;
-                    Etappe 16: hlist.c Handle-Listen; Etappe 17: bank.c Speicherbänke)
+                    Etappe 16: hlist.c Handle-Listen; Etappe 17: bank.c Speicherbänke;
+                    Etappe 18: Marken in cap.c/chan.c)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -172,7 +180,7 @@ tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fä
 tools/vbcrun.py     führt Bytecode auf dem Entwicklungsrechner aus (nur Konsole und Uhr) — für make check-vl
 tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
 programs/           void-Programme (VL und Bytecode-Assembler), tests/ = absichtlich fehlerhafte,
-                    lib/ = VL-Bibliotheken (std.vl, text.vl)
+                    lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl); ablage.vl = die Ablage (Etappe 18)
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
 ```
@@ -301,4 +309,20 @@ nachvollziehen oder ändern kann.
 | 17 | Bank voll: das leere Handle (wie Etappe 11), `mem.grow` -1, `new [n]T` ein Ausschnitt der Länge 0 | an einer vollen Bank ist nicht das Programm schuld — es soll es erfahren und entscheiden können |
 | 17 | `new [n]T` gibt nichts einzeln frei; der Speicher gehört dem Task, bis er endet | eine Freiliste wäre ein eigenes kleines Projekt — und die Bank sorgt schon dafür, dass niemand mehr bekommt, als er darf |
 | 17 | Die Wurzel-Bank hat höchstens drei Viertel des freien Speichers beim Start; der Rest bleibt dem Kernel | Treiber, Sicherungen und der Kernel-Heap selbst brauchen auch noch etwas, wenn alle Bänke voll sind |
+| 18 | Schubladen sind Sendeenden mit einer Marke, die der Kernel jeder Nachricht beilegt (`sender(rx, marke)`, `badge(rx)`) | entschieden: wie Badges in seL4 und Start-Schlüssel in KeyKOS — der Dienst erkennt unfälschbar, über welches Handle eine Anfrage kam, mit einem einzigen Kanal. Verworfen: ein Kanal pro Schublade (bräuchte Warten auf viele Kanäle), geheime Zahlen in der Nachricht (erratbar) |
+| 18 | Marken prägt nur, wer das Empfangsende hat (Leserecht); Kopien (`restrict`, Listen, Nachrichten, `spawn`) behalten sie; Kernel-Nachrichten und `sender(rx)` haben Marke 0 | eine Marke ist Teil des Handles, nicht des Objekts — der Kanal bleibt einer, Verklemmungs-Suche und Widerruf ändern sich nicht |
+| 18 | Die Ablage ist ein Programm, kein Kernel-Teil; was sie aufbewahrt, steht in ihren Variablen und einer Handle-Liste | sie muss nichts speichern: die Sicherung der Welt nimmt sie mit. Ein Dateisystem im Kernel bräuchte globale Namen |
+| 18 | Marke = Generation << 10 \| Nummer << 2 \| Rechte; eine entfernte Schublade bekommt beim nächsten Anlegen eine neue Generation | alte Handles auf eine entfernte Schublade dürfen nie in einer neuen landen (dasselbe Prinzip wie die Generation im Handle-Wert) |
+| 18 | Rechte einer Schublade stehen in der Marke, nicht in den Kernel-Rechten des Sendeendes | ein Sendeende hat nur Schreib- und Weitergaberecht — ob man in der Schublade schreiben darf, entscheidet die Ablage; `nur_lesen` prägt eine Marke ohne Schreibrecht, Unter-Schubladen erben sie |
+| 18 | Kein Weg nach oben, keine absoluten Pfade: `schublade(s, name)` geht nur hinunter | wer eine Schublade hat, sieht genau deren Inhalt — wie ein Verzeichnis-Handle in Capsicum/Fuchsia, ohne `..`. Die Shell gibt die Wurzel nie weiter (`+schublade=` ohne Namen ist ein Fehler, Review-Fund) |
+| 18 | „Nur lesen“ gilt für die Schublade, nicht für abgelegte Handles: `holen` liefert ein Handle mit den Rechten, mit denen es hineinkam | wie bei Handle-Listen (Etappe 16). Wer eine Schublade (oder gar eine darüber) in eine Schublade legt, gibt sie jedem, der dort lesen darf — einen Weg nach oben gibt es nur, wenn ihn jemand absichtlich hineinlegt (Review-Fund) |
+| 18 | Die 128 Einträge und 64 Schubladen teilen sich alle; es gibt kein Kontingent pro Schublade | wie die 16 Task-Plätze: ein Job mit einer beschreibbaren Schublade kann die Ablage füllen (dann `VOLL` für alle), bis jemand aufräumt. Kontingente pro Teilbaum wären der nächste Schritt (Review-Fund) |
+| 18 | Texte über 200 Bytes werden in Stücken geschrieben; das erste Stück ersetzt, die weiteren hängen an | nicht atomar: scheitert ein Stück oder schreiben zwei zugleich unter demselben Namen, bleibt ein Teil stehen. Ein Stück hängt nur an, wenn es genau ans Ende passt (Review-Fund) |
+| 18 | Bricht die erste Shell ab, ist auch die Ablage weg | endet der Start-Task, beendet der Kernel alle Tasks und die Welt (Etappe 12/15) — die frische Shell startet eine leere Ablage. Wer das vermeiden wollte, müsste die Wurzel-Schublade im Kernel halten (Review-Fund) |
+| 18 | `try_send` (eigene Anweisung `chan.trysend`): wartet nie (-2 = Schlange voll); ein widerrufenes Ziel liefert -1, widerrufene Anhänge reisen als Grabstein | die Ablage antwortet an Kanäle ihrer Auftraggeber — wer seine Schlange nie leert oder sein Sendeende mitten in der Anfrage widerruft (oder dessen Job endet), darf sie nicht anhalten oder abbrechen |
+| 18 | `hput` mit einem widerrufenen Handle legt einen Grabstein ab, statt abzubrechen | aus demselben Grund: ein Handle, das ein Fremder gibt, kann zwischen Prüfen und Ablegen widerrufen werden |
+| 18 | Jeder Aufruf von `schublade.vl` legt einen eigenen Antwort-Kanal an (die Stücke eines langen Textes teilen ihn); der Auftraggeber schließt sein Sendeende sofort | stirbt die Ablage, liefert `recv` -1 statt ewig zu warten; Antworten können nicht durcheinandergeraten |
+| 18 | Feste Größen: 128 Einträge, 64 Schubladen, Namen bis 32 Bytes, Texte bis 1024 Bytes (in Stücken zu 200 Bytes übertragen) | Strukturen liegen in `var`, die VM hat keinen freigebbaren Heap — die Bank der Ablage (1 MiB) ist damit nie in Gefahr |
+| 18 | Handles in der Ablage überleben das Ende des Jobs nicht, aus dessen Bank ihr Objekt bezahlt ist | die Shell zerstört die Bank eines Jobs — das Sendeende von `klingel` wird in der Ablage zum Grabstein (`ablage treff` zeigt „widerrufen“). Wer etwas Dauerhaftes ablegen will, legt es aus einer Bank an, die bleibt |
+| 18 | Die Shell startet die Ablage einmal pro Welt (erste Shell, eigene Bank aus der Wurzel) | danach lebt sie mit der Welt weiter — `ende` beendet sie mit allem anderen. Sie belegt einen der 16 Task-Plätze (`grenzen` schafft jetzt 13 statt 14) |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

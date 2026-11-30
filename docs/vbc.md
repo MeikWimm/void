@@ -103,7 +103,8 @@ Immediates folgen direkt dem Opcode.
 | `0x83` | `list.new` | | `[i n] → [h]` neue Handle-Liste mit n leeren Plätzen (1–256, sonst Abbruch), Rechte lesen, schreiben, weitergeben; kein Speicher, Tabelle voll oder alle Listen zusammen schon 8192 Plätze: das leere Handle (`err.text`) |
 | `0x85` | `mem.grow` | | `[i Seiten] → [i]` eigenen Speicher um so viele Seiten (4096 Bytes, mit Nullen) verlängern, bezahlt aus der eigenen Speicherbank; Ergebnis: alte Größe in Seiten, -1 = Bank voll oder über 16 MiB (`err.text`) |
 | `0x86` | `task.spawnb` | u8 n | `[Bank, Programm, h × n] → [Task]` wie `task.spawn`, aber der neue Task bezahlt aus dieser Bank (Schreibrecht; das leere Handle: die eigene) |
-| `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn |
+| `0x87` | `chan.trysend` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` wie `chan.send`, wartet aber nie: -2 = Schlange voll; ein widerrufenes Sendeende liefert -1 (statt Abbruch), widerrufene Handles reisen als Grabstein mit (Etappe 18) |
+| `0x84` | `list.put` | | `[h Liste, i Platz, h] → []` Kopie von h in den Platz (Schreibrecht auf die Liste, Weitergaberecht auf h); das leere Handle leert ihn, ein widerrufenes legt einen Grabstein ab (seit Etappe 18) |
 
 **Blocktyp:** `0x40` = kein Ergebnis, `0x7E` = eine Zahl, `0x6F` = ein Handle.
 
@@ -140,7 +141,8 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Kanal (Empfang) | 3 | `pending` | – | wartende Nachrichten |
 | Kanal (Empfang) | 4 | `handles` | – | Handles in der zuletzt empfangenen Nachricht |
 | Kanal (Empfang) | callh 1 | `take` | i | i-tes Handle der zuletzt empfangenen Nachricht |
-| Kanal (Empfang) | callh 2 | `sender` | – | neues Sendeende |
+| Kanal (Empfang) | 5 | `badge` | – | Marke des Sendeendes, über das die zuletzt empfangene Nachricht kam (0: ohne Marke, Kernel-Nachricht, noch keine, oder recv lieferte zuletzt -1/-2) — Etappe 18 |
+| Kanal (Empfang) | callh 2 | `sender` | – oder Marke | neues Sendeende (Schreibrecht, Weitergaberecht wie das Empfangsende); mit einem Argument trägt es diese Marke, die jeder Nachricht darüber beiliegt (Etappe 18) |
 | Taskliste | 0 | `task_list` | Adresse, max | Anzahl Einträge: Schnappschuss aller Tasks, 64 Bytes pro Task (siehe unten) |
 | Widerrufer | 0 | `revoke` | – | 1 umgelegt, 0 war es schon (braucht Schreibrecht) |
 | Widerrufer | 1 | `revoked` | – | 1 umgelegt, 0 nicht |

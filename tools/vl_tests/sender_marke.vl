@@ -1,0 +1,7 @@
+// erwartet: sender(empfang) oder sender(empfang, marke)
+fn main() -> int {
+    let rx: handle = channel();
+    let tx: handle = sender(rx, 1, 2);
+    drop(tx);
+    return 0;
+}

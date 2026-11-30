@@ -1064,6 +1064,7 @@ uint32_t task_ckpt_save(struct ckpt_w *w) {
             ckpt_w64(w, v->inbox[k]);
         }
         ckpt_wobj(w, holds(v, v->inbox_from) ? v->inbox_from : NULL);
+        ckpt_w64(w, v->inbox_badge);
         ckpt_w64(w, v->charge);
         ckpt_w8(w, v->u8n);
         ckpt_wbytes(w, v->u8, 4);
@@ -1231,6 +1232,7 @@ static void load_vm(struct ckpt_r *r, struct task *t) {
         v->inbox[k] = ckpt_r64(r);
     }
     v->inbox_from = ckpt_robj(r);
+    v->inbox_badge = ckpt_r64(r);
     v->charge = ckpt_r64(r);
     v->u8n = ckpt_r8(r);
     ckpt_rbytes(r, v->u8, 4);

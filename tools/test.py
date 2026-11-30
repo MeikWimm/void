@@ -336,6 +336,10 @@ BOOT_PROGRAMS = [
     ("hlist_art", r"abgebrochen Handle ist von der falschen Art"),
     ("vl_feld", r"abgebrochen Index außerhalb des Feldes"),
     ("vl_bereich", r"abgebrochen Bereich ungültig"),
+    # Etappe 18: Marken
+    ("marke_ok", r"beendet +Exit-Code 0"),
+    ("marke_fremd", r"abgebrochen Handle hat kein Leserecht"),
+    ("marke_senden", r"abgebrochen Handle wurde widerrufen"),
 ]
 
 
@@ -355,6 +359,7 @@ def t_boot(vm):
     if ("utf8: A???B C??D E???F gut: ä€\n" not in t or "geteilt: ä|€|\n" not in t
             or "abgebrochen: ??X\n" not in t):
         raise Failed("tests/ausgabe.vbc: Filter für Programmtext stimmt nicht")
+    check_schubladen(t[t.index("Ablage (Schubladen statt Dateien"):])
     for name in ("hello", "fib", "caps", "primzahlen", "sprache"):
         if not re.search(r"%s\.vbc\s+geprüft.*läuft:" % name, t):
             raise Failed("%s.vbc lief beim Start nicht" % name)
@@ -369,6 +374,26 @@ def t_boot(vm):
         raise Failed("kein Schattenbild in Benutzung")
     if not m2 or int(m2.group(1)) != 0:
         raise Failed("Ausgabe-Ring hat Bytes verworfen")
+
+
+def check_schubladen(t):
+    """Etappe 18: was die Vorführung schubladen (beim Start und in der Shell) zeigen muss."""
+    for want in ['drei Sendeenden, ein Kanal: "von b" (Marke 2) "von c" (Marke 3) "von a" (Marke 1)',
+                 'schubladen_kind: in meiner Schublade liegt: plan uhr\n',
+                 'schubladen_kind: plan = erst Etappe 18, dann 19\n',
+                 'schubladen_kind: legen("plan", ...) -> diese Schublade ist nur zum Lesen\n',
+                 'schubladen_kind: schublade("neu") -> leer',
+                 'schubladen: schubladen_kind endete mit Exit-Code 0\n',
+                 'lesen(wurzel, "lang") -> 600 Bytes, alle gleich\n',
+                 'legen(alt, "x", "y") mit dem alten Handle -> die Schublade gibt es nicht mehr\n',
+                 'weg(wurzel, "geheim") mit Inhalt -> die Schublade ist nicht leer\n',
+                 'geheim/pin = 4711',
+                 'kaputte Anfrage -> recv = -1 (verworfen',
+                 'die Ablage endet von selbst, Exit-Code 0\n']:
+        if want not in t:
+            raise Failed("schubladen: %r fehlt" % want)
+    if not re.search(r'schubladen_kind: holen\("uhr"\) -> \d+ ms seit dem Start', t):
+        raise Failed("schubladen_kind: holen(uhr) ging nicht")
 
 
 @test("shell", "")
@@ -474,7 +499,7 @@ def t_grenzen(vm):
                  r"-> leeres Handle: Handle-Tabelle ist voll",
                  r"(\d+) Programme waren gleichzeitig offen",
                  r"-> leeres Handle: alle Task-Plätze belegt \(höchstens 16 Tasks\)",
-                 r"14 Tasks laufen gleichzeitig",
+                 r"13 Tasks laufen gleichzeitig",       # 16 Plätze: Shell, Ablage (Etappe 18), grenzen
                  r"wieder Platz: ein neuer Task lief",
                  r"\[grenzen beendet, Exit-Code 0"):
         if not re.search(want, t):
@@ -688,6 +713,109 @@ def t_speicher(vm):
     if r1 != r0:
         raise Failed("nach allen Jobs ist in der Wurzel-Bank %d statt %d KiB belegt" % (r1, r0))
     vm.expect_not(NO_CRASH)
+
+
+@test("ablage", "")
+def t_ablage(vm):
+    """Etappe 18: die Ablage der Shell — leg/lies/weg, +schublade, Notizbuch, Handles unter Namen."""
+    boot_to_shell(vm)
+    if "Ablage (Wurzel-Schublade): schreiben weitergeben" not in out(vm, "rechte"):
+        raise Failed("die Shell hat keine Ablage")
+    if "(leer)" not in out(vm, "ablage"):
+        raise Failed("die Ablage ist nach dem Start nicht leer")
+    vm.line("leg briefe/gruss Hallo Welt, wie geht's?")
+    t = out(vm, "ablage")
+    if not re.search(r"briefe/ +Schublade", t):
+        raise Failed("ablage zeigt die Schublade briefe nicht: %r" % t)
+    t = out(vm, "ablage briefe")
+    if not re.search(r"gruss +Text, 23 Bytes", t):
+        raise Failed("ablage briefe: %r" % t)
+    if "  Hallo Welt, wie geht's?\n" not in out(vm, "lies briefe/gruss"):
+        raise Failed("lies briefe/gruss liefert nicht den Text")
+    if "lies: gibt es nicht" not in out(vm, "lies briefe/nichts"):
+        raise Failed("lies auf einen fehlenden Namen")
+    if "keine Schublade nirgends/" not in out(vm, "lies nirgends/x"):
+        raise Failed("lies legt Schubladen an?")
+    if "weg: die Schublade ist nicht leer" not in out(vm, "weg briefe"):
+        raise Failed("weg auf eine volle Schublade ging durch")
+    if "keine Schublade gibts/" not in out(vm, "weg gibts/nicht"):
+        raise Failed("weg legt Schubladen an?")
+    if "leg: ist etwas anderes" not in out(vm, "leg briefe x"):
+        raise Failed("leg über eine Schublade ging durch")
+    # Notizbuch: die Notizen liegen in der Ablage, das Programm endet jedes Mal
+    t = out(vm, "run notizbuch +schublade", timeout=30)
+    if "notizbuch: 1. Notiz geschrieben" not in t:
+        raise Failed("notizbuch: %r" % t[-600:])
+    t = out(vm, "run notizbuch +schublade", timeout=30)
+    if "notizbuch: 2. Notiz geschrieben" not in t or "notiz-1: geschrieben" not in t:
+        raise Failed("notizbuch erinnert sich nicht: %r" % t[-600:])
+    t = out(vm, "run notizbuch +schublade=privat/heft", timeout=30)
+    if "notizbuch: 1. Notiz geschrieben" not in t:
+        raise Failed("eine andere Schublade ist ein anderes Notizbuch: %r" % t[-600:])
+    t = out(vm, "ablage notizbuch")
+    if not re.search(r"anzahl +Text, 1 Bytes", t) or "notiz-2" not in t:
+        raise Failed("ablage notizbuch: %r" % t)
+    # Handles unter Namen: klingel legt ein Sendeende ab, rufer findet es
+    vm.line("run klingel +schublade=treff &")
+    vm.expect(r"klingel: liegt in der Schublade", 30)
+    if not re.search(r"klingel +Handle \(Kanal\)", out(vm, "ablage treff")):
+        raise Failed("ablage treff zeigt die Klingel nicht")
+    if "rufer: keine Klingel" not in out(vm, "run rufer +schublade=woanders", timeout=30):
+        raise Failed("rufer fand die Klingel in einer anderen Schublade")
+    for _ in range(3):
+        if "rufer: geläutet" not in out(vm, "run rufer +schublade=treff", timeout=30):
+            raise Failed("rufer konnte nicht läuten")
+    for _ in range(100):                # Ausgaben eines Hintergrund-Jobs mischen sich in die Prompts
+        if (vm.text().count("klingel: es läutet: Hallo von rufer!\n") == 3
+                and "klingel: dreimal geläutet, genug" in vm.text()):
+            break
+        time.sleep(0.1)
+    else:
+        raise Failed("klingel hat nicht dreimal geläutet")
+    time.sleep(0.3)
+    vm.line("jobs")                     # das Ende eines Hintergrund-Jobs meldet die Shell vor der nächsten Eingabe
+    if "[klingel beendet, Exit-Code 0" not in vm.text():
+        raise Failed("klingel endete nicht")
+    if not re.search(r"klingel +Handle \(widerrufen\)", out(vm, "ablage treff")):
+        raise Failed("das Sendeende von klingel überlebt das Ende seines Jobs")
+    if "rufer: keine Klingel" not in out(vm, "run rufer +schublade=treff", timeout=30):
+        raise Failed("rufer holt einen Grabstein")
+    vm.line("weg briefe/gruss")
+    vm.line("weg briefe/")              # mit '/' am Ende: die Schublade selbst
+    if "PFAD fehlt" not in out(vm, "run notizbuch +schublade=/"):
+        raise Failed("+schublade=/ gibt die Wurzel weiter")
+    if re.search(r"briefe/", out(vm, "ablage")):
+        raise Failed("weg briefe ging nicht")
+    t = out(vm, "speicher")
+    if not re.search(r"Ablage: \d+ von 1024 KiB", t):
+        raise Failed("speicher zeigt die Bank der Ablage nicht: %r" % t)
+    t = out(vm, "run schubladen +katalog", timeout=60)
+    check_schubladen(t)
+    vm.expect_not(NO_CRASH)
+
+
+@test("welt-ablage", "")
+def t_welt_ablage(vm):
+    """Etappe 18: die Ablage überlebt sichern + Neustart, ohne selbst etwas zu speichern."""
+    boot_to_shell(vm)
+    vm.line("leg merk/satz Was in der Ablage liegt, bleibt.")
+    out(vm, "run notizbuch +schublade", timeout=30)
+    if not re.search(r"gesichert: Sicherung Nr\. 1\n", vm.line("sichern")):
+        raise Failed("sichern ging nicht")
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"Welt aus Sicherung Nr\. 1 wiederhergestellt", 120)
+        vm2.expect(r"void> ", 30)
+        if "  Was in der Ablage liegt, bleibt.\n" not in out(vm2, "lies merk/satz"):
+            raise Failed("die Ablage hat den Neustart nicht überlebt")
+        t = out(vm2, "run notizbuch +schublade", timeout=30)
+        if "notizbuch: 2. Notiz geschrieben" not in t:
+            raise Failed("notizbuch nach dem Neustart: %r" % t[-600:])
+        if len(re.findall(r"\bablage\b", out(vm2, "ps"))) != 1:
+            raise Failed("nach dem Laden läuft nicht genau eine Ablage")
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.close()
 
 
 @test("welt-anbau", "")

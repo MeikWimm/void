@@ -68,6 +68,7 @@ struct cap_entry {
     uint8_t      nvia;
     bool         revoked;       // obj == NULL und widerrufen: "Grabstein", bis der Platz neu vergeben wird
     struct kobj *via[CAP_VIA];  // Widerrufer, an denen dieses Handle hängt (jeder hält einen Verweis)
+    uint64_t     badge;         // Etappe 18: Marke eines Sendeendes (0 = ohne); reist mit jeder Kopie mit
     uint64_t     gen;           // zählt bei jedem Schließen hoch (56 Bit im Handle: läuft praktisch nie über)
 };
 
@@ -78,6 +79,7 @@ struct cap_ref {
     uint32_t     rights;
     uint8_t      nvia;
     struct kobj *via[CAP_VIA];
+    uint64_t     badge;         // Etappe 18: Marke (nur bei Sendeenden, sonst 0)
 };
 
 struct cap_table {
@@ -113,8 +115,10 @@ bool         cap_grant_copy(struct cap_table *t, uint32_t slot, const struct cap
 void         cap_ref_from(struct cap_ref *r, const struct cap_entry *src);
 /* cap_ref in die Tabelle legen; die Verweise gehen an das Handle über. Leer: ein Grabstein. */
 cap_handle   cap_install_ref(struct cap_table *t, struct cap_ref *r, uint32_t avoid);   // avoid: diese Plätze nicht
-/* Neues Handle auf o, das an denselben Widerrufern hängt wie like (sender: dieselbe Kanal-Seite). */
-cap_handle   cap_install_like(struct cap_table *t, struct kobj *o, uint32_t rights, const struct cap_entry *like);
+/* Neues Handle auf o, das an denselben Widerrufern hängt wie like (sender: dieselbe Kanal-Seite).
+   Die Marke ist die des neuen Handles (Etappe 18: sender(rx, marke)), nicht die von like. */
+cap_handle   cap_install_like(struct cap_table *t, struct kobj *o, uint32_t rights, const struct cap_entry *like,
+                              uint64_t badge);
 void         cap_ref_release(struct cap_ref *r);     // alle Verweise abgeben, r wird leer
 /* Hängt das Handle an Widerrufer w? */
 bool         cap_via_has(const struct kobj *const *via, uint8_t nvia, const struct kobj *w);

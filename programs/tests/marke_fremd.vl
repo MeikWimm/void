@@ -1,0 +1,9 @@
+// Etappe 18: Marken prägt nur, wer das Empfangsende hat — sender() auf einem Sendeende bricht ab.
+
+fn main() -> int {
+    let rx: handle = channel();
+    let tx: handle = sender(rx, 1);
+    let falsch: handle = sender(tx, 2);     // Abbruch: ein Sendeende hat kein Leserecht (sender braucht es)
+    drop(falsch);
+    return 0;
+}

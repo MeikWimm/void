@@ -1,0 +1,10 @@
+// Etappe 18: send (nicht try_send) mit einem widerrufenen Sendeende bricht weiterhin ab.
+
+fn main() -> int {
+    let rx: handle = channel();
+    let w: handle = revoker();
+    let tx: handle = wrap(sender(rx, 3), w);
+    _ = revoke(w);
+    _ = send(tx, "x");                      // Abbruch: "Handle wurde widerrufen"
+    return 0;
+}

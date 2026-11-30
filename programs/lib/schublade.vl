@@ -1,0 +1,287 @@
+// schublade.vl — mit der Ablage reden (Etappe 18).
+//
+// Eine SCHUBLADE ist ein Handle: ein Sendeende zum Kanal der Ablage, in das die Ablage eine Marke
+// eingeprägt hat (sender(rx, marke)). Jede Anfrage trägt diese Marke, und nur daran erkennt die
+// Ablage, welche Schublade gemeint ist und ob man darin schreiben darf. Wer kein Handle auf eine
+// Schublade hat, kann sie nicht einmal benennen — es gibt keine Pfade, die bei einer Wurzel beginnen.
+//
+//   import "schublade.vl" as sch;
+//   _ = sch.legen(s, "gruss", "hallo");          // Daten unter einem Namen (ersetzt, bis 1024 Bytes)
+//   let n: int = sch.lesen(s, "gruss", ziel[..]);
+//   _ = sch.hinlegen(s, "post", tx);             // ein Handle unter einem Namen (braucht Weitergaberecht)
+//   let h: handle = sch.holen(s, "post");        // eine Kopie davon
+//   let u: handle = sch.schublade(s, "briefe");  // Unter-Schublade (wird angelegt, wenn man schreiben darf)
+//   let blick: handle = sch.nur_lesen(s);        // dieselbe Schublade, nur zum Lesen
+//
+// Jede Anfrage bekommt einen eigenen kleinen Antwort-Kanal; die Ablage antwortet mit try_send und
+// wartet nie auf einen Auftraggeber.
+
+// Anfragen (Byte 0 einer Nachricht an die Ablage)
+pub const OP_SCHREIBEN: int = 1;   // Name, Stelle, Daten  -> 0
+pub const OP_LESEN: int = 2;       // Name, Stelle         -> Gesamtlänge, dahinter ein Stück der Daten
+pub const OP_HINLEGEN: int = 3;    // Name + Handle 1      -> 0
+pub const OP_HOLEN: int = 4;       // Name                 -> Art, Handle in der Antwort
+pub const OP_SCHUBLADE: int = 5;   // Name                 -> 0, neue Schublade in der Antwort
+pub const OP_NUR_LESEN: int = 6;   //                      -> 0, dieselbe Schublade nur zum Lesen
+pub const OP_WEG: int = 7;         // Name                 -> 0
+pub const OP_EINTRAG: int = 8;     // Nummer i             -> Art des i-ten Eintrags, Größe, Name
+
+// Arten von Einträgen
+pub const DATEN: int = 1;
+pub const HANDLE: int = 2;
+pub const SCHUBLADE: int = 3;
+
+// Fehler (negativ)
+pub const FEHLT: int = 0 - 1;         // gibt es nicht
+pub const NUR_LESEN: int = 0 - 2;     // diese Schublade ist nur zum Lesen
+pub const VOLL: int = 0 - 3;          // die Ablage ist voll
+pub const FALSCHE_ART: int = 0 - 4;   // z. B. lesen auf einem Handle-Eintrag
+pub const VERALTET: int = 0 - 5;      // die Schublade wurde entfernt
+pub const STUMM: int = 0 - 6;         // die Ablage antwortet nicht (gibt es nicht mehr)
+pub const NICHT_LEER: int = 0 - 7;    // eine Schublade mit Inhalt lässt sich nicht entfernen
+pub const UNGUELTIG: int = 0 - 8;     // Name leer, zu lang, mit '/', oder Daten zu lang
+pub const GESTOERT: int = 0 - 9;      // ein langer Text wurde beim Schreiben von jemand anderem ersetzt
+
+pub const NAME_MAX: int = 32;
+pub const DATEN_MAX: int = 1024;
+pub const STUECK: int = 200;          // so viele Daten-Bytes reisen in einer Nachricht
+
+buf sch_frage[256];
+buf sch_antwort[256];
+
+// Anfrage zusammensetzen: Byte 0 Art, 1 Namenslänge, 2-3 Zahl, ab 4 der Name, dahinter Daten
+fn bauen(op: int, name: str, zahl: int, daten: str) -> int {
+    if len(name) > NAME_MAX || len(daten) > STUECK {
+        return 0 - 1;
+    }
+    sch_frage[0] = op;
+    sch_frage[1] = len(name);
+    sch_frage[2] = zahl & 0xFF;
+    sch_frage[3] = (zahl >> 8) & 0xFF;
+    let p: int = 4;
+    for i in 0..len(name) {
+        sch_frage[p] = name[i];
+        p += 1;
+    }
+    for i in 0..len(daten) {
+        sch_frage[p] = daten[i];
+        p += 1;
+    }
+    return p;
+}
+
+// Anfrage schicken (mit Antwort-Kanal und bis zu einem weiteren Handle), auf die Antwort warten.
+// Rückgabe: Ergebnis der Ablage (Byte 0-7 der Antwort) oder STUMM
+fn fragen(s: handle, rx: handle, n: int, h: handle) -> int {
+    if n < 0 {
+        return UNGUELTIG;
+    }
+    if is_none(s) {
+        return STUMM;
+    }
+    let tx: handle = sender(rx);
+    let r: int = 0;
+    if is_none(h) {
+        r = send(s, text(sch_frage, n), tx);
+    } else {
+        r = send(s, text(sch_frage, n), tx, h);
+    }
+    drop(tx);           // nur die Ablage hält jetzt ein Sendeende: stirbt sie, liefert recv -1
+    if r < 0 {
+        return STUMM;
+    }
+    let m: int = recv(rx, sch_antwort, size(sch_antwort));
+    if m < 8 {
+        return STUMM;
+    }
+    return load64(sch_antwort);
+}
+
+fn einfach(s: handle, op: int, name: str, zahl: int, daten: str, h: handle) -> int {
+    let rx: handle = channel();
+    if is_none(rx) {
+        return VOLL;    // die eigene Bank ist voll
+    }
+    let r: int = fragen(s, rx, bauen(op, name, zahl, daten), h);
+    drop(rx);
+    return r;
+}
+
+// Anfrage, deren Antwort ein Handle trägt (holen, schublade, nur_lesen); leer, wenn nicht
+fn mit_handle(s: handle, op: int, name: str) -> handle {
+    let rx: handle = channel();
+    if is_none(rx) {
+        return none();
+    }
+    let r: int = fragen(s, rx, bauen(op, name, 0, ""), none());
+    let h: handle = none();
+    if r >= 0 && handles(rx) > 0 {
+        h = take(rx, 0);
+    }
+    drop(rx);
+    return h;
+}
+
+// Daten unter name ablegen (ersetzt, was dort lag); 0 oder ein Fehler
+pub fn legen(s: handle, name: str, daten: str) -> int {
+    if len(daten) > DATEN_MAX {
+        return UNGUELTIG;
+    }
+    let rx: handle = channel();
+    if is_none(rx) {
+        return VOLL;
+    }
+    // in Stücken: das erste (Stelle 0) ersetzt, jedes weitere hängt an
+    let pos: int = 0;
+    let r: int = 0;
+    while true {
+        let ende: int = pos + STUECK;
+        if ende > len(daten) {
+            ende = len(daten);
+        }
+        r = fragen(s, rx, bauen(OP_SCHREIBEN, name, pos, daten[pos..ende]), none());
+        pos = ende;
+        if r < 0 || pos >= len(daten) {
+            break;
+        }
+    }
+    drop(rx);
+    return r;
+}
+
+// Daten unter name nach ziel lesen (so viel hineinpasst); Rückgabe: so viele Bytes stehen jetzt in ziel
+// (nie mehr als len(ziel)) oder ein Fehler
+pub fn lesen(s: handle, name: str, ziel: []byte) -> int {
+    let rx: handle = channel();
+    if is_none(rx) {
+        return VOLL;
+    }
+    let pos: int = 0;
+    let gesamt: int = 0;
+    while true {
+        let r: int = fragen(s, rx, bauen(OP_LESEN, name, pos, ""), none());
+        if r < 0 {
+            drop(rx);
+            return r;
+        }
+        gesamt = r;
+        let stueck: int = gesamt - pos;
+        if stueck > STUECK {
+            stueck = STUECK;
+        }
+        if stueck <= 0 {
+            break;      // nichts mehr (oder jemand hat die Daten inzwischen gekürzt)
+        }
+        for i in 0..stueck {
+            if pos + i < len(ziel) {
+                ziel[pos + i] = sch_antwort[8 + i];
+            }
+        }
+        pos += stueck;
+        if pos >= gesamt || pos >= len(ziel) {
+            break;
+        }
+    }
+    drop(rx);
+    if gesamt > len(ziel) {
+        return len(ziel);
+    }
+    return gesamt;
+}
+
+// Ein Handle unter name ablegen (eine Kopie; braucht das Weitergaberecht — sonst FALSCHE_ART).
+// Achtung: wer die Schublade nur lesen darf, bekommt mit holen das Handle mit SEINEN Rechten — eine
+// Schublade, die man hier ablegt, gibt man jedem, der hier lesen darf (wie bei Handle-Listen)
+pub fn hinlegen(s: handle, name: str, h: handle) -> int {
+    if is_none(h) || (rights(h) & R_TRANSFER) == 0 || kind(h) == T_HLIST {
+        return FALSCHE_ART;     // ohne Weitergaberecht bräche send ab; Listen nimmt die Ablage nicht
+    }
+    if kind(h) == T_CHANNEL && (rights(h) & R_READ) != 0 {
+        return FALSCHE_ART;     // ein Empfangsende (nur die haben Leserecht) reist nicht in Nachrichten
+    }
+    return einfach(s, OP_HINLEGEN, name, 0, "", h);
+}
+
+// Kopie des Handles unter name; leer, wenn es keins gibt
+pub fn holen(s: handle, name: str) -> handle {
+    return mit_handle(s, OP_HOLEN, name);
+}
+
+// Unter-Schublade name — wird angelegt, wenn es sie noch nicht gibt und man schreiben darf.
+// Aus einer Schublade nur zum Lesen kommen nur Schubladen zum Lesen. Leer, wenn es nicht geht.
+pub fn schublade(s: handle, name: str) -> handle {
+    return mit_handle(s, OP_SCHUBLADE, name);
+}
+
+// Dieselbe Schublade, nur zum Lesen (mit allem, was darunter liegt)
+pub fn nur_lesen(s: handle) -> handle {
+    return mit_handle(s, OP_NUR_LESEN, "");
+}
+
+// Eintrag name entfernen (eine Schublade nur, wenn sie leer ist)
+pub fn weg(s: handle, name: str) -> int {
+    return einfach(s, OP_WEG, name, 0, "", none());
+}
+
+// Was liegt in der Schublade? Eintrag i (ab 0): Art (DATEN, HANDLE, SCHUBLADE), FEHLT = keiner mehr.
+// Der Name landet in name (Länge in e.namelen), die Größe (Bytes; bei Handles die Art des Handles) in e.groesse
+pub struct Eintrag {
+    art: int,
+    groesse: int,
+    namelen: int,
+    name: [32]byte,
+}
+
+pub fn eintrag(s: handle, i: int, e: &Eintrag) -> int {
+    let rx: handle = channel();
+    if is_none(rx) {
+        return VOLL;
+    }
+    let r: int = fragen(s, rx, bauen(OP_EINTRAG, "", i, ""), none());
+    drop(rx);
+    if r < 0 {
+        return r;
+    }
+    e.art = r;
+    e.groesse = load64(sch_antwort + 8);
+    e.namelen = sch_antwort[16];
+    if e.namelen > NAME_MAX {
+        e.namelen = NAME_MAX;
+    }
+    for k in 0..e.namelen {
+        e.name[k] = sch_antwort[17 + k];
+    }
+    return r;
+}
+
+// Fehler als Text
+pub fn fehler(r: int) -> str {
+    if r == FEHLT {
+        return "gibt es nicht";
+    }
+    if r == NUR_LESEN {
+        return "diese Schublade ist nur zum Lesen";
+    }
+    if r == VOLL {
+        return "kein Platz mehr";
+    }
+    if r == FALSCHE_ART {
+        return "ist etwas anderes";
+    }
+    if r == VERALTET {
+        return "die Schublade gibt es nicht mehr";
+    }
+    if r == STUMM {
+        return "die Ablage antwortet nicht";
+    }
+    if r == NICHT_LEER {
+        return "die Schublade ist nicht leer";
+    }
+    if r == UNGUELTIG {
+        return "ungültiger Name oder zu lang";
+    }
+    if r == GESTOERT {
+        return "jemand anderes hat gleichzeitig geschrieben";
+    }
+    return "unbekannter Fehler";
+}

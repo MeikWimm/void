@@ -1,0 +1,142 @@
+// schubladen — Marken und die Ablage (Etappe 18), auch beim Start vorgeführt.
+// Handles: 0 Konsole (schreiben, weitergeben), 1 Uhr, 2 Katalog (run schubladen +katalog).
+//
+// 1. Marken: EIN Kanal, drei Sendeenden mit verschiedenen Marken — der Empfänger sieht an jeder
+//    Nachricht, über welches sie kam, und niemand außer ihm kann eine Marke prägen.
+// 2. Eine eigene, kleine Ablage (dasselbe Programm wie die der Shell): Daten und Handles unter
+//    Namen, Unter-Schubladen, eine Schublade nur zum Lesen für ein Kind, eine entfernte Schublade.
+
+import "std.vl";
+import "schublade.vl" as sch;
+
+buf post[64];
+buf lesepuffer[64];
+buf lang[600];
+buf zurueck[1024];
+
+fn zeige(con: handle, was: str, r: int) {
+    print(con, "  schubladen: ");
+    print(con, was);
+    if r < 0 {
+        print(con, " -> ");
+        print(con, sch.fehler(r));
+    } else {
+        print(con, " -> ok");
+    }
+    print(con, "\n");
+}
+
+fn marken(con: handle) {
+    let rx: handle = channel();
+    let a: handle = sender(rx, 1);
+    let b: handle = sender(rx, 2);
+    let c: handle = sender(rx, 3);
+    _ = send(b, "von b");
+    _ = send(c, "von c");
+    _ = send(a, "von a");
+    drop(a);
+    drop(b);
+    drop(c);
+    print(con, "  schubladen: drei Sendeenden, ein Kanal:");
+    for _i in 0..3 {
+        let n: int = recv(rx, post, size(post));
+        print(con, " \"");
+        write_bytes(con, post, n);
+        print(con, "\" (Marke ");
+        print_int(con, badge(rx));
+        print(con, ")");
+    }
+    print(con, "\n");
+    drop(rx);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let kat: handle = cap_at(2);
+    if kind(kat) != T_CATALOG {
+        print(con, "  schubladen braucht den Katalog: run schubladen +katalog\n");
+        return 1;
+    }
+    marken(con);
+
+    // Eine eigene Ablage starten: sie liefert ihre Wurzel-Schublade über einen Kanal ab
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let dienst: handle = spawn(open(kat, "ablage"), tx);
+    drop(tx);
+    if is_none(dienst) || recv(rx, post, size(post)) < 0 {
+        print(con, "  schubladen: die Ablage startet nicht\n");
+        return 1;
+    }
+    let wurzel: handle = take(rx, 0);
+    drop(rx);
+
+    zeige(con, "legen(wurzel, \"gruss\", \"hallo\")", sch.legen(wurzel, "gruss", "hallo"));
+    let offen: handle = sch.schublade(wurzel, "offen");
+    let geheim: handle = sch.schublade(wurzel, "geheim");
+    zeige(con, "legen(offen, \"plan\", ...)", sch.legen(offen, "plan", "erst Etappe 18, dann 19"));
+    zeige(con, "legen(geheim, \"pin\", \"4711\")", sch.legen(geheim, "pin", "4711"));
+    zeige(con, "hinlegen(offen, \"uhr\", Uhr)", sch.hinlegen(offen, "uhr", uhr));
+
+    // Längere Daten reisen in Stücken (eine Nachricht trägt 256 Bytes)
+    for i in 0..size(lang) {
+        lang[i] = 'a' + i % 26;
+    }
+    zeige(con, "legen(wurzel, \"lang\", 600 Bytes)", sch.legen(wurzel, "lang", text(lang, size(lang))));
+    let m: int = sch.lesen(wurzel, "lang", zurueck[..]);
+    let gleich: bool = m == size(lang);
+    for i in 0..size(lang) {
+        if zurueck[i] != lang[i] {
+            gleich = false;
+        }
+    }
+    if gleich {
+        print(con, "  schubladen: lesen(wurzel, \"lang\") -> 600 Bytes, alle gleich\n");
+    } else {
+        print(con, "  schubladen: lesen(wurzel, \"lang\") -> FALSCH\n");
+    }
+
+    // Das Kind bekommt "offen" nur zum Lesen — und sonst nichts von der Ablage
+    let blick: handle = sch.nur_lesen(offen);
+    let kind_task: handle = spawn(open(kat, "schubladen_kind"), con, blick);
+    drop(blick);
+    let code: int = wait(kind_task);
+    print(con, "  schubladen: schubladen_kind endete mit Exit-Code ");
+    print_int(con, code);
+    print(con, "\n");
+    drop(kind_task);
+
+    // Eine kaputte Anfrage (zu kurz): die Ablage verwirft sie und schließt dabei auch unseren
+    // Antwort-Kanal — recv liefert sofort -1, statt zu warten, bis jemand anderes fragt
+    let rx2: handle = channel();
+    let tx2: handle = sender(rx2);
+    _ = send(wurzel, "ab", tx2);
+    drop(tx2);
+    let kaputt: int = recv(rx2, post, size(post));
+    drop(rx2);
+    print(con, "  schubladen: kaputte Anfrage -> recv = ");
+    print_int(con, kaputt);
+    print(con, " (verworfen, Antwort-Kanal geschlossen)\n");
+
+    // Eine Schublade entfernen: wer noch ein Handle darauf hat, bekommt VERALTET
+    let alt: handle = sch.schublade(wurzel, "alt");
+    zeige(con, "weg(wurzel, \"alt\")", sch.weg(wurzel, "alt"));
+    zeige(con, "legen(alt, \"x\", \"y\") mit dem alten Handle", sch.legen(alt, "x", "y"));
+    drop(alt);
+    zeige(con, "weg(wurzel, \"geheim\") mit Inhalt", sch.weg(wurzel, "geheim"));
+    let n: int = sch.lesen(geheim, "pin", lesepuffer[..]);
+    print(con, "  schubladen: geheim/pin = ");
+    write_bytes(con, lesepuffer, n);
+    print(con, " (nur wir haben ein Handle auf geheim)\n");
+
+    // Alle Schubladen-Handles schließen: dann hat niemand mehr eins, und die Ablage endet von selbst
+    drop(offen);
+    drop(geheim);
+    drop(wurzel);
+    let ende: int = wait(dienst);
+    print(con, "  schubladen: keine Schublade mehr offen — die Ablage endet von selbst, Exit-Code ");
+    print_int(con, ende);
+    print(con, "\n");
+    return 0;
+}

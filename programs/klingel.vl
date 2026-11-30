@@ -1,0 +1,43 @@
+// klingel — legt eine Klingel (ein Sendeende) unter einem Namen in die Ablage und wartet (Etappe 18).
+// Handles: 0 Konsole, 1 Uhr, 5 eine Schublade:   run klingel +schublade=treff &
+// Dann: run rufer +schublade=treff — rufer findet die Klingel unter "klingel" und läutet.
+//
+// Die Ablage ist auch ein Namensdienst für Handles — aber nur innerhalb einer Schublade: wer
+// "treff" nicht hat, findet die Klingel nicht. Endet klingel, zerstört die Shell die Bank des Jobs,
+// und das Sendeende in der Ablage wird zum Grabstein (ablage treff zeigt "widerrufen").
+
+import "std.vl";
+import "schublade.vl" as sch;
+
+buf post[128];
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let s: handle = cap_at(5);
+    if kind(s) != T_CHANNEL {
+        print(con, "  klingel braucht eine Schublade: run klingel +schublade=treff &\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let r: int = sch.hinlegen(s, "klingel", tx);
+    drop(tx);
+    if r < 0 {
+        print(con, "  klingel: ");
+        print(con, sch.fehler(r));
+        print(con, "\n");
+        return 1;
+    }
+    print(con, "  klingel: liegt in der Schublade unter \"klingel\" — ich warte\n");
+    for _i in 0..3 {
+        let n: int = recv(rx, post, size(post));
+        if n < 0 {
+            break;
+        }
+        print(con, "  klingel: es läutet: ");
+        write_bytes(con, post, n);
+        print(con, "\n");
+    }
+    print(con, "  klingel: dreimal geläutet, genug\n");
+    return 0;
+}

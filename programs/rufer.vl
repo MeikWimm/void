@@ -1,0 +1,25 @@
+// rufer — holt die Klingel aus der Schublade und läutet (Etappe 18). Siehe klingel.vl.
+// Handles: 0 Konsole, 1 Uhr, 5 eine Schublade:   run rufer +schublade=treff
+
+import "std.vl";
+import "schublade.vl" as sch;
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let s: handle = cap_at(5);
+    if kind(s) != T_CHANNEL {
+        print(con, "  rufer braucht eine Schublade: run rufer +schublade=treff\n");
+        return 1;
+    }
+    let k: handle = sch.holen(s, "klingel");
+    if is_none(k) {
+        print(con, "  rufer: keine Klingel in dieser Schublade (läuft klingel mit derselben?)\n");
+        return 1;
+    }
+    if send(k, "Hallo von rufer!") < 0 {
+        print(con, "  rufer: die Klingel hört niemand mehr\n");
+        return 1;
+    }
+    print(con, "  rufer: geläutet\n");
+    return 0;
+}

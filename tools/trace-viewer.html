@@ -513,6 +513,21 @@ const VIEWS = {
           .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
       ...VIEWS.tasks()];
   },
+  ablage: () => {
+    const a = TRACE.ablage;
+    return [$("h3", {}, "Marken und die Ablage"),
+      a ? stats([["geprägte Sendeenden", fmt(a.minted)], ["Nachrichten mit Marke", fmt(a.badged)]])
+        : $("p", { class: "dim" }, "keine Zahlen im Trace"),
+      $("table", {}, $("tr", {}, $("th", {}, "Aufruf"), $("th", {}, "was passiert")),
+        ...[["tx = sender(rx, marke)", "Sendeende mit fest eingeprägter Marke — nur wer rx hat (Leserecht), kann prägen"],
+            ["badge(rx)", "Marke des Sendeendes, über das die zuletzt empfangene Nachricht kam (0: ohne, oder vom Kernel)"],
+            ["try_send(tx, text, h…)", "wie send, wartet aber nie: -2 = Schlange voll, -1 = niemand empfängt (auch widerrufen)"],
+            ["sch.schublade(s, name)", "Unter-Schublade: die Ablage prägt ein neues Sendeende mit ihrer Marke"],
+            ["sch.nur_lesen(s)", "dieselbe Schublade mit einer Marke ohne Schreibrecht"],
+            ["sch.legen / lesen / hinlegen / holen / weg", "Daten und Handles unter Namen — nur in dieser Schublade"]]
+          .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
+      ...VIEWS.tasks()];
+  },
   hlist: () => {
     const h = TRACE.hlist;
     return [$("h3", {}, "Handle-Listen"),

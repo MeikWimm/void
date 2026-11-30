@@ -1,0 +1,68 @@
+// Etappe 18: Marken an Sendeenden und try_send — was gehen muss (Exit-Code 0 = alles stimmt).
+// Läuft beim Start ohne Scheduler: Kanäle gehen trotzdem (nichts wartet hier).
+
+buf post[16];
+
+fn main() -> int {
+    let rx: handle = channel();
+    let ohne: handle = sender(rx);
+    let sieben: handle = sender(rx, 7);
+    let gross: handle = sender(rx, 0x7FFFFFFFFFFF);
+    if send(sieben, "a") != 0 || send(ohne, "b") != 0 || send(gross, "c") != 0 {
+        return 1;
+    }
+    if recv(rx, post, size(post)) != 1 || badge(rx) != 7 {
+        return 2;                           // die Marke reist mit der Nachricht
+    }
+    if recv(rx, post, size(post)) != 1 || badge(rx) != 0 {
+        return 3;                           // sender(rx) ohne Marke: 0
+    }
+    if recv(rx, post, size(post)) != 1 || badge(rx) != 0x7FFFFFFFFFFF {
+        return 4;
+    }
+    // Kopien behalten die Marke: restrict, Handle-Liste, Nachricht
+    let kopie: handle = restrict(sieben, R_WRITE | R_TRANSFER);
+    let l: handle = hlist(2);
+    hput(l, 0, kopie);
+    drop(kopie);
+    let zurueck: handle = hget(l, 0);
+    if send(zurueck, "d", sieben) != 0 || recv(rx, post, size(post)) != 1 || badge(rx) != 7 {
+        return 5;
+    }
+    if handles(rx) != 1 {
+        return 6;
+    }
+    let mitgereist: handle = take(rx, 0);
+    if send(mitgereist, "e") != 0 || recv(rx, post, size(post)) != 1 || badge(rx) != 7 {
+        return 7;
+    }
+    // try_send wartet nie: volle Schlange (8 Nachrichten) -> -2
+    for _i in 0..8 {
+        if try_send(ohne, "x") != 0 {
+            return 8;
+        }
+    }
+    if try_send(ohne, "x") != 0 - 2 {
+        return 9;
+    }
+    for _i in 0..8 {
+        _ = recv(rx, post, size(post));
+    }
+    // try_send auf ein widerrufenes Sendeende: -1 statt Abbruch; ein widerrufenes Handle reist als Grabstein
+    let w: handle = revoker();
+    let geliehen: handle = wrap(ohne, w);
+    let anhang: handle = wrap(sieben, w);
+    _ = revoke(w);
+    if try_send(geliehen, "y") != 0 - 1 {
+        return 10;
+    }
+    if try_send(ohne, "z", anhang) != 0 || recv(rx, post, size(post)) != 1 || !is_none(take(rx, 0)) {
+        return 11;
+    }
+    // hput mit einem Grabstein: der Platz wird zum Grabstein, kein Abbruch
+    hput(l, 1, anhang);
+    if !is_none(hget(l, 1)) {
+        return 12;
+    }
+    return 0;
+}

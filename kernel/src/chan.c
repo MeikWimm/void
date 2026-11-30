@@ -21,6 +21,13 @@
  * Handles in der Tabelle des Empfängers (mit den Rechten, die sie beim
  * Absender hatten — weitergeben setzt dort R_TRANSFER voraus).
  *
+ * Etappe 18: Marken. sender(rx, marke) legt ein Handle auf das Sendeende an, in das eine Zahl fest
+ * eingebaut ist (wie die Badges in seL4 oder die Schlüsseldaten eines Start-Schlüssels in KeyKOS).
+ * Jede Nachricht, die darüber geschickt wird, trägt diese Marke; der Empfänger liest sie mit
+ * badge(rx). Prägen kann nur, wer das Empfangsende hat — für alle anderen ist die Marke weder
+ * sichtbar noch änderbar. So erkennt ein Dienst unfälschbar, über welches Handle eine Anfrage
+ * kam (die Ablage: welche Schublade). Kernel-Nachrichten (notify) und sender(rx) haben Marke 0.
+ *
  * Keine Kreise: Empfangsenden dürfen nicht in Nachrichten reisen (nur per
  * spawn), und stirbt ein Empfangsende, werden seine wartenden Nachrichten
  * sofort verworfen. Damit kann keine Nachricht ihren eigenen Kanal am Leben
@@ -37,6 +44,7 @@ struct msg {
     uint8_t      data[MSG_BYTES];
     uint8_t      nh;
     struct cap_ref h[MSG_HANDLES];      // mit Rechten und Widerrufern, wie beim Absender
+    uint64_t     badge;                 // Etappe 18: Marke des Sendeendes (0: ohne, oder vom Kernel)
 };
 
 #define KQUEUE 32       // Kernel-Nachrichten (notify), die gerade nicht in die Schlange passen
@@ -56,6 +64,7 @@ struct chan {
 };
 
 static struct chan *all;
+static uint64_t st_minted, st_badged;     // Etappe 18: geprägte Sendeenden, Nachrichten mit Marke
 
 static void kernel_refill(struct chan *c);
 
@@ -144,9 +153,17 @@ static bool is_rx(struct cap_entry *e) {
 }
 
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
-                      uint8_t n, uint64_t *result) {
+                      uint8_t n, bool nowait, uint64_t *result) {
     struct cap_entry *e;
     const char *err = cap_lookup(&t->caps, h, CAP_R_WRITE, &e);
+    if (err == CAP_ERR_REVOKED && nowait) {
+        // Etappe 18: trysend auf ein widerrufenes Sendeende — niemand empfängt mehr (kein Abbruch).
+        // Ein Dienst antwortet an Sendeenden seiner Auftraggeber; endet deren Job (Bank zerstört) oder
+        // widerrufen sie es, während er die Antwort baut, darf das nicht ihn selbst abbrechen
+        t->block = BLOCK_NONE;
+        *result = (uint64_t)-1;
+        return NULL;
+    }
     if (err != NULL) {
         return err;
     }
@@ -160,6 +177,10 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
     struct cap_entry *es[MSG_HANDLES];
     for (uint8_t i = 0; i < n; i++) {
         err = cap_lookup(&t->caps, hs[i], 0, &es[i]);
+        if (err == CAP_ERR_REVOKED && nowait) {
+            es[i] = NULL;       // Etappe 18 (trysend): reist als Grabstein mit, wie unterwegs widerrufen
+            continue;
+        }
         if (err != NULL) {
             return err;         // leer oder geschlossen: dieselbe Meldung wie überall
         }
@@ -175,6 +196,13 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
         *result = (uint64_t)-1;     // niemand empfängt mehr: kein Abbruch, der Absender entscheidet
         return NULL;
     }
+    if (c->count == QUEUE && nowait) {
+        // Etappe 18 (chan.trysend): nicht warten. Ein Dienst, der Antworten an Sendeenden schickt,
+        // die ihm Fremde gegeben haben, darf nicht hängen bleiben, weil jemand seine Schlange nie leert
+        t->block = BLOCK_NONE;
+        *result = (uint64_t)-2;
+        return NULL;
+    }
     if (c->count == QUEUE) {
         t->block = BLOCK_SEND;      // Schlange voll: warten, bis der Empfänger abholt
         t->block_obj = e->obj;
@@ -185,11 +213,17 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
     m->len = (uint32_t)len;
     memcpy(m->data, t->mem + adr, len);
     m->nh = n;
+    m->badge = e->badge;                // Etappe 18: die Marke des Handles, über das gesendet wird
     for (uint8_t i = 0; i < n; i++) {
+        if (es[i] == NULL) {
+            m->h[i] = (struct cap_ref){ 0 };
+            continue;
+        }
         cap_ref_from(&m->h[i], es[i]);  // unterwegs hält die Nachricht das Objekt am Leben
     }
     c->count++;
     c->sent++;
+    st_badged += m->badge != 0;
     *result = 0;
     return NULL;
 }
@@ -208,6 +242,13 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         if (c->count == 0) {
             if (!c->tx_alive) {
                 t->block = BLOCK_NONE;
+                // Etappe 18: danach gibt es keine "zuletzt empfangene" Nachricht mehr — badge und handles
+                // sollen nicht die vorige melden (Test-Fund); ihre nicht abgeholten Handles bleiben bis
+                // zum nächsten recv (wie bisher), take findet sie aber nicht mehr
+                if (t->inbox_from == e->obj) {
+                    t->inbox_from = NULL;
+                    t->inbox_badge = 0;
+                }
                 *out = (uint64_t)-1;                // kein Sender mehr: Ende
                 return NULL;
             }
@@ -225,6 +266,7 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
             }
         }
         t->inbox_n = 0;
+        t->inbox_badge = 0;
         t->block = BLOCK_NONE;
         if (cap_count(&t->caps) + m->nh > CAP_SLOTS) {
             *out = (uint64_t)-2;        // kein Platz: Nachricht bleibt in der Schlange
@@ -235,6 +277,7 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         // Handles in die eigene Tabelle übernehmen; "take(i)" gibt sie dem Programm
         t->inbox_n = m->nh;
         t->inbox_from = e->obj;
+        t->inbox_badge = m->badge;
         uint32_t used = 0;      // Plätze dieser Nachricht: ein eben angelegter Grabstein bleibt stehen
         for (uint8_t i = 0; i < m->nh; i++) {
             // der Verweis der Nachricht geht an das neue Handle über (unterwegs widerrufen: Grabstein)
@@ -256,6 +299,10 @@ const char *chan_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
         *out = t->inbox_from == e->obj ? t->inbox_n : 0;
         return NULL;
     }
+    if (op == 5 && n == 0) {                        // Etappe 18: badge() -> Marke der zuletzt empfangenen
+        *out = t->inbox_from == e->obj ? t->inbox_badge : 0;
+        return NULL;
+    }
     return "Kanal kennt diese Operation nicht";
 }
 
@@ -273,16 +320,23 @@ const char *chan_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
         t->inbox[a[0]] = CAP_HANDLE_NONE;           // jedes nur einmal herausgeben
         return NULL;
     }
-    if (op == 2 && n == 0) {                        // sender(): neues Sendeende zu diesem Kanal
+    if (op == 2 && n <= 1) {                        // sender() / sender(marke): neues Sendeende zu diesem Kanal
+        uint64_t badge = n == 1 ? a[0] : 0;         // Etappe 18: nur wer das Empfangsende hat, prägt Marken
         bool was_alive = c->tx_alive;
         c->tx_alive = true;
         // Sendeenden erben das Weitergaberecht vom Empfangsende — nie mehr Rechte als man hat —
         // und seine Widerrufer: ein Sendeende ist nur eine andere Seite desselben Kanals
         // (sonst holte sich, wer ein geliehenes Empfangsende hat, ein unwiderrufliches Sendeende)
-        *out = cap_install_like(&t->caps, &c->tx, CAP_R_WRITE | (e->rights & CAP_R_TRANSFER), e);
+        *out = cap_install_like(&t->caps, &c->tx, CAP_R_WRITE | (e->rights & CAP_R_TRANSFER), e, badge);
         if (*out == CAP_HANDLE_NONE) {
             c->tx_alive = was_alive;
             return "Handle-Tabelle ist voll";
+        }
+        if (badge != 0) {
+            st_minted++;
+            if (st_minted <= 8) {               // nicht jedes Mal: ein Dienst prägt oft
+                TRACE(TC_VM, "sender(rx, %lu): Sendeende mit dieser Marke geprägt", badge);
+            }
         }
         return NULL;
     }
@@ -366,6 +420,7 @@ static void kernel_refill(struct chan *c) {
             m->data[i] = (uint8_t)(tag >> (8 * i));
         }
         m->nh = 0;
+        m->badge = 0;           // Kernel-Nachrichten tragen keine Marke
         c->count++;
         c->sent++;
     }
@@ -383,6 +438,11 @@ int chan_kernel_send(struct kobj *tx, uint64_t tag) {
     c->kcount++;
     kernel_refill(c);       // hinten anstellen, damit die Reihenfolge erhalten bleibt
     return 0;
+}
+
+void chan_badge_stats(uint64_t *minted, uint64_t *badged) {
+    *minted = st_minted;
+    *badged = st_badged;
 }
 
 bool chan_wakeable(struct vm_task *t) {
@@ -451,6 +511,7 @@ void chan_ckpt_save(struct ckpt_w *w) {
             for (uint8_t h = 0; h < m->nh; h++) {
                 ckpt_wref(w, &m->h[h]);
             }
+            ckpt_w64(w, m->badge);
         }
         ckpt_w32(w, c->kcount);
         for (uint32_t k = 0; k < c->kcount; k++) {
@@ -523,6 +584,7 @@ void chan_ckpt_load(struct ckpt_r *r) {
                     ckpt_fail(r, "Empfangsende in einer Nachricht");   // darf nie mitreisen (keine Kreise)
                 }
             }
+            m->badge = ckpt_r64(r);
             c->count = k + 1;
         }
         uint32_t kcount = ckpt_r32(r);

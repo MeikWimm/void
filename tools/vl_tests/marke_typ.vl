@@ -1,0 +1,7 @@
+// erwartet: erwartet int
+fn main() -> int {
+    let rx: handle = channel();
+    let tx: handle = sender(rx, rx);
+    drop(tx);
+    return 0;
+}

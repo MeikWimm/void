@@ -125,6 +125,10 @@ Kommentare `// ...`.
 | `send(sendeende, text, h1, …, h4) -> int` | Nachricht mit Text und bis zu 4 Handles; -1 = niemand empfängt mehr |
 | `recv(empfang, puffer, max) -> int` | Nachricht empfangen (wartet), Länge; -1 = keine Sender mehr, -2 = Handle-Tabelle voll |
 | `take(empfang, i) -> handle`, `pending(empfang) -> int` | i-tes mitgeschicktes Handle; wartende Nachrichten |
+| `sender(empfang, marke) -> handle` | Sendeende mit eingeprägter Marke (Etappe 18) — nur mit dem Empfangsende |
+| `badge(empfang) -> int` | Marke des Sendeendes, über das die zuletzt empfangene Nachricht kam (0: ohne Marke oder vom Kernel) |
+| `handles(empfang) -> int` | so viele Handles trug die zuletzt empfangene Nachricht (für `take`) |
+| `try_send(sendeende, text, h1, …, h4) -> int` | wie `send`, wartet aber nie: -2 = Schlange voll; -1 = niemand empfängt (auch: Sendeende widerrufen); widerrufene Handles reisen als Grabstein |
 | `none() -> handle` | das leere Handle (z. B. als Anfangswert) |
 | `is_none(h) -> bool` | ist h leer oder widerrufen? (gleichbedeutend mit `kind(h) == T_NONE`; ein *geschlossenes* Handle bricht ab wie bei `kind`) |
 | `last_error(puffer, max) -> int` | warum das letzte `open`/`spawn` ein leeres Handle lieferte; Länge, 0 = kein Fehler |
@@ -325,6 +329,50 @@ programs/x.vl:4:5: Fehler: unbekannte Funktion prnt
 `make check-vl` prüft beides: dass der Compiler Fehler findet (`tools/vl_tests/*.vl`) und dass
 übersetzte Programme das Richtige tun (`tools/vl_tests/ok/*.vl` laufen in `tools/vbcrun.py`, einem
 kleinen Nachbau des Interpreters auf dem Entwicklungsrechner, und ihre Ausgabe wird verglichen).
+
+### Marken und die Ablage (Etappe 18)
+
+Ein Dienst bekommt Anfragen von vielen über EINEN Kanal. Woher weiß er, wer fragt — und was der
+darf? Er prägt jedem ein eigenes Sendeende mit einer **Marke**:
+
+```
+let rx: handle = channel();
+let fuer_anna: handle = sender(rx, 1);      // Marke 1 — fest im Handle, Anna kann sie weder sehen noch ändern
+let fuer_bert: handle = sender(rx, 2);
+...
+let n: int = recv(rx, post, size(post));
+let wer: int = badge(rx);                   // 1 oder 2: über welches Sendeende die Nachricht kam
+```
+
+Marken prägen kann nur, wer das Empfangsende hat (nicht zu verwechseln mit der Marke von `notify`:
+die steht als Zahl im Text einer Kernel-Nachricht; Kernel-Nachrichten haben `badge` 0). Kopien eines Sendeendes (`restrict`, in Listen,
+in Nachrichten) behalten ihre Marke. So arbeitet die **Ablage** (`programs/ablage.vl`): eine
+*Schublade* ist ein Sendeende zur Ablage, dessen Marke sagt, welche Schublade gemeint ist und ob
+man darin schreiben darf. Mit der Bibliothek `schublade.vl` redet man mit ihr:
+
+```
+import "schublade.vl" as sch;
+
+let s: handle = cap_at(5);                          // run NAME +schublade gibt eine in Platz 5
+_ = sch.legen(s, "gruss", "hallo");                 // Text unter einem Namen (bis 1024 Bytes)
+let n: int = sch.lesen(s, "gruss", puffer[..]);     // Länge oder ein Fehler (sch.FEHLT ...)
+_ = sch.hinlegen(s, "post", tx);                    // ein Handle unter einem Namen (Weitergaberecht)
+let h: handle = sch.holen(s, "post");               // eine Kopie (leer, wenn es keins gibt)
+let u: handle = sch.schublade(s, "briefe");         // Unter-Schublade, wird angelegt
+let blick: handle = sch.nur_lesen(s);               // dieselbe Schublade, nur zum Lesen
+_ = sch.weg(s, "gruss");                            // entfernen (Schubladen nur, wenn leer)
+let e: &sch.Eintrag = &info;                        // var info: sch.Eintrag;
+while sch.eintrag(s, i, e) > 0 { ... }              // Art (sch.DATEN, sch.HANDLE, sch.SCHUBLADE), Name, Größe
+```
+
+Wer eine Schublade hat, sieht genau deren Inhalt und alles darunter — es gibt keinen Weg nach oben
+und keinen Namen, der bei einer Wurzel beginnt. Die Ablage speichert nichts selbst: der Kernel sichert
+die ganze Welt, also auch sie. Fehler sind negative Zahlen; `sch.fehler(r)` macht Text daraus.
+Beispiele: `programs/notizbuch.vl`, `programs/klingel.vl` + `programs/rufer.vl`, `programs/schubladen.vl`.
+
+Antworten schickt die Ablage mit `try_send`: ein Dienst darf nie auf einen Auftraggeber warten
+(dessen Schlange könnte voll sein) und nicht abbrechen, weil jemand ihm ein Handle gibt und es gleich
+widerruft — deshalb liefert `try_send` dann -1 statt abzubrechen, und `hput` legt einen Grabstein ab.
 
 ### Verleihen und zurücknehmen
 

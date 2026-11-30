@@ -18,6 +18,7 @@
 #include "revoke.h"
 #include "hlist.h"
 #include "bank.h"
+#include "chan.h"
 #include "pci.h"
 #include "blk.h"
 #include "disk.h"
@@ -60,6 +61,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_REVOKE]   = "Widerruf: Handles verleihen und zurücknehmen",
     [PH_HLIST]    = "Handle-Listen: ein Schlüsselbund im Kernel",
     [PH_BANK]     = "Speicherbänke: wer anlegt, bezahlt",
+    [PH_ABLAGE]   = "Die Ablage: Schubladen statt Dateien",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
     [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
     [PH_SHELL]    = "Die Shell: Rechte an der Kommandozeile",
@@ -71,7 +73,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_DISK] = "disk", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -236,6 +238,16 @@ static const char *const intros[PH_COUNT] = {
         "Und destroy(b) zerstört sie: ALLES, was aus ihr kommt, endet sofort — ihre Tasks werden beendet,\n"
         "jedes Handle auf ihre Objekte wird überall abgeschnitten, wie beim Widerruf. Dann ist garantiert\n"
         "nichts übrig, und der Speicher geht an die Bank darüber zurück. Die Shell gibt jedem Job eine.\n",
+    [PH_ABLAGE] =
+        "Unix hat Dateien mit Pfaden ab einer Wurzel: wer \"/etc/passwd\" tippen kann, kann danach fragen.\n"
+        "void hat keine globalen Namen — also auch kein Dateisystem im Kernel. Stattdessen die ABLAGE: ein\n"
+        "ganz normales Programm, das Daten und Handles unter Namen aufbewahrt, in SCHUBLADEN. Eine\n"
+        "Schublade ist ein Handle; wer eins hat, sieht genau deren Inhalt und alles darunter, und es gibt\n"
+        "keinen Weg nach oben. Speichern muss die Ablage nichts: der Kernel sichert die ganze Welt.\n"
+        "Woran erkennt die Ablage, welche Schublade gemeint ist? An einer MARKE: sender(rx, marke) prägt\n"
+        "ein Sendeende mit einer fest eingebauten Zahl (wie Badges in seL4, Start-Schlüssel in KeyKOS).\n"
+        "Der Kernel legt sie jeder Nachricht bei (badge(rx)); prägen kann nur, wer das Empfangsende hat.\n"
+        "Antworten schickt die Ablage mit try_send — sie wartet nie auf einen Auftraggeber.\n",
     [PH_PCI] =
         "Tastatur, Timer und APIC sind \"schon immer\" an festen Adressen. Alles andere steckt am PCI-Bus,\n"
         "und der Kernel muss erst nachsehen, was da ist: jedes Gerät hat einen Konfigurationsraum mit\n"
@@ -1245,6 +1257,20 @@ static void page_bank(void) {
             bs->created, bs->destroyed, (unsigned)bs->alive, bs->refused, bs->grown_pages);
 }
 
+static void page_ablage(void) {
+    uint64_t minted, badged;
+    chan_badge_stats(&minted, &badged);
+    section("Marken bisher");
+    kprintf("  %lu Sendeende(n) mit Marke geprägt, %lu Nachricht(en) mit Marke verschickt\n", minted, badged);
+    section("Eine Schublade, wie die Ablage sie prägt");
+    kprintf("  Marke = Generation << 10 | Nummer << 2 | Rechte (1 lesen, 2 schreiben)\n"
+            "  Wurzel:            Generation 1, Nummer 0, lesen+schreiben  -> Marke %u\n"
+            "  nur_lesen(Wurzel): dieselbe Schublade, nur lesen            -> Marke %u\n"
+            "  Wird eine Schublade entfernt, zählt ihre Generation beim nächsten Anlegen hoch: alte\n"
+            "  Handles darauf passen nicht mehr (VERALTET) — wie die Generation in jedem Handle-Wert.\n",
+            (1u << 10) | 3u, (1u << 10) | 1u);
+}
+
 static const char *task_state_name(enum task_state s) {
     switch (s) {
     case TASK_DONE:    return "fertig";
@@ -1354,6 +1380,7 @@ void explain_step(enum phase p) {
     case PH_REVOKE:   page_revoke(); page_tasks(); break;
     case PH_HLIST:    page_hlist(); page_tasks(); break;
     case PH_BANK:     page_bank(); page_tasks(); break;
+    case PH_ABLAGE:   page_ablage(); page_tasks(); break;
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
     case PH_PERSIST:  page_persist();  break;
@@ -1601,6 +1628,9 @@ void explain_export(bool crashed) {
     const struct bank_stats *bks = bank_stats();
     jf(",\"bank\":{\"created\":%lu,\"destroyed\":%lu,\"refused\":%lu,\"grown_pages\":%lu,\"root_limit\":%lu,\"root_used\":%lu}",
        bks->created, bks->destroyed, bks->refused, bks->grown_pages, bks->root_limit, bks->root_used);
+    uint64_t bmint, bsent;
+    chan_badge_stats(&bmint, &bsent);
+    jf(",\"ablage\":{\"minted\":%lu,\"badged\":%lu}", bmint, bsent);
     const struct hlist_stats *hls = hlist_stats();
     jf(",\"hlist\":{\"created\":%lu,\"freed\":%lu,\"puts\":%lu,\"gets\":%lu,\"cut\":%lu,\"alive\":%lu}",
        hls->created, hls->freed, hls->puts, hls->gets, hls->cut, (uint64_t)hls->alive);

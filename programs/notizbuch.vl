@@ -1,0 +1,73 @@
+// notizbuch — schreibt bei jedem Start eine Notiz in seine Schublade (Etappe 18).
+// Handles: 0 Konsole, 1 Uhr, 5 eine Schublade der Ablage:  run notizbuch +schublade
+//
+// Das Programm speichert nichts selbst und endet gleich wieder. Die Notizen liegen in der Ablage —
+// beim nächsten Start (auch nach einem Neustart des Rechners) sind sie noch da. Wer ein anderes
+// Notizbuch will, gibt eine andere Schublade: run notizbuch +schublade=privat/notizen
+
+import "std.vl";
+import "text.vl" as text;
+import "schublade.vl" as sch;
+
+buf zeile[64];
+buf alt[16];
+var info: sch.Eintrag;
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let s: handle = cap_at(5);
+    if kind(s) != T_CHANNEL {
+        print(con, "  notizbuch braucht eine Schublade: run notizbuch +schublade\n");
+        return 1;
+    }
+    // Zähler lesen (fehlt er, ist es die erste Notiz)
+    let n: int = sch.lesen(s, "anzahl", alt[..]);
+    let anzahl: int = 0;
+    if n > 0 {
+        anzahl = text.to_int(text(alt, n));
+    }
+    if anzahl < 0 {
+        anzahl = 0;         // keine Zahl (jemand hat etwas anderes hineingelegt): von vorn
+    }
+    anzahl += 1;
+    let k: int = fmt_int(alt[..], anzahl);
+    if sch.legen(s, "anzahl", text(alt, k)) < 0 {
+        print(con, "  notizbuch: diese Schublade ist nur zum Lesen\n");
+        return 1;
+    }
+    // Notiz Nr. anzahl: wann geschrieben
+    let p: int = copy(zeile[..], "geschrieben ");
+    p += fmt_int(zeile[p..], now(uhr) / 1000000);
+    p += copy(zeile[p..], " s nach dem Start");
+    let name_len: int = copy(alt[..], "notiz-");
+    name_len += fmt_int(alt[name_len..], anzahl);
+    let r: int = sch.legen(s, text(alt, name_len), text(zeile, p));
+    if r < 0 {
+        print(con, "  notizbuch: ");
+        print(con, sch.fehler(r));
+        print(con, "\n");
+        return 1;
+    }
+    print(con, "  notizbuch: ");
+    print_int(con, anzahl);
+    print(con, ". Notiz geschrieben. Alle Notizen:\n");
+    let i: int = 0;
+    while sch.eintrag(s, i, &info) > 0 {
+        let name: str = text(info.name[..info.namelen]);
+        if starts_with(name, "notiz-") {
+            let m: int = sch.lesen(s, name, zeile[..]);
+            print(con, "    ");
+            print(con, name);
+            print(con, ": ");
+            if m >= 0 {
+                write_bytes(con, zeile, m);
+            } else {
+                print(con, sch.fehler(m));      // z. B. jemand hat dort eine Schublade angelegt
+            }
+            print(con, "\n");
+        }
+        i += 1;
+    }
+    return 0;
+}

@@ -650,11 +650,15 @@ BUILTINS = {
     "program_name": (["handle", "int", "ptr", "int"], "int"),
     # Etappe 8: Kanäle
     "channel":  ([], "handle"),                 # neuer Kanal -> Empfangsende
-    "sender":   (["handle"], "handle"),         # Sendeende zu einem Empfangsende
+    "sender":   (None, "handle"),               # sender(rx) / sender(rx, marke): Sendeende zu einem Empfangsende
     "send":     (None, "int"),                  # send(tx, text, h1, ..., h4) -> 0, -1 = niemand empfängt mehr
     "recv":     (["handle", "ptr", "int"], "int"),  # -> Länge, -1 = keine Sender mehr, -2 = Handle-Tabelle voll
     "take":     (["handle", "int"], "handle"),  # i-tes Handle der zuletzt empfangenen Nachricht
     "pending":  (["handle"], "int"),
+    # Etappe 18: Marken und Senden ohne Warten
+    "badge":    (["handle"], "int"),            # Marke des Sendeendes, über das die letzte Nachricht kam
+    "handles":  (["handle"], "int"),            # so viele Handles trug die zuletzt empfangene Nachricht
+    "try_send": (None, "int"),                  # wie send, wartet aber nie: -2 = Schlange voll
     # Etappe 11: Fehler als Rückgabewert
     "none":     ([], "handle"),                 # das leere Handle
     "is_none":  (["handle"], "bool"),           # leer? (open/spawn liefern bei Fehlern ein leeres Handle)
@@ -703,7 +707,8 @@ BUILTIN_CODE = {
     "kill": ["cap.call 2 0", "drop"], "sleep": ["cap.call 1 1", "drop"],
     "programs": ["cap.call 1 0"], "program_name": ["cap.call 2 3"],
     "channel": ["chan.new"], "sender": ["cap.callh 2 0"], "recv": ["cap.call 1 2"],
-    "take": ["cap.callh 1 1"], "pending": ["cap.call 3 0"],
+    "take": ["cap.callh 1 1"], "pending": ["cap.call 3 0"], "badge": ["cap.call 5 0"],
+    "handles": ["cap.call 4 0"],
     "none": ["cap.none"], "is_none": ["cap.type", "eqz"], "last_error": ["err.text"],
     "notify": ["ev.bind"], "cap_at": ["cap.at"], "slot_of": ["cap.slot"],
     "task_list": ["cap.call 0 2"],
@@ -726,7 +731,7 @@ BUILTIN_KIND = {
     "write": 1, "write_bytes": 1, "getc": 1, "now": 2, "sleep": 2,
     "programs": 3, "program_name": 3,
     "wait": 5, "status": 5, "kill": 5,
-    "recv": 6, "pending": 6,
+    "recv": 6, "pending": 6, "badge": 6, "handles": 6,
     "task_list": 8, "revoke": 9, "revoked": 9,
     "disk_size": 10, "disk_read": 10, "disk_write": 10, "disk_flush": 10,
     "checkpoint": 11, "last_checkpoint": 11,
@@ -1918,15 +1923,24 @@ class Compiler:
                 self.want(a, self.rvalue(a), HANDLE)
             self.emit("task.spawnb %d" % (len(e.args) - 2))
             return HANDLE
-        if name == "send":
+        if name in ("send", "try_send"):
             if not 2 <= len(e.args) <= 6:
-                self.err(e.tok, "send(sendeende, text, h1, ..., h4): höchstens 4 Handles")
+                self.err(e.tok, "%s(sendeende, text, h1, ..., h4): höchstens 4 Handles" % name)
             self.want(e.args[0], self.rvalue(e.args[0]), HANDLE)
             self.want(e.args[1], self.rvalue(e.args[1]), STR)
             for a in e.args[2:]:
                 self.want(a, self.rvalue(a), HANDLE)
-            self.emit("chan.send %d" % (len(e.args) - 2))
+            self.emit("%s %d" % ("chan.send" if name == "send" else "chan.trysend", len(e.args) - 2))
             return INT
+        if name == "sender":
+            # Etappe 18: sender(rx, marke) prägt ein Sendeende mit Marke (nur wer rx hat, kann das)
+            if not 1 <= len(e.args) <= 2:
+                self.err(e.tok, "sender(empfang) oder sender(empfang, marke)")
+            self.want(e.args[0], self.rvalue(e.args[0]), HANDLE)
+            if len(e.args) == 2:
+                self.want(e.args[1], self.rvalue(e.args[1]), INT)
+            self.emit("cap.callh 2 %d" % (len(e.args) - 1))
+            return HANDLE
         if name in ("len", "addr", "size"):
             if len(e.args) != 1:
                 self.err(e.tok, "%s erwartet 1 Argument, nicht %d" % (name, len(e.args)))

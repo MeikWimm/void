@@ -33,7 +33,7 @@ enum {
     OP_CAPTYPE = 0x75, OP_CAPCALLH = 0x76, OP_SPAWN = 0x77, OP_CHANNEW = 0x78, OP_CHANSEND = 0x79,
     OP_CAPNONE = 0x7A, OP_ERRTEXT = 0x7B, OP_EVBIND = 0x7C, OP_CAPAT = 0x7D, OP_CAPSLOT = 0x80,
     OP_CAPREVOKER = 0x81, OP_CAPWRAP = 0x82, OP_LISTNEW = 0x83, OP_LISTPUT = 0x84,
-    OP_MEMGROW = 0x85, OP_SPAWNB = 0x86,
+    OP_MEMGROW = 0x85, OP_SPAWNB = 0x86, OP_CHANTRY = 0x87,
 };
 
 volatile bool vm_preempt;
@@ -74,6 +74,7 @@ const char *vm_op_name(uint8_t op) {
     if (op == OP_LISTPUT)         return "list.put";
     if (op == OP_MEMGROW)         return "mem.grow";
     if (op == OP_SPAWNB)          return "task.spawnb";
+    if (op == OP_CHANTRY)         return "chan.trysend";
     return NULL;
 }
 
@@ -89,7 +90,7 @@ static int imm_len(uint8_t op) {
     case OP_CAPGET:                                 return 1;
     case OP_TRAP:                                   return 1;
     case OP_CAPCALL: case OP_CAPCALLH:              return 2;
-    case OP_SPAWN: case OP_CHANSEND: case OP_SPAWNB: return 1;
+    case OP_SPAWN: case OP_CHANSEND: case OP_SPAWNB: case OP_CHANTRY: return 1;
     default:                                        return vm_op_name(op) ? 0 : -1;
     }
 }
@@ -121,7 +122,7 @@ uint32_t vm_disasm(const struct vm_module *m, const uint8_t *code, uint32_t len,
         break;
     }
     case OP_CAPCALL: case OP_CAPCALLH: ksnprintf(buf, size, "%s op=%u n=%u", name, im[0], im[1]); break;
-    case OP_SPAWN: case OP_CHANSEND: case OP_SPAWNB: ksnprintf(buf, size, "%s %u", name, im[0]); break;
+    case OP_SPAWN: case OP_CHANSEND: case OP_SPAWNB: case OP_CHANTRY: ksnprintf(buf, size, "%s %u", name, im[0]); break;
     default:         ksnprintf(buf, size, "%s", name); break;
     }
     return 1 + (uint32_t)il;
@@ -356,7 +357,8 @@ static bool verify_func(struct vm_module *m, struct vm_func *f, struct vscratch 
         case OP_CAPWRAP: POP(VM_TYPE_H); POP(VM_TYPE_H); PUSH(VM_TYPE_H); break;       // [h, Widerrufer] -> [h']
         case OP_LISTNEW: POP(VM_TYPE_I); PUSH(VM_TYPE_H); break;                         // [n] -> [Liste]
         case OP_LISTPUT: POP(VM_TYPE_H); POP(VM_TYPE_I); POP(VM_TYPE_H); break;        // [Liste, i, h] -> []
-        case OP_CHANSEND: {   // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
+        case OP_CHANSEND:     // [Sendeende, Adresse, Länge, h1 .. hn] -> [0 gesendet | -1 niemand empfängt]
+        case OP_CHANTRY: {    // Etappe 18: dasselbe, wartet aber nie (-2 = Schlange voll)
             if (im[0] > 4) VERR("höchstens 4 Handles pro Nachricht");
             for (int i = 0; i < im[0]; i++) POP(VM_TYPE_H);
             POP(VM_TYPE_I);
@@ -692,7 +694,7 @@ static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     case KOBJ_CLOCK:   return op <= 1 ? CAP_R_READ : RIGHTS_UNKNOWN;                           // now, sleep
     case KOBJ_CATALOG: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;                // count, name
     case KOBJ_TASK:    return op <= 1 ? CAP_R_READ : op == 2 ? CAP_R_WRITE : RIGHTS_UNKNOWN;   // wait, status, kill
-    case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 ? CAP_R_READ : RIGHTS_UNKNOWN;     // recv, pending, handles
+    case KOBJ_CHANNEL: return op == 1 || op == 3 || op == 4 || op == 5 ? CAP_R_READ : RIGHTS_UNKNOWN;    // recv, pending, handles, badge
     case KOBJ_TASKLIST: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;                          // task_list
     case KOBJ_REVOKER: return op == 0 ? CAP_R_WRITE : op == 1 ? CAP_R_READ : RIGHTS_UNKNOWN;   // revoke, revoked
     case KOBJ_DISK:    return op == 0 ? 0 : op == 1 ? CAP_R_READ : op == 2 || op == 3 ? CAP_R_WRITE : RIGHTS_UNKNOWN; // size, read, write, flush
@@ -1083,11 +1085,12 @@ enum vm_status vm_run(struct vm_task *t, uint64_t budget) {
             S[t->sp++] = h;
             break;
         }
-        case OP_CHANSEND: {
+        case OP_CHANSEND:
+        case OP_CHANTRY: {
             uint8_t n = im[0];
             uint64_t *a = &S[t->sp - n - 3];        // [Kanal, Adresse, Länge, Handles...]
             uint64_t res = 0;
-            const char *why = chan_send(t, a[0], a[1], a[2], &a[3], n, &res);
+            const char *why = chan_send(t, a[0], a[1], a[2], &a[3], n, op == OP_CHANTRY, &res);
             if (why == VM_WOULD_BLOCK) {
                 t->status = VM_BLOCKED;
                 return VM_BLOCKED;

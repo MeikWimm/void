@@ -155,9 +155,16 @@ const char *hlist_put_tab(struct cap_table *t, cap_handle l, uint64_t i, cap_han
         return "list.put: diesen Platz gibt es in der Liste nicht";
     }
     struct cap_ref neu = { 0 };
+    bool cut = false;
+    struct cap_entry *e = NULL;
     if (h != CAP_HANDLE_NONE) {
-        struct cap_entry *e;
         err = cap_lookup(t, h, 0, &e);
+    }
+    if (h != CAP_HANDLE_NONE && err == CAP_ERR_REVOKED) {
+        // Etappe 18: ein Grabstein bleibt ein Grabstein (hget liefert ihn wieder). Sonst konnte, wer
+        // einem Dienst ein Handle gibt und es gleich widerruft, den Dienst mitten im hput abbrechen lassen
+        cut = true;
+    } else if (h != CAP_HANDLE_NONE) {
         if (err != NULL) {
             return err;
         }
@@ -174,7 +181,7 @@ const char *hlist_put_tab(struct cap_table *t, cap_handle l, uint64_t i, cap_han
     }
     struct slot old = li->s[i];
     li->s[i].r = neu;
-    li->s[i].cut = false;
+    li->s[i].cut = cut;
     listed(&neu, +1);
     st.puts++;
     slot_release(&old);         // zuletzt: kann Objekte freigeben (nie die Liste — wir halten sie)

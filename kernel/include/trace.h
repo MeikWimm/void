@@ -57,6 +57,7 @@ enum phase {
     PH_REVOKE,      // Etappe 13: Handles verleihen und zurücknehmen
     PH_HLIST,       // Etappe 16: Handle-Listen
     PH_BANK,        // Etappe 17: Speicherbänke
+    PH_ABLAGE,      // Etappe 18: Marken und die Ablage
     PH_DISK,        // Etappe 14: die Platte als Capability
     PH_PERSIST,     // Etappe 15: Sicherung der Welt suchen
     PH_SHELL,       // Etappe 9: die Shell

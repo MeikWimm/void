@@ -19,7 +19,7 @@
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      4          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      5          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
 /* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
    gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
 #define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
@@ -240,11 +240,13 @@ static void wvia(struct ckpt_w *w, uint32_t rights, uint8_t nvia, struct kobj *c
 void ckpt_wref(struct ckpt_w *w, const struct cap_ref *r) {
     ckpt_wobj(w, r->obj);
     wvia(w, r->rights, r->nvia, r->via);
+    ckpt_w64(w, r->badge);          // Etappe 18
 }
 
 void ckpt_wentry(struct ckpt_w *w, const struct cap_entry *e) {
     ckpt_wobj(w, e->obj);
     wvia(w, e->rights, e->nvia, e->via);
+    ckpt_w64(w, e->badge);          // Etappe 18
     ckpt_w8(w, e->revoked);
     ckpt_w64(w, e->gen);
 }
@@ -558,12 +560,18 @@ void ckpt_rref(struct ckpt_r *r, struct cap_ref *out) {
     struct kobj *via[CAP_VIA];
     uint32_t rights;
     uint8_t nvia = rvia(r, &rights, via);
+    uint64_t badge = ckpt_r64(r);
     if (r->bad || o == NULL) {
+        return;
+    }
+    if (badge != 0 && !chan_is_tx(o)) {
+        ckpt_fail(r, "Marke an einem Handle, das kein Sendeende ist");
         return;
     }
     out->obj = o;
     out->rights = rights;
     out->nvia = nvia;
+    out->badge = badge;
     kobj_get(o);
     for (uint8_t i = 0; i < nvia; i++) {
         out->via[i] = via[i];
@@ -577,6 +585,7 @@ void ckpt_rentry(struct ckpt_r *r, struct cap_entry *out) {
     struct kobj *via[CAP_VIA];
     uint32_t rights;
     uint8_t nvia = rvia(r, &rights, via);
+    uint64_t badge = ckpt_r64(r);
     bool revoked = ckpt_r8(r);
     uint64_t gen = ckpt_r64(r);
     if (r->bad) {
@@ -587,9 +596,14 @@ void ckpt_rentry(struct ckpt_r *r, struct cap_entry *out) {
     if (o == NULL) {
         return;             // frei oder Grabstein
     }
+    if (badge != 0 && !chan_is_tx(o)) {
+        ckpt_fail(r, "Marke an einem Handle, das kein Sendeende ist");
+        return;
+    }
     out->obj = o;
     out->rights = rights;
     out->nvia = nvia;
+    out->badge = badge;
     kobj_get(o);
     for (uint8_t i = 0; i < nvia; i++) {
         out->via[i] = via[i];

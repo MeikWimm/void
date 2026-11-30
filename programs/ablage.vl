@@ -1,0 +1,419 @@
+// ablage — der Dienst, der Daten und Handles unter Namen aufbewahrt (Etappe 18).
+//
+// Keine Dateien, kein Dateisystem im Kernel: die Ablage ist ein ganz normales VL-Programm. Was sie
+// aufbewahrt, steht in ihren Variablen (Daten) und in einer Handle-Liste (Handles) — und weil der
+// Kernel die ganze Welt sichert, überlebt es jeden Neustart, ohne dass die Ablage je etwas speichert.
+//
+// Handles beim Start: 0 ein Sendeende, über das sie ihre Wurzel-Schublade abliefert.
+//
+// Eine SCHUBLADE ist ein Sendeende zum Kanal der Ablage mit einer eingeprägten MARKE:
+//     Marke = Generation << 10 | Nummer << 2 | Rechte        (Rechte: 1 lesen, 2 schreiben)
+// Nur die Ablage hat das Empfangsende, also kann nur sie Marken prägen; der Kernel legt die Marke
+// jeder Nachricht bei (badge). Wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt
+// und alles darunter — es gibt keinen Weg nach oben und keine Namen, die bei einer Wurzel beginnen.
+// Wird eine Schublade entfernt, zählt ihre Generation hoch: alte Handles darauf bekommen VERALTET.
+//
+// Die Ablage wartet nie auf einen Auftraggeber: Antworten gehen mit try_send hinaus (ist die Schlange
+// des Antwort-Kanals voll, wird die Antwort verworfen), Handles von Fremden werden vorher geprüft.
+
+import "schublade.vl" as sch;
+
+const SCHUBLADEN: int = 64;
+const EINTRAEGE: int = 128;
+const R_LESEN: int = 1;
+const R_SCHREIBEN: int = 2;
+
+struct Schublade {
+    belegt: bool,
+    gen: int,               // zählt beim Entfernen hoch: alte Marken passen dann nicht mehr
+}
+
+struct Eintrag {
+    belegt: bool,
+    fach: int,              // in welcher Schublade
+    art: int,               // sch.DATEN, sch.HANDLE, sch.SCHUBLADE
+    namelen: int,
+    name: [32]byte,
+    laenge: int,            // DATEN: so viele Bytes in daten
+    ziel: int,              // SCHUBLADE: ihre Nummer
+    daten: [1024]byte,
+}
+
+var schubladen: [SCHUBLADEN]Schublade;
+var eintraege: [EINTRAEGE]Eintrag;
+buf anfrage[256];
+buf antwort[256];
+
+fn marke(fach: int, rechte: int) -> int {
+    return (schubladen[fach].gen << 10) | (fach << 2) | rechte;
+}
+
+fn name_von(n: int) -> str {
+    return text(anfrage + 4, n);
+}
+
+fn gleich(e: &Eintrag, name: str) -> bool {
+    if e.namelen != len(name) {
+        return false;
+    }
+    for i in 0..len(name) {
+        if e.name[i] != name[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn suchen(fach: int, name: str) -> int {
+    for i in 0..EINTRAEGE {
+        let e: &Eintrag = &eintraege[i];
+        if e.belegt && e.fach == fach && gleich(e, name) {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+
+fn name_ok(name: str) -> bool {
+    if len(name) == 0 || len(name) > sch.NAME_MAX {
+        return false;
+    }
+    for i in 0..len(name) {
+        if name[i] == '/' || name[i] < 32 {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Eintrag anlegen (oder den vorhandenen mit dieser Art nehmen); -Fehler
+fn anlegen(fach: int, name: str, art: int) -> int {
+    let i: int = suchen(fach, name);
+    if i >= 0 {
+        if eintraege[i].art != art {
+            return sch.FALSCHE_ART;
+        }
+        return i;
+    }
+    for k in 0..EINTRAEGE {
+        let e: &Eintrag = &eintraege[k];
+        if !e.belegt {
+            e.belegt = true;
+            e.fach = fach;
+            e.art = art;
+            e.namelen = len(name);
+            for j in 0..len(name) {
+                e.name[j] = name[j];
+            }
+            e.laenge = 0;
+            e.ziel = 0;
+            return k;
+        }
+    }
+    return sch.VOLL;
+}
+
+fn leer(fach: int) -> bool {
+    for i in 0..EINTRAEGE {
+        if eintraege[i].belegt && eintraege[i].fach == fach {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn neue_schublade() -> int {
+    for k in 1..SCHUBLADEN {
+        if !schubladen[k].belegt {
+            schubladen[k].belegt = true;
+            schubladen[k].gen += 1;
+            return k;
+        }
+    }
+    return sch.VOLL;
+}
+
+// Antwort: Ergebnis in Byte 0-7, n Bytes dahinter; ohne oder mit einem Handle. Nie warten.
+fn antworten(an: handle, r: int, n: int) {
+    store64(antwort, r);
+    _ = try_send(an, text(antwort, 8 + n));
+}
+
+fn antworten_h(an: handle, r: int, h: handle) {
+    store64(antwort, r);
+    _ = try_send(an, text(antwort, 8), h);
+}
+
+fn schreiben(an: handle, fach: int, rechte: int, name: str, stelle: int, daten: str) {
+    if (rechte & R_SCHREIBEN) == 0 {
+        antworten(an, sch.NUR_LESEN, 0);
+        return;
+    }
+    if !name_ok(name) {
+        antworten(an, sch.UNGUELTIG, 0);
+        return;
+    }
+    let i: int = 0;
+    if stelle == 0 {
+        i = anlegen(fach, name, sch.DATEN);
+    } else {
+        i = suchen(fach, name);         // weiteres Stück: hinten anhängen
+        if i >= 0 && eintraege[i].art != sch.DATEN {
+            i = sch.FALSCHE_ART;
+        } else if i >= 0 && eintraege[i].laenge != stelle {
+            i = sch.GESTOERT;           // jemand hat inzwischen neu geschrieben (Stücke sind nicht atomar)
+        }
+    }
+    if i < 0 {
+        antworten(an, i, 0);
+        return;
+    }
+    let e: &Eintrag = &eintraege[i];
+    if stelle + len(daten) > sch.DATEN_MAX {
+        antworten(an, sch.UNGUELTIG, 0);
+        return;
+    }
+    for k in 0..len(daten) {
+        e.daten[stelle + k] = daten[k];
+    }
+    e.laenge = stelle + len(daten);
+    antworten(an, 0, 0);
+}
+
+fn lesen(an: handle, fach: int, name: str, stelle: int) {
+    let i: int = suchen(fach, name);
+    if i < 0 {
+        antworten(an, sch.FEHLT, 0);
+        return;
+    }
+    let e: &Eintrag = &eintraege[i];
+    if e.art != sch.DATEN {
+        antworten(an, sch.FALSCHE_ART, 0);
+        return;
+    }
+    let n: int = 0;
+    if stelle < e.laenge {
+        n = e.laenge - stelle;
+    }
+    if n > sch.STUECK {
+        n = sch.STUECK;
+    }
+    for k in 0..n {
+        antwort[8 + k] = e.daten[stelle + k];
+    }
+    antworten(an, e.laenge, n);
+}
+
+fn hinlegen(an: handle, liste: handle, fach: int, rechte: int, name: str, h: handle) {
+    if (rechte & R_SCHREIBEN) == 0 {
+        antworten(an, sch.NUR_LESEN, 0);
+        return;
+    }
+    if !name_ok(name) {
+        antworten(an, sch.UNGUELTIG, 0);
+        return;
+    }
+    // In Listen dürfen keine Listen (keine Kreise) — hput bräche sonst die ganze Ablage ab
+    if kind(h) == T_HLIST || is_none(h) || (rights(h) & R_TRANSFER) == 0 {
+        antworten(an, sch.FALSCHE_ART, 0);
+        return;
+    }
+    let i: int = anlegen(fach, name, sch.HANDLE);
+    if i < 0 {
+        antworten(an, i, 0);
+        return;
+    }
+    hput(liste, i, h);
+    antworten(an, 0, 0);
+}
+
+fn holen(an: handle, liste: handle, fach: int, name: str) {
+    let i: int = suchen(fach, name);
+    if i < 0 {
+        antworten(an, sch.FEHLT, 0);
+        return;
+    }
+    if eintraege[i].art != sch.HANDLE {
+        antworten(an, sch.FALSCHE_ART, 0);
+        return;
+    }
+    let h: handle = hget(liste, i);
+    if is_none(h) {
+        drop(h);
+        antworten(an, sch.FEHLT, 0);   // widerrufen (z. B. der Job, dem es gehörte, ist zu Ende)
+        return;
+    }
+    antworten_h(an, sch.HANDLE, h);
+    drop(h);
+}
+
+fn unter(an: handle, rx: handle, fach: int, rechte: int, name: str) {
+    let i: int = suchen(fach, name);
+    if i >= 0 && eintraege[i].art != sch.SCHUBLADE {
+        antworten(an, sch.FALSCHE_ART, 0);
+        return;
+    }
+    if i < 0 {
+        if (rechte & R_SCHREIBEN) == 0 {
+            antworten(an, sch.FEHLT, 0);    // nur zum Lesen: nichts anlegen
+            return;
+        }
+        if !name_ok(name) {
+            antworten(an, sch.UNGUELTIG, 0);
+            return;
+        }
+        let k: int = neue_schublade();
+        if k < 0 {
+            antworten(an, k, 0);
+            return;
+        }
+        i = anlegen(fach, name, sch.SCHUBLADE);
+        if i < 0 {
+            schubladen[k].belegt = false;
+            antworten(an, i, 0);
+            return;
+        }
+        eintraege[i].ziel = k;
+    }
+    // die Unter-Schublade hat höchstens die Rechte, mit denen man gefragt hat
+    let s: handle = sender(rx, marke(eintraege[i].ziel, rechte));
+    antworten_h(an, 0, s);
+    drop(s);
+}
+
+fn weg(an: handle, liste: handle, fach: int, rechte: int, name: str) {
+    if (rechte & R_SCHREIBEN) == 0 {
+        antworten(an, sch.NUR_LESEN, 0);
+        return;
+    }
+    let i: int = suchen(fach, name);
+    if i < 0 {
+        antworten(an, sch.FEHLT, 0);
+        return;
+    }
+    let e: &Eintrag = &eintraege[i];
+    if e.art == sch.SCHUBLADE {
+        if !leer(e.ziel) {
+            antworten(an, sch.NICHT_LEER, 0);
+            return;
+        }
+        schubladen[e.ziel].belegt = false;     // beim nächsten Anlegen zählt die Generation hoch
+    }
+    if e.art == sch.HANDLE {
+        hput(liste, i, none());
+    }
+    e.belegt = false;
+    antworten(an, 0, 0);
+}
+
+fn eintrag(an: handle, liste: handle, fach: int, nr: int) {
+    let n: int = 0;
+    for i in 0..EINTRAEGE {
+        let e: &Eintrag = &eintraege[i];
+        if e.belegt && e.fach == fach {
+            if n == nr {
+                let groesse: int = e.laenge;
+                if e.art == sch.HANDLE {
+                    let h: handle = hget(liste, i);
+                    groesse = kind(h);          // 0: widerrufen
+                    drop(h);
+                }
+                store64(antwort + 8, groesse);
+                antwort[16] = e.namelen;
+                for k in 0..e.namelen {
+                    antwort[17 + k] = e.name[k];
+                }
+                antworten(an, e.art, 9 + e.namelen);
+                return;
+            }
+            n += 1;
+        }
+    }
+    antworten(an, sch.FEHLT, 0);
+}
+
+fn main() -> int {
+    let abliefern: handle = cap(0);
+    let rx: handle = channel();
+    let liste: handle = hlist(EINTRAEGE);       // Platz i: das Handle von Eintrag i
+    schubladen[0].belegt = true;                // Schublade 0: die Wurzel
+    schubladen[0].gen = 1;
+    let wurzel: handle = sender(rx, marke(0, R_LESEN | R_SCHREIBEN));
+    _ = try_send(abliefern, "ablage", wurzel);
+    drop(wurzel);
+    drop(abliefern);
+    while true {
+        let n: int = recv(rx, anfrage, size(anfrage));
+        if n == 0 - 1 {
+            return 0;           // niemand hat mehr eine Schublade: die Ablage ist vergessen
+        }
+        if n < 0 {
+            continue;           // -2: Handle-Tabelle voll — kann nicht passieren, wir schließen alles sofort
+        }
+        // Alle mitgeschickten Handles gleich herausnehmen und am Ende schließen: läge eins bis zur
+        // nächsten Anfrage hier, wartete ein Auftraggeber, dessen Antwort-Kanal es ist, so lange (Test-Fund)
+        let nh: int = handles(rx);
+        let an: handle = none();
+        let mit: handle = none();
+        if nh > 0 {
+            an = take(rx, 0);
+        }
+        if nh > 1 {
+            mit = take(rx, 1);
+        }
+        for i in 2..nh {
+            drop(take(rx, i));
+        }
+        bearbeiten(rx, liste, n, badge(rx), an, mit);
+        drop(an);
+        drop(mit);
+    }
+    return 0;
+}
+
+// Eine Anfrage: n Bytes in anfrage, Marke b, Antwort-Kanal an, ein mitgeschicktes Handle mit
+fn bearbeiten(rx: handle, liste: handle, n: int, b: int, an: handle, mit: handle) {
+    // Ohne Marke (Kernel-Nachricht, sender(rx) ohne Marke), zu kurz, ohne brauchbaren Antwort-Kanal: nicht von uns
+    if n < 4 || b == 0 || is_none(an) || kind(an) != T_CHANNEL || (rights(an) & R_WRITE) == 0 {
+        return;
+    }
+    let fach: int = (b >> 2) & 0xFF;
+    let rechte: int = b & 3;
+    if fach >= SCHUBLADEN || !schubladen[fach].belegt || schubladen[fach].gen != (b >> 10) {
+        antworten(an, sch.VERALTET, 0);
+        return;
+    }
+    let op: int = anfrage[0];
+    let namelen: int = anfrage[1];
+    let zahl: int = anfrage[2] | (anfrage[3] << 8);
+    if 4 + namelen > n {
+        antworten(an, sch.UNGUELTIG, 0);
+        return;
+    }
+    let name: str = name_von(namelen);
+    if op == sch.OP_SCHREIBEN {
+        schreiben(an, fach, rechte, name, zahl, text(anfrage + 4 + namelen, n - 4 - namelen));
+    } else if op == sch.OP_LESEN {
+        lesen(an, fach, name, zahl);
+    } else if op == sch.OP_HINLEGEN {
+        if is_none(mit) {
+            antworten(an, sch.FALSCHE_ART, 0);     // kein Handle dabei (oder unterwegs widerrufen)
+        } else {
+            hinlegen(an, liste, fach, rechte, name, mit);
+        }
+    } else if op == sch.OP_HOLEN {
+        holen(an, liste, fach, name);
+    } else if op == sch.OP_SCHUBLADE {
+        unter(an, rx, fach, rechte, name);
+    } else if op == sch.OP_NUR_LESEN {
+        let s: handle = sender(rx, marke(fach, R_LESEN));
+        antworten_h(an, 0, s);
+        drop(s);
+    } else if op == sch.OP_WEG {
+        weg(an, liste, fach, rechte, name);
+    } else if op == sch.OP_EINTRAG {
+        eintrag(an, liste, fach, zahl);
+    } else {
+        antworten(an, sch.UNGUELTIG, 0);
+    }
+}

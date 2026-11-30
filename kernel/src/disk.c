@@ -156,7 +156,7 @@ const char *disk_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
                                 .release = view_release, .data = s };
         live_views++;
         // Gleiche Rechte, gleiche Widerrufer: ein Ausschnitt ist nicht mehr wert als das Ganze
-        *out = cap_install_like(&t->caps, &s->obj, e->rights, e);
+        *out = cap_install_like(&t->caps, &s->obj, e->rights, e, 0);
         if (*out == CAP_HANDLE_NONE) {
             kobj_get(&s->obj);
             kobj_put(&s->obj);              // niemand hat ihn genommen: gleich wieder weg

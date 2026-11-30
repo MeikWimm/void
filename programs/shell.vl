@@ -10,6 +10,8 @@
 //   +katalog    den Katalog — damit darf das Programm selbst Programme starten
 //   +platte     die Platte (Etappe 14), immer in Platz 3 — ohne +katalog bleibt Platz 2 leer
 //   +bank       die eigene Speicherbank des Jobs in Platz 4 (Etappe 17)
+//   +schublade[=PFAD]  eine Schublade der Ablage in Platz 5 (Etappe 18); ohne PFAD die nach dem Programm
+//               benannte — das Programm sieht genau deren Inhalt, nichts darüber
 //   +speicher=N so viele KiB bekommt die Bank des Jobs (Standard 4096); alles, was der Job und seine
 //               Kinder anlegen, zählt dort — und endet der Job, zerstört die Shell die Bank: nichts bleibt
 //   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
@@ -21,9 +23,14 @@
 // Etappe 16 (VL 2.0): Die Jobs stehen in einem Feld von Strukturen; ihre Task-Handles in einer
 // Handle-Liste (Handles dürfen nicht in den Programmspeicher — dort wären sie fälschbar).
 // So belegen acht Jobs keinen einzigen Platz der eigenen Handle-Tabelle.
+//
+// Etappe 18: Die erste Shell startet beim ersten Start die Ablage (programs/ablage.vl) und bekommt
+// deren Wurzel-Schublade. Sie verteilt Schubladen daraus (run … +schublade=PFAD) und zeigt sie an
+// (ablage, leg, lies, weg). Die Ablage lebt dank der Sicherung der Welt einfach weiter.
 
 import "std.vl";
 import "text.vl" as text;
+import "schublade.vl" as sch;
 
 buf zeile[160];
 buf name[48];
@@ -42,6 +49,10 @@ struct Job {
 }
 
 var jobs: [JOBS]Job;        // Job k steht in jobs[k - 1]
+const ABLAGE_BANK: int = 2 * JOBS;      // Platz in jt: die Bank der Ablage (Etappe 18)
+const ABLAGE_KIB: int = 1024;
+var eintrag_info: sch.Eintrag;
+buf daten[1024];
 buf ereignis_buf[8];        // eine Ereignis-Nachricht: 8 Bytes Marke
 buf liste[1024];            // ps: Schnappschuss der Taskliste, 64 Bytes pro Task (höchstens 16)
 
@@ -131,10 +142,12 @@ fn read_line(con: handle) -> int {
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
     print(con, "  ls                         Programme im Katalog\n");
-    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]  Programm starten; es bekommt nur:\n");
+    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [&]\n");
+    print(con, "                             Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
     print(con, "                               +platte: die Platte (Platz 3)\n");
     print(con, "                               +bank: die eigene Speicherbank (Platz 4), +speicher=KiB: wie groß sie ist\n");
+    print(con, "                               +schublade=PFAD: diese Schublade der Ablage (Platz 5; ohne PFAD: NAME)\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
@@ -144,6 +157,10 @@ fn hilfe(con: handle) {
     print(con, "  platte                     Größe der Platte\n");
     print(con, "  sichern                    die ganze Welt jetzt sichern (sonst alle 30 s von selbst)\n");
     print(con, "  speicher                   Speicherbänke: was die Shell und jeder Job belegt\n");
+    print(con, "  ablage [PFAD]              was in einer Schublade der Ablage liegt (PFAD wie briefe/alt)\n");
+    print(con, "  leg PFAD TEXT              Text in der Ablage ablegen (Schubladen auf dem Weg werden angelegt)\n");
+    print(con, "  lies PFAD                  Text aus der Ablage zeigen\n");
+    print(con, "  weg PFAD                   Eintrag entfernen (Schubladen nur, wenn sie leer sind)\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
@@ -381,6 +398,15 @@ fn speicher_zeigen(con: handle, wurzel: handle, jt: handle) {
     print(con, " von ");
     print_int(con, bank_limit(wurzel) / 1024);
     print(con, " KiB belegt (davon die Shell selbst und die Bänke ihrer Jobs)\n");
+    let ab: handle = hget(jt, ABLAGE_BANK);
+    if !is_none(ab) {
+        print(con, "  Ablage: ");
+        print_int(con, bank_used(ab) / 1024);
+        print(con, " von ");
+        print_int(con, bank_limit(ab) / 1024);
+        print(con, " KiB\n");
+    }
+    drop(ab);
     for k in 1..JOBS + 1 {
         if job(k).laeuft {
             let b: handle = hget(jt, JOBS + k - 1);
@@ -415,8 +441,242 @@ fn kill_job(con: handle, jt: handle, rest: str) {
     job_kill(jt, k);        // das Ende kommt als Ereignis und wird vor der nächsten Eingabe gemeldet
 }
 
+// ---------------------------------------------------------------- Ablage (Etappe 18)
+
+buf ablage_post[16];
+
+// Die Ablage starten (nur die erste Shell, einmal pro Welt): eine eigene Bank, ein Kanal, über den sie
+// ihre Wurzel-Schublade abliefert. Rückgabe: die Wurzel-Schublade (leer, wenn es nicht ging)
+fn ablage_starten(con: handle, kat: handle, wurzel: handle, jt: handle) -> handle {
+    let p: handle = open(kat, "ablage");
+    if is_none(p) {
+        zeige_fehler(con, "Ablage");
+        return none();
+    }
+    let b: handle = bank_sub(wurzel, ABLAGE_KIB * 1024);
+    if is_none(b) {
+        drop(p);
+        zeige_fehler(con, "Ablage");
+        return none();
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let t: handle = spawn_in(b, p, tx);
+    drop(tx);           // nur die Ablage hat jetzt ein Sendeende: endet sie vorher, liefert recv -1
+    drop(p);
+    if is_none(t) {
+        zeige_fehler(con, "Ablage");
+        drop(rx);
+        _ = bank_destroy(b);
+        drop(b);
+        return none();
+    }
+    let s: handle = none();
+    if recv(rx, ablage_post, size(ablage_post)) >= 0 && handles(rx) > 0 {
+        s = take(rx, 0);
+    }
+    drop(rx);
+    drop(t);
+    hput(jt, ABLAGE_BANK, b);           // für "speicher"; zerstört wird sie nie
+    drop(b);
+    return s;
+}
+
+// Schublade zu einem Pfad "a/b/c" (ab der Wurzel). anlegen: fehlende Schubladen anlegen, sonst nur
+// lesend suchen. Rückgabe: ein eigenes Handle (der Aufrufer schließt es) oder leer
+fn schublade_zu(ablage: handle, pfad: str, anlegen: bool) -> handle {
+    let s: handle = none();
+    if anlegen {
+        s = restrict(ablage, R_WRITE | R_TRANSFER);
+    } else {
+        s = sch.nur_lesen(ablage);
+    }
+    let p: int = 0;
+    while p < len(pfad) && !is_none(s) {
+        let ende: int = p;
+        while ende < len(pfad) && pfad[ende] != '/' {
+            ende += 1;
+        }
+        if ende > p {
+            let u: handle = sch.schublade(s, pfad[p..ende]);   // leer: fehlt, Name ungültig, oder die Ablage ist voll
+            drop(s);
+            s = u;
+        }
+        p = ende + 1;
+    }
+    return s;
+}
+
+// Hat der Pfad wenigstens einen Namen (nicht nur '/')?
+fn hat_namen(pfad: str) -> bool {
+    for i in 0..len(pfad) {
+        if pfad[i] != '/' {
+            return true;
+        }
+    }
+    return false;
+}
+
+// PFAD in Schublade und letzten Namen teilen: Rückgabe die Stelle des letzten '/' (oder -1)
+fn letzter_strich(pfad: str) -> int {
+    let k: int = len(pfad) - 1;
+    while k >= 0 && pfad[k] != '/' {
+        k -= 1;
+    }
+    return k;
+}
+
+fn art_name(con: handle, t: int) {
+    if t == T_CONSOLE {
+        print(con, "Konsole");
+    } else if t == T_CLOCK {
+        print(con, "Uhr");
+    } else if t == T_CATALOG {
+        print(con, "Katalog");
+    } else if t == T_PROGRAM {
+        print(con, "Programm");
+    } else if t == T_TASK {
+        print(con, "Task");
+    } else if t == T_CHANNEL {
+        print(con, "Kanal");
+    } else if t == T_REVOKER {
+        print(con, "Widerrufer");
+    } else if t == T_DISK {
+        print(con, "Platte");
+    } else if t == T_BANK {
+        print(con, "Speicherbank");
+    } else if t == 0 {
+        print(con, "widerrufen");
+    } else {
+        print(con, "Art ");
+        print_int(con, t);
+    }
+}
+
+fn ablage_zeigen(con: handle, ablage: handle, pfad: str) {
+    let s: handle = schublade_zu(ablage, pfad, false);
+    if is_none(s) {
+        print(con, "  keine Schublade ");
+        print(con, pfad);
+        print(con, "\n");
+        return;
+    }
+    let e: &sch.Eintrag = &eintrag_info;
+    let i: int = 0;
+    while true {
+        let r: int = sch.eintrag(s, i, e);
+        if r < 0 {
+            if r != sch.FEHLT {
+                print(con, "  ablage: ");
+                print(con, sch.fehler(r));
+                print(con, "\n");
+            }
+            break;
+        }
+        print(con, "  ");
+        let wort: str = text(e.name[..e.namelen]);
+        print(con, wort);
+        let breite: int = 0;           // in Zeichen, nicht Bytes (UTF-8: Folgebytes zählen nicht)
+        for b in 0..len(wort) {
+            if (wort[b] & 0xC0) != 0x80 {
+                breite += 1;
+            }
+        }
+        if r == sch.SCHUBLADE {
+            print(con, "/");
+            breite += 1;
+        }
+        while breite < 20 {
+            print(con, " ");
+            breite += 1;
+        }
+        if r == sch.DATEN {
+            print(con, " Text, ");
+            print_int(con, e.groesse);
+            print(con, " Bytes\n");
+        } else if r == sch.HANDLE {
+            print(con, " Handle (");
+            art_name(con, e.groesse);
+            print(con, ")\n");
+        } else {
+            print(con, " Schublade\n");
+        }
+        i += 1;
+    }
+    if i == 0 {
+        print(con, "  (leer)\n");
+    }
+    drop(s);
+}
+
+fn ablage_fehler(con: handle, was: str, r: int) {
+    print(con, "  ");
+    print(con, was);
+    print(con, ": ");
+    print(con, sch.fehler(r));
+    print(con, "\n");
+}
+
+// leg / lies / weg: PFAD = Schubladen/.../Name
+fn ablage_befehl(con: handle, ablage: handle, befehl: str, rest: str) {
+    let pfad: str = text.word(rest, 0);
+    while len(pfad) > 1 && pfad[len(pfad) - 1] == '/' {
+        pfad = pfad[..len(pfad) - 1];       // "weg briefe/" meint die Schublade briefe
+    }
+    if len(pfad) == 0 {
+        print(con, "  leg PFAD TEXT, lies PFAD, weg PFAD (z. B. leg briefe/gruss Hallo)\n");
+        return;
+    }
+    let k: int = letzter_strich(pfad);
+    if str_eq(befehl, "weg") {
+        // erst nachsehen (nur lesend), damit weg keine Schubladen auf dem Weg anlegt
+        let probe: handle = schublade_zu(ablage, pfad[..k + 1], false);
+        let da: bool = !is_none(probe);
+        drop(probe);
+        if !da {
+            print(con, "  keine Schublade ");
+            print(con, pfad[..k + 1]);
+            print(con, "\n");
+            return;
+        }
+    }
+    let s: handle = schublade_zu(ablage, pfad[..k + 1], !str_eq(befehl, "lies"));
+    if is_none(s) {
+        print(con, "  keine Schublade ");
+        print(con, pfad[..k + 1]);
+        print(con, "\n");
+        return;
+    }
+    let zettel: str = pfad[k + 1..];
+    if str_eq(befehl, "leg") {
+        let p: int = text.skip_spaces(rest, text.word_end(rest, text.skip_spaces(rest, 0)));
+        let r: int = sch.legen(s, zettel, rest[p..]);
+        if r < 0 {
+            ablage_fehler(con, "leg", r);
+        }
+    } else if str_eq(befehl, "lies") {
+        let n: int = sch.lesen(s, zettel, daten[..]);
+        if n >= 0 {
+            print(con, "  ");
+            if n > size(daten) {
+                n = size(daten);
+            }
+            write_bytes(con, daten, n);
+            print(con, "\n");
+        } else {
+            ablage_fehler(con, "lies", n);
+        }
+    } else {
+        let r: int = sch.weg(s, zettel);
+        if r < 0 {
+            ablage_fehler(con, "weg", r);
+        }
+    }
+    drop(s);
+}
+
 fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev_rx: handle, ev_tx: handle,
-       jt: handle, rest: str) {
+       jt: handle, ablage: handle, rest: str) {
     let prog: str = text.word(rest, 0);
     if len(prog) == 0 {
         print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [&]\n");
@@ -429,6 +689,8 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     let hinten: bool = false;
     let mit_bank: bool = false;
     let kib: int = STANDARD_KIB;
+    let fach: bool = false;
+    let fach_pfad: str = prog;          // +schublade ohne PFAD: die nach dem Programm benannte
     let p: int = text.word_end(rest, text.skip_spaces(rest, 0));
     while true {
         let opt: str = text.word(rest, p);
@@ -446,6 +708,11 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
             hinten = true;
         } else if str_eq(opt, "+bank") {
             mit_bank = true;
+        } else if str_eq(opt, "+schublade") {
+            fach = true;
+        } else if starts_with(opt, "+schublade=") {
+            fach = true;
+            fach_pfad = opt[11..];
         } else if starts_with(opt, "+speicher=") {
             kib = text.to_int(opt[10..]);
             if kib < 64 || kib > 1048576 {
@@ -461,6 +728,15 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     }
     if mit_platte && kind(platte) != T_DISK {
         print(con, "  +platte: diese Shell hat keine Platte\n");
+        return;
+    }
+    if fach && !hat_namen(fach_pfad) {
+        // "+schublade=" oder "+schublade=/" wäre die Wurzel — mit allem, was andere dort haben
+        print(con, "  +schublade=PFAD: PFAD fehlt (die Wurzel gibt die Shell nicht weiter)\n");
+        return;
+    }
+    if fach && is_none(ablage) {
+        print(con, "  +schublade: diese Shell hat keine Ablage\n");
         return;
     }
     if hinten && lesen {
@@ -508,9 +784,27 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     if mit_bank {
         k_bank = jb;
     }
-    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank);
+    // Etappe 18: die Schublade (Platz 5) — fehlt sie, wird sie angelegt
+    let k_fach: handle = none();
+    if fach {
+        k_fach = schublade_zu(ablage, fach_pfad, true);
+        if is_none(k_fach) {
+            print(con, "  +schublade: keine Schublade ");
+            print(con, fach_pfad);
+            print(con, "\n");
+            drop(konsole);
+            drop(programm);
+            if !is_none(jb) {
+                _ = bank_destroy(jb);
+                drop(jb);
+            }
+            return;
+        }
+    }
+    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach);
     drop(konsole);
     drop(programm);
+    drop(k_fach);
     if is_none(task) {
         zeige_fehler(con, "spawn");
         if !is_none(jb) {
@@ -575,7 +869,12 @@ fn main() -> int {
     if kind(unt) == T_INTERRUPT {
         notify(unt, ev_tx, 0);
     }
-    let jt: handle = hlist(2 * JOBS);   // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1)
+    let jt: handle = hlist(2 * JOBS + 1);   // Etappe 16: Task-Handles der Jobs (Platz k - 1), Etappe 17: ihre Bänke (JOBS + k - 1)
+    // Etappe 18: die Ablage — nur die erste Shell (sie hat die Wurzel-Bank)
+    let ablage: handle = none();
+    if kind(wurzel) == T_BANK {
+        ablage = ablage_starten(con, kat, wurzel, jt);
+    }
 
     print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
     while true {
@@ -608,7 +907,7 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, rest);
+            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, rest);
         } else if str_eq(befehl, "jobs") {
             jobs_zeigen(con, uhr, jt);
         } else if str_eq(befehl, "ps") {
@@ -633,6 +932,9 @@ fn main() -> int {
             }
             if kind(wurzel) == T_BANK {
                 zeige_rechte(con, wurzel, "Speicherbank (Wurzel)");
+            }
+            if !is_none(ablage) {
+                zeige_rechte(con, ablage, "Ablage (Wurzel-Schublade)");
             }
         } else if str_eq(befehl, "sichern") {
             if kind(sicherung) != T_CHECKPOINT {
@@ -671,6 +973,18 @@ fn main() -> int {
             }
         } else if str_eq(befehl, "speicher") {
             speicher_zeigen(con, wurzel, jt);
+        } else if str_eq(befehl, "ablage") {
+            if is_none(ablage) {
+                print(con, "  diese Shell hat keine Ablage\n");
+            } else {
+                ablage_zeigen(con, ablage, text.word(rest, 0));
+            }
+        } else if str_eq(befehl, "leg") || str_eq(befehl, "lies") || str_eq(befehl, "weg") {
+            if is_none(ablage) {
+                print(con, "  diese Shell hat keine Ablage\n");
+            } else {
+                ablage_befehl(con, ablage, befehl, rest);
+            }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;
             print(con, "  ");

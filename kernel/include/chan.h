@@ -39,5 +39,7 @@ void         chan_ckpt_disarm(void);            // Laden gescheitert: die Aufrä
 void         chan_ckpt_release_messages(void);
 void         chan_ckpt_end(bool ok);            // ok: die Kanäle gehören jetzt der Welt; sonst wieder weg
 cap_handle  chan_new(struct vm_task *t, const char **err);         // Empfangsende eines neuen Kanals
+/* nowait (Etappe 18, chan.trysend): bei voller Schlange nicht warten, sondern -2 */
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
-                      uint8_t n, uint64_t *result);    // result: 0 gesendet, -1 niemand empfängt
+                      uint8_t n, bool nowait, uint64_t *result);    // result: 0 gesendet, -1 niemand empfängt, -2 voll
+void        chan_badge_stats(uint64_t *minted, uint64_t *badged);   // Etappe 18: für die Erklär-Seite

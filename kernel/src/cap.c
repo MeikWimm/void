@@ -54,10 +54,12 @@ static void reuse(struct cap_entry *e) {
     }
 }
 
-static void fill(struct cap_entry *e, struct kobj *o, uint32_t rights, struct kobj *const *via, uint8_t nvia) {
+static void fill(struct cap_entry *e, struct kobj *o, uint32_t rights, struct kobj *const *via, uint8_t nvia,
+                 uint64_t badge) {
     reuse(e);
     e->obj = o;
     e->rights = rights & CAP_R_ALL;
+    e->badge = badge;
     e->nvia = nvia;
     for (uint8_t i = 0; i < nvia; i++) {
         e->via[i] = via[i];
@@ -95,7 +97,7 @@ bool cap_grant(struct cap_table *t, uint32_t slot, struct kobj *o, uint32_t righ
     if (slot >= CAP_SLOTS || t->e[slot].obj != NULL || o == NULL) {
         return false;
     }
-    fill(&t->e[slot], o, rights, NULL, 0);
+    fill(&t->e[slot], o, rights, NULL, 0, 0);
     kobj_get(o);
     return true;
 }
@@ -104,28 +106,29 @@ bool cap_grant_copy(struct cap_table *t, uint32_t slot, const struct cap_entry *
     if (slot >= CAP_SLOTS || t->e[slot].obj != NULL || src->obj == NULL) {
         return false;
     }
-    fill(&t->e[slot], src->obj, src->rights, src->via, src->nvia);
+    fill(&t->e[slot], src->obj, src->rights, src->via, src->nvia, src->badge);
     get_all(src->obj, src->via, src->nvia);
     return true;
 }
 
 static cap_handle install(struct cap_table *t, struct kobj *o, uint32_t rights, struct kobj *const *via,
-                          uint8_t nvia) {
+                          uint8_t nvia, uint64_t badge) {
     int s = free_slot(t);
     if (s < 0) {
         return CAP_HANDLE_NONE;
     }
-    fill(&t->e[s], o, rights, via, nvia);
+    fill(&t->e[s], o, rights, via, nvia, badge);
     get_all(o, via, nvia);
     return encode((uint32_t)s, t->e[s].gen);
 }
 
 cap_handle cap_install(struct cap_table *t, struct kobj *o, uint32_t rights) {
-    return install(t, o, rights, NULL, 0);
+    return install(t, o, rights, NULL, 0, 0);
 }
 
-cap_handle cap_install_like(struct cap_table *t, struct kobj *o, uint32_t rights, const struct cap_entry *like) {
-    return install(t, o, rights, like->via, like->nvia);
+cap_handle cap_install_like(struct cap_table *t, struct kobj *o, uint32_t rights, const struct cap_entry *like,
+                            uint64_t badge) {
+    return install(t, o, rights, like->via, like->nvia, badge);
 }
 
 cap_handle cap_from_slot(const struct cap_table *t, uint32_t slot) {
@@ -168,7 +171,8 @@ cap_handle cap_restrict(struct cap_table *t, cap_handle h, uint32_t mask, const 
     }
     // Neue Rechte = alte UND Maske: man kann nur abgeben, nie dazubekommen.
     // Die Kopie hängt an denselben Widerrufern — sonst wäre restrict ein Weg am Widerruf vorbei.
-    cap_handle n = install(t, e->obj, e->rights & mask, e->via, e->nvia);
+    // Etappe 18: und trägt dieselbe Marke (eine Kopie einer Schublade ist dieselbe Schublade)
+    cap_handle n = install(t, e->obj, e->rights & mask, e->via, e->nvia, e->badge);
     if (n == CAP_HANDLE_NONE) {
         *err = "Handle-Tabelle ist voll";
     }
@@ -193,7 +197,7 @@ cap_handle cap_wrap(struct cap_table *t, cap_handle h, struct kobj *w, const cha
         }
         via[nvia++] = w;
     }
-    cap_handle n = install(t, e->obj, e->rights, via, nvia);
+    cap_handle n = install(t, e->obj, e->rights, via, nvia, e->badge);
     if (n == CAP_HANDLE_NONE) {
         *err = "Handle-Tabelle ist voll";
     }
@@ -210,6 +214,7 @@ static void clear(struct cap_entry *e) {
     e->obj = NULL;
     e->rights = 0;
     e->nvia = 0;
+    e->badge = 0;
     e->revoked = false;
     e->gen++;           // alte Kopien dieses Handle-Werts passen nicht mehr
     if (o != NULL) {
@@ -256,6 +261,7 @@ void cap_ref_from(struct cap_ref *r, const struct cap_entry *src) {
     r->obj = src->obj;
     r->rights = src->rights;
     r->nvia = src->nvia;
+    r->badge = src->badge;
     for (uint8_t i = 0; i < src->nvia; i++) {
         r->via[i] = src->via[i];
     }
@@ -275,8 +281,9 @@ cap_handle cap_install_ref(struct cap_table *t, struct cap_ref *r, uint32_t avoi
         e->revoked = true;
         e->rights = 0;
         e->nvia = 0;
+        e->badge = 0;
     } else {
-        fill(e, r->obj, r->rights, r->via, r->nvia);      // die Verweise gehen an das Handle über
+        fill(e, r->obj, r->rights, r->via, r->nvia, r->badge);    // die Verweise gehen an das Handle über
     }
     *r = (struct cap_ref){ 0 };
     return encode((uint32_t)s, e->gen);
@@ -334,6 +341,7 @@ bool cap_entry_cut(struct cap_entry *e, const struct cap_cut *c, struct cap_drop
     e->obj = NULL;
     e->rights = 0;
     e->nvia = 0;
+    e->badge = 0;
     e->revoked = true;      // Generation bleibt: der alte Wert meldet jetzt "widerrufen"
     return true;
 }
