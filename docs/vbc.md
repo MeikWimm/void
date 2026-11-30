@@ -197,6 +197,11 @@ schon im Kanal wartet. Wer sie bekommt, holt mit `recv` (op 1) alle Rahmen ab, b
 danach neue, gibt es die nächste Nachricht. Ein Kanal, an den die Netzkarte gebunden ist, gilt für die
 Verklemmungs-Suche als "von außen weckbar" (wie die Strg+C-Bindung), ebenso jeder `recv_for`.
 
+**Kontingent pro Marke**: über Sendeenden mit derselben Marke dürfen höchstens 4 der 8 Plätze einer
+Schlange belegt sein; ist das erreicht, wartet `chan.send` (bzw. `chan.trysend` liefert -2), auch wenn
+noch Plätze frei sind. So kann ein Auftraggeber, der einen Dienst flutet, die anderen nicht aussperren.
+Sendeenden ohne Marke und Kernel-Nachrichten zählen nicht mit.
+
 **Netzkarte** (Etappe 19, Typ 14): Der Kernel kennt nur Ethernet-Rahmen — keine Adressen, Ports oder
 Sockets. Der Treiber (virtio-net, `kernel/src/virtio_net.c`) hält 32 Empfangs- und 16 Sendepuffer;
 sind alle Empfangspuffer voll, verwirft das Gerät neue Rahmen. Die erste Shell bekommt die Karte in

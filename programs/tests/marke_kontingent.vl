@@ -1,0 +1,26 @@
+// Kontingent pro Marke: über Sendeenden mit derselben Marke höchstens die halbe Schlange (4 von 8).
+// Wer einen Dienst flutet, sperrt so die anderen nicht aus. Exit-Code 0 = alles stimmt.
+
+buf post[8];
+
+fn main() -> int {
+    let rx: handle = channel();
+    let flut: handle = sender(rx, 5);
+    let andere: handle = sender(rx, 6);
+    let ohne: handle = sender(rx);
+    for _i in 0..4 {
+        if try_send(flut, "f") != 0 {
+            return 1;
+        }
+    }
+    if try_send(flut, "f") != 0 - 2 {
+        return 2;                       // das fünfte mit derselben Marke: Kontingent erschöpft
+    }
+    if try_send(andere, "a") != 0 || try_send(ohne, "o") != 0 {
+        return 3;                       // die anderen kommen trotzdem dran
+    }
+    if recv(rx, post, size(post)) != 1 || badge(rx) != 5 || try_send(flut, "f") != 0 {
+        return 4;                       // eine abgeholt: wieder Platz für die Marke 5
+    }
+    return 0;
+}

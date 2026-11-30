@@ -153,6 +153,15 @@ static bool is_rx(struct cap_entry *e) {
     return is_rx_obj(e->obj);
 }
 
+/* Wie viele wartende Nachrichten tragen diese Marke? */
+static uint32_t badge_queued(const struct chan *c, uint64_t badge) {
+    uint32_t n = 0;
+    for (uint32_t k = 0; k < c->count; k++) {
+        n += c->q[(c->head + k) % QUEUE].badge == badge;
+    }
+    return n;
+}
+
 const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t len, const cap_handle *hs,
                       uint8_t n, bool nowait, uint64_t *result) {
     struct cap_entry *e;
@@ -197,16 +206,21 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
         *result = (uint64_t)-1;     // niemand empfängt mehr: kein Abbruch, der Absender entscheidet
         return NULL;
     }
-    if (c->count == QUEUE && nowait) {
+    // Kontingent (Fund aus dem Test zu Etappe 20): pro Marke höchstens die halbe Schlange. Ein Dienst bekommt von vielen
+    // über EINEN Kanal — wer flutet, nimmt sonst jeden frei werdenden Platz, und die anderen kommen nie
+    // dran. Ohne Marke (und Kernel-Nachrichten) wie bisher.
+    bool full = c->count == QUEUE || (e->badge != 0 && badge_queued(c, e->badge) >= QUEUE / 2);
+    if (full && nowait) {
         // Etappe 18 (chan.trysend): nicht warten. Ein Dienst, der Antworten an Sendeenden schickt,
         // die ihm Fremde gegeben haben, darf nicht hängen bleiben, weil jemand seine Schlange nie leert
         t->block = BLOCK_NONE;
         *result = (uint64_t)-2;
         return NULL;
     }
-    if (c->count == QUEUE) {
+    if (full) {
         t->block = BLOCK_SEND;      // Schlange voll: warten, bis der Empfänger abholt
         t->block_obj = e->obj;
+        t->send_badge = e->badge;   // (für chan_wakeable: wartet er auf irgendeinen Platz oder auf einen seiner Marke?)
         return VM_WOULD_BLOCK;
     }
     t->block = BLOCK_NONE;
@@ -507,7 +521,8 @@ bool chan_wakeable(struct vm_task *t) {
         // Etappe 19: recv_for wacht auch auf, wenn seine Frist um ist (block_until 0 = ohne Frist)
         return c->count > 0 || !c->tx_alive || (t->block_until != 0 && timer_now_us() >= t->block_until);
     }
-    return c->count < QUEUE || !c->rx_alive;
+    return !c->rx_alive ||
+           (c->count < QUEUE && (t->send_badge == 0 || badge_queued(c, t->send_badge) < QUEUE / 2));
 }
 
 uint32_t chan_revoke_sweep(const struct cap_cut *w, struct cap_drops *d) {

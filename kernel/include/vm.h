@@ -102,6 +102,7 @@ struct vm_task {
     void             *disk_dev;         // BLOCK_DISK: welche Platte (struct blk_dev, lebt immer)
     int8_t            disk_slot;        // BLOCK_DISK: Auftrags-Platz, -1 = wartet auf einen freien
     uint32_t          disk_n;           // BLOCK_DISK: so viele Sektoren
+    uint64_t          send_badge;       // BLOCK_SEND über ein Sendeende mit dieser Marke (Kontingent pro Marke)
     int8_t            ckpt_result;      // BLOCK_CKPT: 0 wartet, 1 gesichert, 2 wiederhergestellt, -1 ging nicht
     cap_handle        inbox[4];         // Handles der zuletzt empfangenen Nachricht (take)
     uint8_t           inbox_n;

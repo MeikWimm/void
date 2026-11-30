@@ -362,6 +362,8 @@ BOOT_PROGRAMS = [
     ("hlist_art", r"abgebrochen Handle ist von der falschen Art"),
     ("vl_feld", r"abgebrochen Index außerhalb des Feldes"),
     ("vl_bereich", r"abgebrochen Bereich ungültig"),
+    # Kern: Kontingent pro Marke (Fund aus dem Test zu Etappe 20)
+    ("marke_kontingent", r"beendet +Exit-Code 0"),
     # Etappe 19: recv mit Frist, Art der Netzkarte
     ("frist", r"beendet +Exit-Code 0"),
     ("frist_negativ", r"abgebrochen recv_for: höchstens einen Tag, und nicht negativ"),
