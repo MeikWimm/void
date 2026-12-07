@@ -1,0 +1,91 @@
+// Etappe 21: program(katalog, name, bytes) — was angenommen wird und was nicht (ohne zu starten).
+
+buf bau[64];
+var n: int;
+buf grund[96];
+
+fn b8(v: int) {
+    bau[n] = v & 255;
+    n += 1;
+}
+
+fn b16(v: int) {
+    b8(v);
+    b8(v >> 8);
+}
+
+// Kleinstes Programm: main() -> i { i64.const 5; end }
+fn klein() -> str {
+    n = 0;
+    b8('V');
+    b8('O');
+    b8('I');
+    b8('D');
+    b16(1);
+    b16(1);
+    b16(4096);
+    b16(0);
+    b16(0);
+    b16(0);
+    b8(0);
+    b8(1);
+    b8(0x7E);
+    b8(0);
+    b16(10);
+    b16(0);
+    b8(0x10);
+    b8(5);
+    for _i in 0..7 {
+        b8(0);
+    }
+    b8(0x64);
+    return text(bau, n);
+}
+
+fn fehlt(p: handle, was: str) -> bool {
+    if !is_none(p) {
+        return false;
+    }
+    if last_error(grund, size(grund)) == 0 {
+        return false;               // ein leeres Handle braucht einen Grund
+    }
+    drop(p);
+    return len(was) >= 0;
+}
+
+fn main() -> int {
+    let kat: handle = cap(2);
+    let p: handle = program(kat, "klein", klein());
+    if is_none(p) || kind(p) != T_PROGRAM || last_error(grund, size(grund)) != 0 {
+        return 1;
+    }
+    drop(p);
+    // 40 Zeichen gehen, 41 nicht
+    let q: handle = program(kat, "abcdefghijabcdefghijabcdefghijabcdefghij", klein());
+    if is_none(q) {
+        return 2;
+    }
+    drop(q);
+    if !fehlt(program(kat, "abcdefghijabcdefghijabcdefghijabcdefghijk", klein()), "41") {
+        return 3;
+    }
+    if !fehlt(program(kat, "", klein()), "leer") || !fehlt(program(kat, "a/b", klein()), "/") {
+        return 4;
+    }
+    if !fehlt(program(kat, "alt.vbc", klein()), ".vbc") || !fehlt(program(kat, "shell", klein()), "Katalog") {
+        return 8;
+    }
+    if !fehlt(program(kat, "x\n", klein()), "Steuerzeichen") || !fehlt(program(kat, "ä", klein()), "kein ASCII") {
+        return 5;
+    }
+    if !fehlt(program(kat, "leer", ""), "keine Bytes") || !fehlt(program(kat, "halb", klein()[..20]), "abgeschnitten") {
+        return 6;
+    }
+    // ein Byte mehr am Ende: der Anfang eines Namensteils (Länge 5), aber ohne den Namen
+    let s: str = klein();
+    bau[n] = 5;
+    if !fehlt(program(kat, "lang", text(bau, len(s) + 1)), "zu lang") {
+        return 7;
+    }
+    return 0;
+}

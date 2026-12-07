@@ -528,6 +528,19 @@ const VIEWS = {
           .map(([c, w]) => $("tr", {}, $("td", { class: "m" }, c), $("td", {}, w)))),
       ...VIEWS.tasks()];
   },
+  bauen: () => {
+    const b = TRACE.bauen;
+    return [$("h3", {}, "Programme aus Bytes (Katalog.build)"),
+      b ? stats([["gebaut", fmt(b.ok)], ["abgelehnt", fmt(b.rejected)]])
+        : $("p", { class: "dim" }, "keine Zahlen im Trace"),
+      $("table", {}, $("tr", {}, $("th", {}, "woher"), $("th", {}, "wie"), $("th", {}, "geprüft")),
+        ...[["Katalog (programs.tar)", "open(katalog, name)", "Verifier beim Öffnen"],
+            ["eigener Speicher", "program(katalog, name, bytes) — der Kernel kopiert die Bytes", "Verifier beim Bauen"],
+            ["übers Netz", "tools/liefern.py → annahme → Ablage (programme/) → lader → program()", "beim Annehmen und bei jedem Start"],
+            ["Sicherung", "gebaute Programme reisen mit ihren Bytes", "beim Laden der Welt noch einmal"]]
+          .map(([a, b2, c]) => $("tr", {}, $("td", {}, a), $("td", { class: "m" }, b2), $("td", {}, c)))),
+      ...VIEWS.tasks()];
+  },
   net: () => {
     const n = TRACE.net;
     return [$("h3", {}, "Die Netzkarte"),

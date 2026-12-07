@@ -1,0 +1,16 @@
+// wecker — ein geliefertes Programm, das lange läuft (Etappe 21): es schläft und meldet sich dann.
+//
+//   void> run wecker &
+//   void> sichern            (QEMU schließen, make run)
+//   ... der wecker meldet sich trotzdem: die Sicherung nimmt auch die Bytes gelieferter Programme mit.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    print(con, "wecker: ich schlafe 20 Sekunden\n");
+    sleep(uhr, 20000);
+    print(con, "wecker: ausgeschlafen — ein geliefertes Programm hat den Neustart überlebt (falls einer war)\n");
+    return 7;
+}

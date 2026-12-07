@@ -59,6 +59,7 @@ struct kobj *bank_of(const struct vm_task *t);
 bool         bank_charge(struct bank_charge *c, struct kobj *bank, uint64_t bytes, struct kobj *o0,
                          struct kobj *o1, struct task *task);
 bool         bank_charge_more(struct bank_charge *c, uint64_t more);
+bool         bank_has_room(struct kobj *bank, uint64_t bytes);   // reicht es (noch ohne abzubuchen)? NULL: ja
 void         bank_uncharge(struct bank_charge *c);
 const char  *bank_full_reason(struct kobj *bank, uint64_t bytes);   // Text für err.text
 

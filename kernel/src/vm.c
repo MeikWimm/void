@@ -684,7 +684,7 @@ bool vm_mem_range(struct vm_task *t, uint64_t adr, uint64_t len) {
 static uint32_t rights_needed(enum kobj_type type, bool callh, uint8_t op) {
     if (callh) {
         switch (type) {
-        case KOBJ_CATALOG: return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // open
+        case KOBJ_CATALOG: return op <= 1 ? CAP_R_READ : RIGHTS_UNKNOWN;               // open, build (Etappe 21)
         case KOBJ_CHANNEL: return op == 1 || op == 2 ? CAP_R_READ : RIGHTS_UNKNOWN;    // take, sender
         case KOBJ_DISK:    return op == 0 ? 0 : RIGHTS_UNKNOWN;                        // slice (Rechte bleiben)
         case KOBJ_HLIST:   return op == 0 ? CAP_R_READ : RIGHTS_UNKNOWN;               // get

@@ -84,6 +84,18 @@ struct kobj *kobj_tasklist(void);   // Etappe 12.5: alle Tasks ansehen (ps)
 /* Ein Programm aus programs.tar als Programm-Objekt öffnen (prüft es dabei). */
 struct kobj *program_open(const char *name, char *err, size_t errlen);
 
+/* Etappe 21: ein Programm aus Bytes bauen (Katalog.build) — geprüft wie jedes andere */
+#define PROGRAM_NAME_MAX  40
+#define PROGRAM_BYTES_MAX (1u << 20)
+struct kobj *program_build(const char *name, const uint8_t *bytes, size_t len, char *err, size_t errlen);
+struct kobj *program_rebuild(const char *name, const uint8_t *bytes, size_t len, char *err, size_t errlen);
+bool         program_built(const struct kobj *o);       // gebaut (true) oder aus dem Archiv?
+void         program_build_stats(uint64_t *ok, uint64_t *rejected);   // für explain
+const char  *program_name_problem(const uint8_t *name, size_t len);    // NULL: der Name taugt
+struct vm_task;
+const char  *task_program_make(struct vm_task *t, uint64_t name_adr, uint64_t name_len, uint64_t adr,
+                               uint64_t len, cap_handle *out);
+
 /* Task aus einem Programm-Objekt starten; die Handles legt der Aufrufer danach mit cap_grant an. */
 struct task *task_create(struct kobj *prog, int parent);
 

@@ -1,0 +1,331 @@
+// annahme — nimmt Programme übers Netz an und legt sie in die Ablage (Etappe 21).
+//
+//   void> run annahme +katalog +schublade=programme +netz=21 &
+//   (auf dem Rechner, bei make run)  python3 tools/liefern.py beispiele/gruss.vl
+//   void> run gruss
+//
+// Handles: 0 Konsole, 1 Uhr, 2 Katalog (zum Prüfen, und um eingebaute Namen abzulehnen), 5 die Schublade, in
+// die Programme kommen, 6 ein Netz-Zugang (mit +netz=21 nur für Port 21). Sonst nichts: die annahme
+// kann keine Programme STARTEN — sie prüft sie nur (program(katalog, ...) baut ein Handle, das sie gleich
+// wieder schließt) und legt die Bytes ab. Wer welches Programm mit welchen Handles startet, entscheidet
+// weiterhin nur, wer es startet (die Shell: run NAME +...).
+//
+// Code aus dem Netz anzunehmen ist eine bewusste Entscheidung: ohne laufende annahme kommt nichts
+// herein. Und was hereinkommt, ist nur Bytecode — der Verifier prüft ihn beim Ablegen und bei
+// jedem Start wieder; mehr als die Handles, die man ihm gibt, hat ein Programm nie.
+//
+// Das Protokoll (UDP, Port 21; Zahlen little-endian, Kennung = 4 Bytes, die der Absender wählt):
+//   Rechner -> void   'A' Kennung Länge(4) Namenslänge(1) Name     eine Lieferung beginnt
+//                     'S' Kennung Stelle(4) Daten (bis 224 Bytes)  ein Stück
+//                     'E' Kennung                                  fertig: prüfen und ablegen
+//   void -> Rechner   'O' Kennung Stelle(4)                        so viele Bytes sind angekommen
+//                     'F' Kennung Text                             geprüft und abgelegt
+//                     'X' Kennung Text                             abgelehnt (Grund im Text)
+// Der Rechner schickt das nächste Stück erst, wenn das vorige bestätigt ist, und wiederholt, was
+// unbeantwortet bleibt — UDP darf Datagramme verlieren; doppelte Stücke bestätigt die annahme nur.
+
+import "std.vl";
+import "ip.vl" as ip;
+import "schublade.vl" as sch;
+
+const PORT: int = 21;
+const GROESSE_MAX: int = 262144;    // so groß darf ein Programm sein (= sch.DATEN_MAX)
+const STUECK_MAX: int = 224;
+
+buf daten[248];
+buf aus[248];
+buf zeile[200];
+buf katname[48];
+buf grund[96];
+var von: ip.Absender;
+
+// Die laufende Lieferung (es gibt immer nur eine; eine neue ersetzt sie)
+var aktiv: bool;
+var kennung: int;
+var absender_ip: int;
+var absender_port: int;
+var erwartet: int;          // so viele Bytes kommen insgesamt
+var da: int;                // so viele sind schon da (lückenlos ab 0)
+var fertig: bool;           // geprüft: die Antwort steht in ergebnis (für wiederholte 'E')
+var ergebnis_len: int;
+buf ergebnis[248];
+var namelen: int;
+buf name[32];
+
+// Der Empfangspuffer liegt im gewachsenen Speicher. Zeiger dürfen nicht in den Programmspeicher,
+// also merkt er sich seinen Anfang als Abstand zu einem festen Puffer (wie die Halde der Ablage).
+buf anker[8];
+var puffer_ab: int;
+var puffer_kap: int;
+
+fn puffer(i: int) -> ptr {
+    return anker + puffer_ab + i;
+}
+
+// Platz für n Bytes; ein größerer Puffer ersetzt den alten (der bleibt ungenutzt liegen —
+// er wächst aber nur, wenn ein größeres Programm kommt als je zuvor)
+fn platz(n: int) -> bool {
+    if n <= puffer_kap {
+        return true;
+    }
+    let kap: int = (n + 65535) / 65536 * 65536;
+    let neu: []byte = new [kap]byte;
+    if len(neu) == 0 {
+        return false;
+    }
+    puffer_ab = addr(neu) - anker;
+    puffer_kap = kap;
+    return true;
+}
+
+fn zahl32(p: ptr) -> int {
+    return load8(p) | (load8(p + 1) << 8) | (load8(p + 2) << 16) | (load8(p + 3) << 24);
+}
+
+fn setze32(p: ptr, v: int) {
+    store8(p, v & 255);
+    store8(p + 1, (v >> 8) & 255);
+    store8(p + 2, (v >> 16) & 255);
+    store8(p + 3, (v >> 24) & 255);
+}
+
+var pos: int;
+
+fn dazu(s: str) {
+    pos += copy(zeile[pos..], s);
+}
+
+fn dazu_zahl(n: int) {
+    pos += fmt_int(zeile[pos..], n);
+}
+
+fn zeigen(con: handle) {
+    write_bytes(con, zeile, pos);
+}
+
+fn bestaetigen(port: handle) {
+    aus[0] = 'O';
+    setze32(aus + 1, kennung);
+    setze32(aus + 5, da);
+    _ = ip.senden(port, absender_ip, absender_port, text(aus, 9));
+}
+
+// Antwort an den Absender des letzten Datagramms (art 'F' oder 'X'), mit Text
+fn antwort(port: handle, art: int, k: int, t: str) -> int {
+    aus[0] = art;
+    setze32(aus + 1, k);
+    let n: int = 5 + copy(aus[5..], t);
+    _ = ip.senden(port, von.ip, von.port, text(aus, n));
+    return n;
+}
+
+// Steht ein Programm dieses Namens im Katalog? Das eingebaute ginge vor: run fände das hier nie
+fn eingebaut(kat: handle, nm: str) -> bool {
+    if is_none(kat) {
+        return false;
+    }
+    for i in 0..programs(kat) {
+        let n: int = program_name(kat, i, katname, size(katname));
+        if str_eq(text(katname, n), nm) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Wie der Kernel bei program(): sichtbares ASCII, kein Leerzeichen, kein '/', nicht auf .vbc; dazu
+// kein '.' vorn (".annahme" ist unser Hilfsname beim Ablegen)
+fn name_ok(nm: str) -> bool {
+    if len(nm) == 0 || len(nm) > 32 || nm[0] == '.' {
+        return false;
+    }
+    if len(nm) >= 4 && str_eq(nm[len(nm) - 4..], ".vbc") {
+        return false;
+    }
+    for i in 0..len(nm) {
+        if nm[i] <= 32 || nm[i] >= 127 || nm[i] == '/' {
+            return false;
+        }
+    }
+    return true;
+}
+
+fn anfang(kat: handle, port: handle, n: int) {
+    if n < 10 {
+        return;
+    }
+    let k: int = zahl32(daten + 1);
+    if aktiv && k == kennung && von.ip == absender_ip && von.port == absender_port {
+        bestaetigen(port);              // wiederholtes 'A': unsere Antwort ging verloren
+        return;
+    }
+    let laenge: int = zahl32(daten + 5);
+    let nl: int = daten[9];
+    if 10 + nl > n {
+        return;
+    }
+    let nm: str = text(daten + 10, nl);
+    if !name_ok(nm) {
+        _ = antwort(port, 'X', k, "ungültiger Name (1-32 sichtbare ASCII-Zeichen, kein / und kein Leerzeichen, nicht . vorn oder .vbc hinten)");
+        return;
+    }
+    if eingebaut(kat, nm) {
+        _ = antwort(port, 'X', k, "so heißt schon ein eingebautes Programm (ls zeigt sie)");
+        return;
+    }
+    if laenge <= 0 || laenge > GROESSE_MAX {
+        _ = antwort(port, 'X', k, "Größe muss zwischen 1 Byte und 256 KiB liegen");
+        return;
+    }
+    if !platz(laenge) {
+        _ = antwort(port, 'X', k, "kein Speicher mehr in der Bank der annahme (+speicher=KiB)");
+        return;
+    }
+    aktiv = true;
+    fertig = false;
+    kennung = k;
+    absender_ip = von.ip;
+    absender_port = von.port;
+    erwartet = laenge;
+    da = 0;
+    namelen = copy(name[..], nm);
+    bestaetigen(port);
+}
+
+// Ein Stück oder Ende, das nicht zur laufenden Lieferung gehört: wer es schickt, erfährt, dass seine
+// Lieferung ersetzt wurde (statt nach Sekunden "keine Antwort" — Fund aus dem Test). Fremde können eine
+// Lieferung so abbrechen, aber nicht verfälschen: jeder darf eine neue beginnen (UDP kennt keinen Absender-
+// Nachweis), Stücke nimmt die annahme nur vom Absender des Anfangs.
+fn fremd(port: handle, n: int) -> bool {
+    if n < 5 {
+        return true;
+    }
+    if aktiv && zahl32(daten + 1) == kennung && von.ip == absender_ip && von.port == absender_port {
+        return false;
+    }
+    _ = antwort(port, 'X', zahl32(daten + 1), "eine andere Lieferung hat diese ersetzt");
+    return true;
+}
+
+fn stueck(port: handle, n: int) {
+    if n < 9 || fremd(port, n) {
+        return;
+    }
+    let stelle: int = zahl32(daten + 5);
+    let m: int = n - 9;
+    if stelle == da && !fertig && m <= STUECK_MAX && da + m <= erwartet {
+        for i in 0..m {
+            store8(puffer(da + i), daten[9 + i]);
+        }
+        da += m;
+    }
+    bestaetigen(port);                  // auch bei doppelten oder unpassenden Stücken: so weit sind wir
+}
+
+fn ende(con: handle, kat: handle, fach: handle, port: handle, n: int) {
+    if fremd(port, n) {
+        return;
+    }
+    if !fertig {
+        ergebnis_len = pruefen_und_ablegen(con, kat, fach);
+        fertig = true;
+    }
+    _ = ip.senden(port, von.ip, von.port, text(ergebnis, ergebnis_len));
+}
+
+// Die Antwort auf 'E' in ergebnis bauen; Rückgabe: ihre Länge
+fn pruefen_und_ablegen(con: handle, kat: handle, fach: handle) -> int {
+    let nm: str = text(name, namelen);
+    let bytes: str = text(puffer(0), da);
+    ergebnis[0] = 'X';
+    setze32(ergebnis + 1, kennung);
+    pos = 0;
+    dazu("annahme: ");
+    dazu(nm);
+    dazu(" (");
+    dazu_zahl(da);
+    dazu(" Bytes) ");
+    if da != erwartet {
+        let k: int = 5 + copy(ergebnis[5..], "unvollständig angekommen");
+        dazu("unvollständig — abgelehnt\n");
+        zeigen(con);
+        return k;
+    }
+    // Erst prüfen, dann ablegen: in die Ablage kommt nur, was der Verifier annimmt
+    let p: handle = program(kat, nm, bytes);
+    if is_none(p) {
+        let g: int = last_error(grund, size(grund));
+        let k: int = 5 + copy(ergebnis[5..], "Verifier: ");
+        k += copy(ergebnis[k..], text(grund, g));
+        dazu("abgelehnt: ");
+        dazu(text(grund, g));
+        dazu("\n");
+        zeigen(con);
+        return k;
+    }
+    drop(p);
+    // Stücke sind nicht atomar: erst unter einem Hilfsnamen schreiben, dann in EINEM Schritt umbenennen.
+    // So bleibt ein älteres Programm gleichen Namens startbar, bis das neue ganz da ist — und scheitert
+    // das Schreiben (Ablage voll), ist es nicht verloren (Fund aus Review und Test)
+    let r: int = sch.legen(fach, ".annahme", bytes);
+    if r >= 0 {
+        r = sch.umbenennen(fach, ".annahme", nm);
+    }
+    if r < 0 {
+        _ = sch.weg(fach, ".annahme");
+        let k: int = 5 + copy(ergebnis[5..], "Ablage: ");
+        k += copy(ergebnis[k..], sch.fehler(r));
+        dazu("nicht abgelegt: ");
+        dazu(sch.fehler(r));
+        dazu("\n");
+        zeigen(con);
+        return k;
+    }
+    ergebnis[0] = 'F';
+    let k: int = 5 + copy(ergebnis[5..], "geprüft und abgelegt — in void: run ");
+    k += copy(ergebnis[k..], nm);
+    dazu("geprüft und abgelegt (run ");
+    dazu(nm);
+    dazu(")\n");
+    zeigen(con);
+    return k;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let kat: handle = cap_at(2);
+    let fach: handle = cap_at(5);
+    let zugang: handle = cap_at(6);
+    if kind(zugang) != T_CHANNEL || kind(fach) != T_CHANNEL || kind(kat) != T_CATALOG {
+        print(con, "annahme: braucht Netz und Schublade — run annahme +katalog +schublade=programme +netz=21 &\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let port: handle = ip.oeffnen(zugang, PORT, rx);
+    if is_none(port) {
+        print(con, "annahme: Port 21 — ");
+        print(con, ip.fehler(ip.letzter_fehler()));
+        print(con, "\n");
+        return 1;
+    }
+    print(con, "annahme: wartet auf UDP-Port 21 auf Programme (tools/liefern.py)\n");
+    while true {
+        let n: int = ip.empfangen(rx, daten[..], &von, 0 - 1);
+        if n < 0 {
+            print(con, "annahme: Port geschlossen\n");
+            return 0;
+        }
+        if n == 0 {
+            continue;
+        }
+        let art: int = daten[0];
+        if art == 'A' {
+            anfang(kat, port, n);
+        } else if art == 'S' {
+            stueck(port, n);
+        } else if art == 'E' {
+            ende(con, kat, fach, port, n);
+        }
+    }
+    return 0;
+}

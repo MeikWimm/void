@@ -433,6 +433,12 @@ __attribute__((noreturn)) void kmain(void) {
     run_first_task("schubladen", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
     explain_step(PH_ABLAGE);
 
+    // --- Etappe 21: Programme aus Bytes ---------------------------------------------------
+    trace_phase(PH_BAUEN);
+    kprintf("\n" ANSI_BOLD "Programme aus Bytes" ANSI_RESET " (Code ist nur Daten — der Verifier entscheidet, nicht die Herkunft)\n");
+    run_first_task("baukasten", CAP_R_WRITE | CAP_R_TRANSFER, false, false, false, false);
+    explain_step(PH_BAUEN);
+
     // --- Etappe 14: die Platte als Capability --------------------------------------
     trace_phase(PH_DISK);
     kprintf("\n" ANSI_BOLD "Platte" ANSI_RESET " (ein Handle, Ausschnitte davon, Rechte)\n");

@@ -641,6 +641,7 @@ BUILTINS = {
     "abort":    ([], None),
     # Etappe 7: Programme und Tasks
     "open":     (["handle", "str"], "handle"),  # Katalog: Programm öffnen (wird dabei geprüft)
+    "program":  (["handle", "str", "str"], "handle"),  # Etappe 21: program(katalog, name, bytes) — aus Bytes bauen (Verifier)
     "spawn":    (None, "handle"),               # spawn(programm, h1, h2, ...): neuer Task mit genau diesen Handles
     "wait":     (["handle"], "int"),            # Task: auf Ende warten -> Exit-Code (-1 = abgebrochen)
     "status":   (["handle"], "int"),            # Task: 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet
@@ -730,6 +731,7 @@ BUILTIN_CODE = {
     "bank_destroy": ["cap.call 2 0"],
     "nic_mac": ["cap.call 0 0"], "nic_recv": ["cap.call 1 2"], "nic_send": ["cap.call 2 2"],
     "nic_count": ["cap.call 3 1"], "recv_for": ["cap.call 6 3"], "sends_to": ["chan.owns"],
+    "program": ["cap.callh 1 4"],
 }
 # Welche Art von Objekt erwartet eine eingebaute Funktion als erstes Argument? (T_* von unten)
 # Nur für cap.call: dort bedeutet dieselbe Operationsnummer bei jedem Objekttyp etwas anderes (hlen auf

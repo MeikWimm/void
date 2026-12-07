@@ -1,4 +1,5 @@
 #include "vmboot.h"
+#include "task.h"
 #include "console.h"
 #include "initrd.h"
 #include "kprintf.h"
@@ -26,6 +27,8 @@ static void run(struct vm_module *m, struct vmboot_result *r, uint64_t budget, u
     // Kein fork: der Erzeuger (hier der Kernel) legt fest, was das Programm bekommt.
     cap_grant(&t->caps, 0, kobj_console(), console_rights);
     cap_grant(&t->caps, 1, kobj_clock(), CAP_R_READ);
+    // Etappe 21: der Katalog zum Lesen (nicht weitergeben) — die Tests zu Katalog.build brauchen ihn
+    cap_grant(&t->caps, 2, kobj_catalog(), CAP_R_READ);
     uint64_t t0 = timer_now_us();
     // vm_run gibt beim Timer-Tick ab (Etappe 7) — hier ohne Scheduler einfach weitermachen
     while (t->executed < budget) {

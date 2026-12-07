@@ -262,6 +262,10 @@ def assemble(src):
         code.append(0x64)   # end des Funktionsrumpfs
         return bytes(code)
 
+    # Etappe 21: Segmente aus lauter Nullen weglassen — der Programmspeicher beginnt ohnehin mit Nullen.
+    # Das macht Dateien mit großen var-Feldern klein (die Ablage: 150 KB -> wenige KB); wichtig, seit
+    # Programme übers Netz kommen und in der Ablage liegen.
+    data = [(off, blob) for off, blob in data if any(blob)]
     out = bytearray(b"VOID")
     out += struct.pack("<HHIHH", 1, len(funcs), memory, findex["main"], len(data))
     for off, blob in data:

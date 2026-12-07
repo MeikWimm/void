@@ -6,7 +6,7 @@
 // Schublade hat, kann sie nicht einmal benennen — es gibt keine Pfade, die bei einer Wurzel beginnen.
 //
 //   import "schublade.vl" as sch;
-//   _ = sch.legen(s, "gruss", "hallo");          // Daten unter einem Namen (ersetzt, bis 1024 Bytes)
+//   _ = sch.legen(s, "gruss", "hallo");          // Daten unter einem Namen (ersetzt, bis 256 KiB)
 //   let n: int = sch.lesen(s, "gruss", ziel[..]);
 //   _ = sch.hinlegen(s, "post", tx);             // ein Handle unter einem Namen (braucht Weitergaberecht)
 //   let h: handle = sch.holen(s, "post");        // eine Kopie davon
@@ -25,6 +25,7 @@ pub const OP_SCHUBLADE: int = 5;   // Name                 -> 0, neue Schublade 
 pub const OP_NUR_LESEN: int = 6;   //                      -> 0, dieselbe Schublade nur zum Lesen
 pub const OP_WEG: int = 7;         // Name                 -> 0
 pub const OP_EINTRAG: int = 8;     // Nummer i             -> Art des i-ten Eintrags, Größe, Name
+pub const OP_UMBENENNEN: int = 9;  // Name, neuer Name     -> 0 (ersetzt einen Eintrag gleicher Art; Etappe 21)
 
 // Arten von Einträgen
 pub const DATEN: int = 1;
@@ -43,22 +44,25 @@ pub const UNGUELTIG: int = 0 - 8;     // Name leer, zu lang, mit '/', oder Daten
 pub const GESTOERT: int = 0 - 9;      // ein langer Text wurde beim Schreiben von jemand anderem ersetzt
 
 pub const NAME_MAX: int = 32;
-pub const DATEN_MAX: int = 1024;
+pub const DATEN_MAX: int = 262144;    // Etappe 21: 256 KiB pro Eintrag (vorher 1024) — genug für Programme
 pub const STUECK: int = 200;          // so viele Daten-Bytes reisen in einer Nachricht
+pub const KOPF: int = 6;              // Byte 0 Art, 1 Namenslänge, 2-5 Zahl (Stelle, Nummer), ab 6 der Name
 
 buf sch_frage[256];
 buf sch_antwort[256];
 
-// Anfrage zusammensetzen: Byte 0 Art, 1 Namenslänge, 2-3 Zahl, ab 4 der Name, dahinter Daten
+// Anfrage zusammensetzen: Byte 0 Art, 1 Namenslänge, 2-5 Zahl, ab 6 der Name, dahinter Daten
 fn bauen(op: int, name: str, zahl: int, daten: str) -> int {
-    if len(name) > NAME_MAX || len(daten) > STUECK {
+    if len(name) > NAME_MAX || len(daten) > STUECK || zahl < 0 || zahl > 0x7FFFFFFF {
         return 0 - 1;
     }
     sch_frage[0] = op;
     sch_frage[1] = len(name);
     sch_frage[2] = zahl & 0xFF;
     sch_frage[3] = (zahl >> 8) & 0xFF;
-    let p: int = 4;
+    sch_frage[4] = (zahl >> 16) & 0xFF;
+    sch_frage[5] = (zahl >> 24) & 0xFF;
+    let p: int = KOPF;
     for i in 0..len(name) {
         sch_frage[p] = name[i];
         p += 1;
@@ -187,6 +191,21 @@ pub fn lesen(s: handle, name: str, ziel: []byte) -> int {
         return len(ziel);
     }
     return gesamt;
+}
+
+// Etappe 21: Eintrag alt heißt danach neu — in EINEM Schritt; lag unter neu schon etwas derselben Art,
+// ist es ersetzt (sonst FALSCHE_ART). So ersetzt man Daten atomar: erst unter einem Hilfsnamen schreiben,
+// dann umbenennen. Schubladen lassen sich nicht umbenennen (FALSCHE_ART).
+pub fn umbenennen(s: handle, alt: str, neu: str) -> int {
+    if len(neu) == 0 || len(neu) > NAME_MAX {
+        return UNGUELTIG;
+    }
+    return einfach(s, OP_UMBENENNEN, alt, 0, neu, none());
+}
+
+// Etappe 21: wie groß sind die Daten unter name? Bytes oder ein Fehler (FEHLT, FALSCHE_ART ...)
+pub fn groesse(s: handle, name: str) -> int {
+    return einfach(s, OP_LESEN, name, 0, "", none());
 }
 
 // Ein Handle unter name ablegen (eine Kopie; braucht das Weitergaberecht — sonst FALSCHE_ART).

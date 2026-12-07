@@ -116,6 +116,7 @@ Kommentare `// ...`.
 | `size(x) -> int` | Größe eines Puffers oder Speicherplatzes in Bytes |
 | `abort()` | Programm mit Fehler beenden |
 | `open(katalog, name) -> handle` | Programm aus dem Katalog öffnen (wird dabei geprüft) |
+| `program(katalog, name, bytes: str) -> handle` | Programm aus Bytes im eigenen Speicher bauen (Etappe 21) — der Kernel kopiert und prüft sie wie bei `open` (braucht wie `open` den Katalog); leer, wenn der Verifier (oder der Name, oder die Bank) nicht passt, Grund in `last_error` |
 | `spawn(programm, h1, …, h8) -> handle` | neuer Task mit genau diesen Handles (jedes braucht `R_TRANSFER`) |
 | `wait(task) -> int` | auf das Ende warten, Exit-Code (-1 bei Abbruch) |
 | `status(task) -> int`, `kill(task)` | 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet |
@@ -362,8 +363,9 @@ man darin schreiben darf. Mit der Bibliothek `schublade.vl` redet man mit ihr:
 import "schublade.vl" as sch;
 
 let s: handle = cap_at(5);                          // run NAME +schublade gibt eine in Platz 5
-_ = sch.legen(s, "gruss", "hallo");                 // Text unter einem Namen (bis 1024 Bytes)
+_ = sch.legen(s, "gruss", "hallo");                 // Daten unter einem Namen (bis 256 KiB)
 let n: int = sch.lesen(s, "gruss", puffer[..]);     // Länge oder ein Fehler (sch.FEHLT ...)
+let g: int = sch.groesse(s, "gruss");               // wie groß sind die Daten? (Etappe 21)
 _ = sch.hinlegen(s, "post", tx);                    // ein Handle unter einem Namen (Weitergaberecht)
 let h: handle = sch.holen(s, "post");               // eine Kopie (leer, wenn es keins gibt)
 let u: handle = sch.schublade(s, "briefe");         // Unter-Schublade, wird angelegt
@@ -420,6 +422,49 @@ QEMU sein "user"-Netz ein). Beispiel: `programs/widerhall.vl` (UDP-Echo auf Port
 `recv_for(rx, puffer, max, ms)` ist `recv` mit Frist (-3 = Zeit um) — damit wartet `ping` höchstens
 eine Sekunde und der Netz-Dienst wiederholt ARP-Anfragen. Die Frist läuft auch über eine Sicherung
 hinweg weiter (`programs/geduld.vl`).
+
+### Programme aus Bytes, Programme übers Netz (Etappe 21)
+
+Bis Etappe 20 kamen Programme nur aus dem **Katalog** — dem Archiv, das beim Booten mitkommt.
+`program(katalog, name, bytes)` baut aus Bytes im eigenen Speicher ein Programm-Handle; der Kernel
+kopiert sie und prüft sie mit demselben Verifier wie bei `open`:
+
+```
+let p: handle = program(kat, "bau", text(bytes));   // bytes: ein .vbc, Byte für Byte (docs/vbc.md)
+if is_none(p) {
+    let k: int = last_error(grund, size(grund));    // z. B. "bau: f0, Byte 27 (cap.call): erwartet Handle, liegt Zahl"
+}
+let t: handle = spawn(p, con);                      // startet mit genau diesen Handles
+```
+
+Gebunden ist das an den **Katalog**, wie `open`: wer keinen hat (`run` ohne `+katalog`), bekommt keine
+Programme und kann also keine Tasks starten — genau wie vor Etappe 21. Ansonsten kommt die Sicherheit
+vom Verifier und von den Handles, nicht davon, wer den Code geschrieben hat: ein gebautes Programm
+bekommt beim Start nur, was sein Erbauer ihm gibt (`programs/baukasten.vl` baut eins von Hand und zeigt,
+wie der Verifier Fälschungen abweist). Bezahlt wird es aus der Bank des Erbauers; die Sicherung nimmt
+gebaute Programme samt Bytes mit (und prüft sie beim Laden der Welt noch einmal).
+
+Damit kommen Programme **übers Netz**, ganz ohne neue Kernel-Teile:
+
+```
+void> run annahme +katalog +schublade=programme +netz=21 &
+$ python3 tools/liefern.py beispiele/gruss.vl       (auf dem Rechner; .vl wird übersetzt, .vbc geht direkt)
+void> ls                                           (zeigt gruss unter "geliefert")
+void> run gruss
+```
+
+Die **annahme** (`programs/annahme.vl`) nimmt Programme per UDP an (Port 21; `make run` leitet
+`127.0.0.1:5556` dorthin weiter), prüft sie mit `program()` und legt die Bytes in ihre Schublade.
+Sie kann selbst nichts starten. `run NAME` sucht zuerst im Katalog — ein geliefertes Programm verdeckt
+nie ein eingebautes, die annahme lehnt solche Namen gleich ab —, dann in der Schublade `programme`:
+dort holt der **lader** (`programs/lader.vl`) die Bytes in der Bank des neuen Jobs und baut das
+Programm. Was in der Ablage liegt, kann jeder geändert haben, der dort schreiben darf — der Verifier
+prüft deshalb bei **jedem** Start. Wer keine annahme laufen lässt, bekommt nichts übers Netz.
+
+Das Protokoll (in `programs/annahme.vl` beschrieben) bestätigt jedes Stück; was unbestätigt bleibt,
+schickt `tools/liefern.py` noch einmal. Die Antwort auf das Ende kommt erst nach Verifier und Ablage —
+oder mit dem Grund, warum nicht ("Verifier: ...", "so heißt schon ein eingebautes Programm").
+Einträge der Ablage fassen seit Etappe 21 bis zu 256 KiB (`sch.DATEN_MAX`).
 
 ### Verleihen und zurücknehmen
 

@@ -22,6 +22,7 @@ import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -84,7 +85,7 @@ class Vm:
         """disk: "fresh" = neue, leere 64-MiB-Platte (wie make run); "fresh8" = die alte 8-MiB-Platte (für Tests,
         die mit ihrer Aufteilung rechnen); None = keine; sonst Pfad eines Abbilds.
         net (Etappe 19): None = keine Netzkarte; "user" = QEMUs eingebautes Netz (Gateway 10.0.2.2),
-        UDP-Port self.udp_port des Rechners -> Port 7 im Gast; ("dgram", peer) = die Rahmen gehen als
+        UDP-Port self.udp_port des Rechners -> Port 7 im Gast, self.liefer_port -> Port 21 (Etappe 21); ("dgram", peer) = die Rahmen gehen als
         UDP-Pakete an einen Partner im Test (peer: ein Peer-Objekt, siehe EthPeer)."""
         # Kurzer Pfad: Unix-Sockets dürfen höchstens 108 Zeichen lang sein
         self.tmp = tempfile.mkdtemp(prefix="vt-", dir="/tmp" if os.path.isdir("/tmp") else None)
@@ -116,9 +117,12 @@ class Vm:
         # Etappe 19: Netzkarte
         self.net = net
         self.udp_port = None
+        self.liefer_port = None
         if net == "user":
             self.udp_port = free_udp_port()
-            cmd += ["-netdev", "user,id=netz,hostfwd=udp:127.0.0.1:%d-:7" % self.udp_port,
+            self.liefer_port = free_udp_port()      # Etappe 21: -> Port 21 im Gast (annahme)
+            cmd += ["-netdev", "user,id=netz,hostfwd=udp:127.0.0.1:%d-:7,hostfwd=udp:127.0.0.1:%d-:21"
+                    % (self.udp_port, self.liefer_port),
                     "-device", "virtio-net-pci,netdev=netz,disable-legacy=on"]
         elif isinstance(net, tuple) and net[0] == "dgram":
             peer = net[1]
@@ -324,6 +328,16 @@ def boot_to_shell(vm, timeout=120):
             vm.expect(r"void> ", 30)
 
 
+def warte_im_text(vm, pattern, seit=0, timeout=30):
+    """Warten, bis pattern irgendwo ab Stelle seit der Konsole steht — für Ausgaben von Hintergrund-Jobs,
+    die vor oder nach dem Prompt kommen können (expect sucht nur hinter der letzten gefundenen Stelle)."""
+    deadline = time.time() + timeout
+    while not re.search(pattern, vm.text()[seit:]):
+        if time.time() > deadline:
+            raise Failed("nach %d s nicht gesehen: %r" % (timeout, pattern))
+        time.sleep(0.05)
+
+
 def reboot(vm, iso=None):
     """QEMU beenden und mit derselben Platte neu starten (der Aufrufer schließt die neue VM)."""
     vm.stop()
@@ -373,6 +387,10 @@ BOOT_PROGRAMS = [
     ("marke_ok", r"beendet +Exit-Code 0"),
     ("marke_fremd", r"abgebrochen Handle hat kein Leserecht"),
     ("marke_senden", r"abgebrochen Handle wurde widerrufen"),
+    # Etappe 21: Programme aus Bytes
+    ("bau_ok", r"beendet +Exit-Code 0"),
+    ("bau_bereich", r"abgebrochen Katalog\.build: Bytes liegen außerhalb des Programmspeichers"),
+    ("bau_recht", r"abgebrochen Handle hat kein Leserecht"),
 ]
 
 
@@ -393,6 +411,13 @@ def t_boot(vm):
             or "abgebrochen: ??X\n" not in t):
         raise Failed("tests/ausgabe.vbc: Filter für Programmtext stimmt nicht")
     check_schubladen(t[t.index("Ablage (Schubladen statt Dateien"):])
+    # Etappe 21: baukasten baut ein Programm aus Bytes und lässt drei Fälschungen abweisen
+    for want in ("bau: Hallo! Ich war eben noch Bytes", "bau endete mit Exit-Code 42",
+                 "letztes Byte kaputt -> leeres Handle: bau: f0: Funktion endet nicht mit end",
+                 "Zahl statt Handle -> leeres Handle: bau: f0, Byte 27 (cap.call): erwartet Handle, liegt Zahl",
+                 'Name "mit leerzeichen" -> leeres Handle: Programmname'):
+        if want not in t:
+            raise Failed("baukasten: %r fehlt" % want)
     if "keine Netzkarte — Vorführung übersprungen" not in t:
         raise Failed("ohne Netzkarte: die Vorführung netzkarte wurde nicht übersprungen")
     for name in ("hello", "fib", "caps", "primzahlen", "sprache"):
@@ -829,7 +854,7 @@ def t_ablage(vm):
     if re.search(r"briefe/", out(vm, "ablage")):
         raise Failed("weg briefe ging nicht")
     t = out(vm, "speicher")
-    if not re.search(r"Ablage: \d+ von 1024 KiB", t):
+    if not re.search(r"Ablage: \d+ von 8192 KiB", t):        # Etappe 21: 8 MiB (gelieferte Programme)
         raise Failed("speicher zeigt die Bank der Ablage nicht: %r" % t)
     t = out(vm, "run schubladen +katalog", timeout=60)
     check_schubladen(t)
@@ -1968,8 +1993,9 @@ def t_welt_frist(vm):
     t = out(vm, "run geduld", timeout=30)
     if not re.search(r"geduld: recv_for -> -3 nach 3\d{3} ms", t) or "[geduld beendet, Exit-Code 0" not in t:
         raise Failed("geduld: %r" % t[-400:])
+    seit = len(vm.text())
     vm.line("run geduld &")
-    vm.expect(r"geduld: warte 3 s", 30)
+    warte_im_text(vm, r"geduld: warte 3 s", seit)     # kann vor oder nach dem Prompt kommen
     if not re.search(r"gesichert: Sicherung Nr\. \d+\n", vm.line("sichern")):
         raise Failed("sichern ging nicht")
     vm2 = reboot(vm)
@@ -2108,6 +2134,188 @@ def run_one(entry, isos, verbose):
     if peer is not None:
         peer.close()
     return name, ok, why, dt, out
+
+
+# ============================================================ Etappe 21: Programme nachladen
+
+ANNAHME = "run annahme +katalog +schublade=programme +netz=21 &"
+
+
+def liefer_modul():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import liefern
+    return liefern
+
+
+def annahme_starten(vm):
+    vm.line(ANNAHME)
+    vm.expect(r"annahme: wartet auf UDP-Port 21", 30)
+
+
+def roh(vm, paket, warte=1.0):
+    """Ein Datagramm an die annahme schicken, alle Antworten (bis warte s Ruhe) zurückgeben. Immer vom
+    selben Socket aus: die annahme nimmt Stücke nur vom Absender des Anfangs an."""
+    s = getattr(vm, "roh_socket", None)
+    if s is None:
+        s = vm.roh_socket = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(warte)
+    s.sendto(paket, ("127.0.0.1", vm.liefer_port))
+    antworten = []
+    try:
+        while True:
+            antworten.append(s.recvfrom(2048)[0])
+    except socket.timeout:
+        pass
+    return antworten
+
+
+@test("liefern", "", net="user")
+def t_liefern(vm):
+    """Etappe 21: Programme übers Netz liefern — annehmen, prüfen, ablegen, starten; Ablehnungen; Protokoll."""
+    L = liefer_modul()
+    boot_to_shell(vm)
+    if "open: Programm gruss gibt es nicht" not in out(vm, "run gruss"):
+        raise Failed("gruss gibt es vor der Lieferung schon?")
+    if "annahme: braucht Netz und Schublade" not in out(vm, "run annahme", timeout=30):
+        raise Failed("annahme ohne Handles")
+    # Ohne laufende annahme kommt nichts herein
+    try:
+        L.liefern(L.uebersetzen("beispiele/gruss.vl"), "gruss", port=vm.liefer_port, versuche=3)
+        raise Failed("Lieferung ohne annahme wurde angenommen")
+    except L.Fehler as e:
+        if "keine Antwort" not in str(e):
+            raise Failed("ohne annahme: %s" % e)
+    annahme_starten(vm)
+    gruss = L.uebersetzen("beispiele/gruss.vl")
+    r = L.liefern(gruss, "gruss", port=vm.liefer_port)
+    if "geprüft und abgelegt" not in r:
+        raise Failed("Antwort auf die Lieferung: %r" % r)
+    vm.expect(r"annahme: gruss \(%d Bytes\) geprüft und abgelegt \(run gruss\)" % len(gruss), 10)
+    t = out(vm, "ls")
+    if not re.search(r"geliefert \(in der Ablage unter programme/.*\n  gruss  \(%d Bytes\)" % len(gruss), t):
+        raise Failed("ls zeigt gruss nicht: %r" % t[-300:])
+    t = out(vm, "run gruss", timeout=30)
+    if "gruss: Hallo aus der Ablage! Ich kam übers Netz und habe 2 Handles" not in t:
+        raise Failed("run gruss: %r" % t)
+    # Rechte kommen vom run-Befehl, nicht von der Herkunft
+    if "habe 3 Handles" not in out(vm, "run gruss +katalog", timeout=30):
+        raise Failed("run gruss +katalog: gruss hat nicht 3 Handles")
+    # Abgelehnt: kaputter Bytecode (Verifier), eingebaute Namen, ungültige Namen, zu groß
+    kaputt = gruss[:len(gruss) // 2]           # abgeschnitten: der Verifier sieht es sofort
+    for daten, name, grund in ((kaputt, "kaputt", "Verifier: "),
+                               (gruss, "shell", "eingebautes Programm"),
+                               (gruss, "a b", "ungültiger Name"),
+                               (gruss, "a/b", "ungültiger Name"),
+                               (gruss, ".annahme", "ungültiger Name"),
+                               (gruss, "x.vbc", "ungültiger Name"),
+                               (b"VOID", "winzig", "Verifier: ")):
+        try:
+            r = L.liefern(daten, name, port=vm.liefer_port)
+            raise Failed("%s wurde angenommen: %r" % (name, r))
+        except L.Fehler as e:
+            if grund not in str(e):
+                raise Failed("%s abgelehnt mit %r (erwartet %r)" % (name, str(e), grund))
+    if "kaputt" in out(vm, "ablage programme"):
+        raise Failed("ein abgelehntes Programm liegt in der Ablage")
+    # Protokoll: zu groß, Lücken und doppelte Stücke
+    a = roh(vm, b"A" + struct.pack("<IIB", 77, 300 * 1024, 4) + b"gros")
+    if not a or a[0][:1] != b"X" or "256 KiB" not in a[0][5:].decode():
+        raise Failed("300 KiB: %r" % a)
+    if roh(vm, b"A" + struct.pack("<IIB", 78, 10, 4) + b"luke") != [b"O" + struct.pack("<II", 78, 0)]:
+        raise Failed("Anfang wurde nicht bestätigt")
+    if roh(vm, b"S" + struct.pack("<II", 78, 5) + b"12345") != [b"O" + struct.pack("<II", 78, 0)]:
+        raise Failed("ein Stück mit Lücke wurde angenommen")
+    fremd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)       # anderer Absender: wird nicht gehört
+    fremd.sendto(b"S" + struct.pack("<II", 78, 0) + b"XXXXX", ("127.0.0.1", vm.liefer_port))
+    fremd.close()
+    # hätte der Fremde 5 Bytes untergebracht, stünde die Bestätigung jetzt bei 5, nicht bei 3
+    if roh(vm, b"S" + struct.pack("<II", 78, 0) + b"123") != [b"O" + struct.pack("<II", 78, 3)]:
+        raise Failed("erstes Stück (oder ein fremder Absender durfte mitschreiben)")
+    if roh(vm, b"S" + struct.pack("<II", 78, 0) + b"123") != [b"O" + struct.pack("<II", 78, 3)]:
+        raise Failed("doppeltes Stück verschob die Stelle")
+    a = roh(vm, b"E" + struct.pack("<I", 78))
+    if not a or a[0][:1] != b"X" or "unvollständig" not in a[0][5:].decode():
+        raise Failed("Ende einer halben Lieferung: %r" % a)
+    # eine neue Lieferung (anderer Absender) ersetzt diese: wer weiterschickt, erfährt es sofort
+    fremd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    fremd.sendto(b"A" + struct.pack("<IIB", 79, 10, 4) + b"neue", ("127.0.0.1", vm.liefer_port))
+    fremd.settimeout(5)
+    fremd.recvfrom(2048)
+    fremd.close()
+    a = roh(vm, b"S" + struct.pack("<II", 78, 3) + b"45")
+    if not a or a[0][:1] != b"X" or "ersetzt" not in a[0][5:].decode():
+        raise Failed("Stück einer ersetzten Lieferung: %r" % a)
+    # ein großes Programm (die Shell selbst, unter anderem Namen)
+    with open(os.path.join(BUILD, "programs", "shell.vbc"), "rb") as f:
+        gross = f.read()
+    if "geprüft und abgelegt" not in L.liefern(gross, "shell2", port=vm.liefer_port):
+        raise Failed("die Shell als shell2")
+    t = out(vm, "ablage programme")
+    if ".annahme" in t:
+        raise Failed("der Hilfsname der annahme blieb liegen: %r" % t)
+    if not re.search(r"shell2 +Text, %d Bytes" % len(gross), t) or not re.search(r"gruss +Text, %d Bytes" % len(gruss), t):
+        raise Failed("ablage programme: %r" % t)
+    # zu wenig Speicher in der Bank des Jobs: der lader sagt es, nichts bleibt hängen
+    t = out(vm, "run shell2 +speicher=64", timeout=60)
+    if "shell2 (geliefert): " not in t:
+        raise Failed("shell2 mit 64 KiB: %r" % t)
+    # Geprüft wird bei JEDEM Start: wer die Bytes in der Ablage ersetzt, bekommt kein Programm
+    vm.line("leg programme/gruss das ist kein Programm")
+    t = out(vm, "run gruss", timeout=30)
+    if "gruss (geliefert): gruss: keine void-Datei" not in t:
+        raise Failed("überschriebenes gruss: %r" % t)
+    # neu liefern ersetzt; weg entfernt
+    if "geprüft und abgelegt" not in L.liefern(gruss, "gruss", port=vm.liefer_port):
+        raise Failed("gruss ein zweites Mal")
+    if "Hallo aus der Ablage" not in out(vm, "run gruss", timeout=30):
+        raise Failed("gruss nach dem Ersetzen")
+    vm.line("weg programme/gruss")
+    if "open: Programm gruss gibt es nicht" not in out(vm, "run gruss"):
+        raise Failed("gruss nach weg")
+    t = out(vm, "jobs")
+    if "annahme" not in t:
+        raise Failed("annahme läuft nicht mehr: %r" % t)
+    vm.expect_not(NO_CRASH)
+
+
+@test("liefern-welt", "", net="user")
+def t_liefern_welt(vm):
+    """Etappe 21: gelieferte Programme überstehen sichern + Neustart — in der Ablage und mitten im Lauf."""
+    L = liefer_modul()
+    boot_to_shell(vm)
+    annahme_starten(vm)
+    for name in ("gruss", "wecker"):
+        if "geprüft und abgelegt" not in L.liefern(L.uebersetzen("beispiele/%s.vl" % name), name,
+                                                    port=vm.liefer_port):
+            raise Failed("Lieferung %s" % name)
+    seit = len(vm.text())
+    vm.line("run wecker &")
+    warte_im_text(vm, r"wecker: ich schlafe 20 Sekunden", seit)
+    if not re.search(r"gesichert: Sicherung Nr\. 1\n", vm.line("sichern")):
+        raise Failed("sichern")
+    vm2 = reboot(vm)
+    try:
+        vm2.expect(r"Welt aus Sicherung Nr\. 1 wiederhergestellt", 120)
+        vm2.expect(r"wiederhergestellt aus Sicherung Nr\. 1 — alles läuft weiter, wo es war\n", 30)
+        vm2.expect(r"void> ", 30)
+        t = out(vm2, "jobs")
+        if "wecker" not in t or "annahme" not in t:
+            raise Failed("jobs nach dem Neustart: %r" % t)
+        if "Hallo aus der Ablage" not in out(vm2, "run gruss", timeout=30):
+            raise Failed("gruss nach dem Neustart")
+        # der wecker lief beim Sichern: seine Bytes kamen mit der Sicherung, er schläft zu Ende
+        vm2.expect(r"wecker: ausgeschlafen", 40)
+        if "[wecker beendet, Exit-Code 7" not in out(vm2, "jobs"):
+            raise Failed("das Ende des geladenen weckers wird nicht gemeldet")
+        # und die annahme nimmt nach dem Neustart weiter an (ihr Port lebt im Netz-Dienst weiter)
+        if "geprüft und abgelegt" not in L.liefern(L.uebersetzen("beispiele/gruss.vl"), "gruss2",
+                                                    port=vm2.liefer_port):
+            raise Failed("Lieferung nach dem Neustart")
+        if "Hallo aus der Ablage" not in out(vm2, "run gruss2", timeout=30):
+            raise Failed("gruss2")
+        vm2.expect_not(NO_CRASH)
+    finally:
+        vm2.stop()
 
 
 def main():

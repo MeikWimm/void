@@ -1,0 +1,27 @@
+// gruss — ein Programm, das nicht im Katalog steht, sondern geliefert wird (Etappe 21).
+//
+//   void> run annahme +katalog +schublade=programme +netz=21 &
+//   $ python3 tools/liefern.py beispiele/gruss.vl
+//   void> run gruss
+//
+// Es bekommt, was jedes Programm von run bekommt: Konsole (Platz 0) und Uhr (Platz 1) — mehr nicht.
+// Dass es übers Netz kam, ändert daran nichts: Rechte kommen von Handles, nicht von der Herkunft.
+
+import "std.vl";
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    print(con, "gruss: Hallo aus der Ablage! Ich kam übers Netz und habe ");
+    let n: int = 0;
+    for i in 0..32 {
+        if !is_none(cap_at(i)) {
+            n += 1;
+        }
+    }
+    print_int(con, n);
+    print(con, " Handles — ");
+    print_int(con, now(uhr) / 1000000);
+    print(con, " s nach dem Start der Welt\n");
+    return 0;
+}

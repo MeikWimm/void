@@ -172,6 +172,10 @@ bool bank_charge(struct bank_charge *c, struct kobj *bank, uint64_t bytes, struc
     return true;
 }
 
+bool bank_has_room(struct kobj *bank, uint64_t bytes) {
+    return bank == NULL || room(B(bank), bytes);
+}
+
 bool bank_charge_more(struct bank_charge *c, uint64_t more) {
     if (c->bank == NULL) {
         return true;

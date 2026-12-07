@@ -1,0 +1,10 @@
+// Etappe 21: Bauen braucht den Katalog mit Leserecht — wie open. Ohne Katalog keine Programme, keine Tasks.
+
+buf b[16];
+
+fn main() -> int {
+    let blind: handle = restrict(cap(2), 0);
+    let p: handle = program(blind, "x", text(b, 4));      // Abbruch: kein Leserecht
+    drop(p);
+    return 0;
+}

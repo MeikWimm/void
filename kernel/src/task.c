@@ -61,6 +61,7 @@ struct program {
     struct kobj        obj;
     struct bank_charge ch;
     uint64_t           bytes;
+    bool               built;       // Etappe 21: aus Bytes im Programmspeicher gebaut (nicht aus dem Archiv)
 };
 
 static void program_release(struct kobj *o) {
@@ -74,6 +75,39 @@ struct bank_charge *program_charge(struct kobj *o) {
     return &((struct program *)o)->ch;
 }
 
+bool program_built(const struct kobj *o) {
+    return ((const struct program *)o)->built;
+}
+
+/* Prüfen und als Programm-Objekt verpacken. why: Grund des Scheiterns (meist der Verifier) */
+/* Was ein geprüftes Modul den Kernel kostet: die Kopie der Datei (1x), Sprungziele (4 Bytes pro
+   Code-Byte), Funktions- und Typtabellen — grob 5x die Datei (Fund aus dem Review: 3x war zu wenig) */
+static uint64_t program_cost(size_t len) {
+    return sizeof(struct program) + 5 * (uint64_t)len + 4096;
+}
+
+static struct kobj *program_new(const char *name, const uint8_t *bytes, size_t len, bool built,
+                                char *why, size_t whylen) {
+    struct vm_module *m = vm_load(name, bytes, len, why, whylen);
+    if (m == NULL) {
+        return NULL;
+    }
+    struct program *p = kzalloc(sizeof *p);
+    if (p == NULL) {
+        vm_module_free(m);
+        ksnprintf(why, whylen, "kein Speicher");
+        return NULL;
+    }
+    p->bytes = program_cost(len);
+    p->built = built;
+    struct kobj *o = &p->obj;
+    o->type = KOBJ_PROGRAM;
+    o->name = m->name;
+    o->data = m;
+    o->release = program_release;
+    return o;       // refs = 0: wer es behält, ruft kobj_get (Handle, Task)
+}
+
 struct kobj *program_open(const char *name, char *err, size_t errlen) {
     char file[64];
     ksnprintf(file, sizeof file, "%s.vbc", name);
@@ -83,25 +117,74 @@ struct kobj *program_open(const char *name, char *err, size_t errlen) {
         return NULL;
     }
     char why[128];
-    struct vm_module *m = vm_load(f->name, f->data, f->size, why, sizeof why);
-    if (m == NULL) {
+    struct kobj *o = program_new(f->name, f->data, f->size, false, why, sizeof why);
+    if (o == NULL) {
         ksnprintf(err, errlen, "%s.vbc: %s", name, why);  // meist der Verifier, selten Speichermangel
-        return NULL;
     }
-    struct program *p = kzalloc(sizeof *p);
-    if (p == NULL) {
-        vm_module_free(m);
-        ksnprintf(err, errlen, "kein Speicher");
-        return NULL;
-    }
-    p->bytes = sizeof *p + 3 * (uint64_t)f->size + 4096;     // grob: Kopie, Funktionstabellen, Sprungziele
-    struct kobj *o = &p->obj;
-    o->type = KOBJ_PROGRAM;
-    o->name = m->name;
-    o->data = m;
-    o->release = program_release;
-    return o;       // refs = 0: wer es behält, ruft kobj_get (Handle, Task)
+    return o;
 }
+
+/* Etappe 21: Programmnamen, die nicht aus dem Archiv kommen, landen in ps, jobs und Fehlermeldungen
+   auf der Konsole — nur sichtbares ASCII (keine Escape-Sequenzen, keine Leerzeichen), kein '/', und
+   nicht auf ".vbc" (ps zeigte "shell.vbc" sonst als "shell" — Fund aus dem Review) */
+const char *program_name_problem(const uint8_t *name, size_t len) {
+    if (len == 0 || len > PROGRAM_NAME_MAX) {
+        return "Programmname leer oder länger als 40 Bytes";
+    }
+    for (size_t i = 0; i < len; i++) {
+        if (name[i] <= 0x20 || name[i] >= 0x7F || name[i] == '/') {
+            return "Programmname: nur sichtbare ASCII-Zeichen, kein '/' und keine Leerzeichen";
+        }
+    }
+    if (len >= 4 && memcmp(name + len - 4, ".vbc", 4) == 0) {
+        return "Programmname: nicht auf .vbc (so heißen die Dateien im Archiv)";
+    }
+    return NULL;
+}
+
+static uint64_t built_ok, built_rejected;
+
+void program_build_stats(uint64_t *ok, uint64_t *rejected) {
+    *ok = built_ok;
+    *rejected = built_rejected;
+}
+
+static struct kobj *build(const char *name, const uint8_t *bytes, size_t len, char *err, size_t errlen,
+                          bool count) {
+    if (len > PROGRAM_BYTES_MAX) {
+        built_rejected += count;
+        ksnprintf(err, errlen, "%s: %lu Bytes (erlaubt bis %u)", name, (uint64_t)len, PROGRAM_BYTES_MAX);
+        return NULL;
+    }
+    char why[128];
+    struct kobj *o = program_new(name, bytes, len, true, why, sizeof why);
+    if (o == NULL) {
+        ksnprintf(err, errlen, "%s: %s", name, why);
+        if (count) {
+            built_rejected++;
+            TRACE(TC_VM, "Katalog.build: %lu Bytes abgelehnt — kein Programm-Objekt, das leere Handle", (uint64_t)len);
+        }
+        return NULL;
+    }
+    if (count) {
+        built_ok++;
+        TRACE(TC_VM, "Programm aus %lu Bytes im Programmspeicher gebaut — der Verifier hat es angenommen",
+              (uint64_t)len);
+    }
+    return o;
+}
+
+struct kobj *program_build(const char *name, const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    return build(name, bytes, len, err, errlen, true);
+}
+
+/* Beim Laden einer Sicherung: dasselbe, aber kein neues "gebaut" in Zählern und Trace (Fund aus dem Review) */
+struct kobj *program_rebuild(const char *name, const uint8_t *bytes, size_t len, char *err, size_t errlen) {
+    return build(name, bytes, len, err, errlen, false);
+}
+
+/* Bank des Aufrufers belasten und ein Handle (lesen, weitergeben) anlegen — wie beim Öffnen */
+static const char *program_hand_out(struct vm_task *t, struct kobj *p, cap_handle *out);
 
 /* ===== Tasks ================================================================ */
 
@@ -554,6 +637,10 @@ const char *kobj_call(struct vm_task *t, struct cap_entry *e, uint8_t op, const 
 
 const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const uint64_t *a, uint8_t n,
                        cap_handle *out) {
+    if (e->obj->type == KOBJ_CATALOG && op == 1 && n == 4) {   // Etappe 21: build(name_adr, name_len, adr, len)
+        if ((e->rights & CAP_R_READ) == 0) return "Katalog: Handle hat kein Leserecht";
+        return task_program_make(t, a[0], a[1], a[2], a[3], out);
+    }
     if (e->obj->type == KOBJ_CATALOG && op == 0 && n == 2) {   // open(name_adr, name_len) -> Programm
         if ((e->rights & CAP_R_READ) == 0) return "Katalog: Handle hat kein Leserecht";
         if (!vm_mem_range(t, a[0], a[1])) return "open: Name liegt außerhalb des Programmspeichers";
@@ -569,24 +656,74 @@ const char *kobj_callh(struct vm_task *t, struct cap_entry *e, uint8_t op, const
         if (p == NULL) {
             return fail_soft(t, out, err);
         }
-        // Etappe 17: das geprüfte Modul bezahlt, wer es öffnet
-        struct kobj *bank = bank_of(t);
-        uint64_t bytes = ((struct program *)p)->bytes;
-        if (!bank_charge(program_charge(p), bank, bytes, p, NULL, NULL)) {
-            kobj_get(p);
-            kobj_put(p);
-            return fail_soft(t, out, bank_full_reason(bank, bytes));
-        }
-        *out = cap_install(&t->caps, p, CAP_R_READ | CAP_R_TRANSFER);
-        if (*out == CAP_HANDLE_NONE) {
-            kobj_get(p);
-            kobj_put(p);        // niemand hat es genommen: gleich wieder freigeben
-            return fail_soft(t, out, "Handle-Tabelle ist voll");
-        }
-        t->last_err[0] = '\0';
-        return NULL;
+        return program_hand_out(t, p, out);
     }
     return chan_callh(t, e, op, a, n, out);
+}
+
+static const char *program_hand_out(struct vm_task *t, struct kobj *p, cap_handle *out) {
+    // Etappe 17: das geprüfte Modul bezahlt, wer es öffnet (oder baut)
+    struct kobj *bank = bank_of(t);
+    uint64_t bytes = ((struct program *)p)->bytes;
+    if (!bank_charge(program_charge(p), bank, bytes, p, NULL, NULL)) {
+        kobj_get(p);
+        kobj_put(p);
+        return fail_soft(t, out, bank_full_reason(bank, bytes));
+    }
+    *out = cap_install(&t->caps, p, CAP_R_READ | CAP_R_TRANSFER);
+    if (*out == CAP_HANDLE_NONE) {
+        kobj_get(p);
+        kobj_put(p);        // niemand hat es genommen: gleich wieder freigeben
+        return fail_soft(t, out, "Handle-Tabelle ist voll");
+    }
+    t->last_err[0] = '\0';
+    return NULL;
+}
+
+/*
+ * Etappe 21: Katalog.build — ein Programm aus Bytes im eigenen Programmspeicher bauen. Der Verifier
+ * prüft sie wie bei open; ein gebautes Programm bekommt beim Start genau die Handles, die sein Erbauer
+ * ihm gibt. Gebunden ist es an den KATALOG (Leserecht), wie open: wer keinen Katalog hat, kann keine
+ * Programme bekommen und also keine Tasks starten — das galt vor Etappe 21 und gilt weiter (Fund aus
+ * dem Review: ohne Recht hätte jeder Job die 16 Task-Plätze füllen können). Bezahlt wird aus der Bank
+ * des Erbauers, und zwar VOR dem Prüfen (das braucht schon Kernel-Speicher).
+ * Rückgabe: Grund für einen Abbruch (Bereich außerhalb des Speichers) oder NULL; scheitert es an
+ * den Bytes (Name, Verifier, Speicher), gibt es das leere Handle und den Grund in err.text.
+ */
+const char *task_program_make(struct vm_task *t, uint64_t name_adr, uint64_t name_len, uint64_t adr, uint64_t len,
+                              cap_handle *out) {
+    if (!vm_mem_range(t, name_adr, name_len)) return "Katalog.build: Name liegt außerhalb des Programmspeichers";
+    if (!vm_mem_range(t, adr, len)) return "Katalog.build: Bytes liegen außerhalb des Programmspeichers";
+    const char *bad = program_name_problem(t->mem + name_adr, name_len);
+    if (bad != NULL) {
+        return fail_soft(t, out, bad);
+    }
+    if (len > PROGRAM_BYTES_MAX) {
+        char why[64];
+        ksnprintf(why, sizeof why, "%lu Bytes (erlaubt bis %u)", len, PROGRAM_BYTES_MAX);
+        return fail_soft(t, out, why);
+    }
+    struct kobj *bank = bank_of(t);
+    if (!bank_has_room(bank, program_cost(len))) {
+        return fail_soft(t, out, bank_full_reason(bank, program_cost(len)));
+    }
+    char name[PROGRAM_NAME_MAX + 1];
+    memcpy(name, t->mem + name_adr, name_len);
+    name[name_len] = '\0';
+    // Den Namen eines Katalog-Programms trägt ein gebautes nicht: in ps und jobs sähe es sonst aus wie
+    // das eingebaute (Fund aus dem Test)
+    char file[PROGRAM_NAME_MAX + 8];
+    ksnprintf(file, sizeof file, "%s.vbc", name);
+    if (initrd_find(file) != NULL) {
+        return fail_soft(t, out, "so heißt schon ein Programm im Katalog");
+    }
+    char err[96];
+    // vm_load kopiert die Bytes: was der Erbauer danach in seinem Speicher ändert, ändert das Programm nicht
+    struct kobj *p = program_build(name, t->mem + adr, len, err, sizeof err);
+    if (p == NULL) {
+        return fail_soft(t, out, err);
+    }
+    return program_hand_out(t, p, out);
 }
 
 /* ===== Scheduler ============================================================ */

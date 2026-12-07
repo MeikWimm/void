@@ -33,6 +33,9 @@ zeigt, wer wie viel belegt. Seit Etappe 18 gibt es statt Dateien die **Ablage**:
 `ablage` in der Shell, `run notizbuch +schublade` für Programme. Seit Etappe 19 gibt es **Netz**: der
 Kernel bewegt nur Ethernet-Rahmen, ARP/IP/ICMP/UDP sind ein Programm (`programs/netz.vl`) —
 `ping 10.0.2.2` und `netz` in der Shell, `run widerhall +netz=7 &` für einen UDP-Echo-Dienst.
+Seit Etappe 21 lassen sich **Programme nachladen**: `tools/liefern.py` schickt eins vom Rechner per UDP,
+die `annahme` in void prüft es und legt es in die Ablage, `run NAME` startet es wie jedes andere
+(Beispiele zum Liefern in `beispiele/`).
 
 ## Bauen & Starten
 
@@ -75,6 +78,16 @@ void> ping 10.0.2.2                    # das Gateway antwortet
 void> sende 10.0.2.2:6000 hallo        # an Port 6000 des Rechners (z. B. nc -u -l 6000)
 ```
 
+Seit Etappe 21 leitet `make run` außerdem UDP an Port 5556 auf Port 21 in void weiter — dort nimmt die
+`annahme` Programme an:
+
+```sh
+void> run annahme +katalog +schublade=programme +netz=21 &
+python3 tools/liefern.py beispiele/gruss.vl   # auf dem Rechner: übersetzt, schickt, wartet auf den Verifier
+void> ls                                       # gruss steht unter "geliefert"
+void> run gruss
+```
+
 Seit Etappe 15 überlebt die **ganze Welt** einen Neustart: der Kernel sichert alle 30 Sekunden
 (und beim Shell-Befehl `sichern`) alle Tasks, Kanäle und Handles in die hintere Hälfte der Platte.
 Probieren: `run uhrwerk &`, `sichern`, QEMU schließen, `make run` — die Shell und `uhrwerk` laufen
@@ -107,7 +120,7 @@ QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
 | Befehl | was er tut |
 |---|---|
 | `hilfe` | alle Befehle |
-| `ls` | Programme im Katalog |
+| `ls` | Programme im Katalog, darunter die gelieferten (Etappe 21, Ablage `programme/`) |
 | `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte), `+netz` einen Zugang zum Netz-Dienst (Platz 6; `+netz=PORT`: nur dieser UDP-Port, kein ping); `&` im Hintergrund |
 | `jobs`, `kill N` | Hintergrund-Jobs ansehen, beenden (mit allem, was sie gestartet und angelegt haben) |
 | `ps` | alle Tasks im System |
@@ -139,6 +152,8 @@ Zum Ausprobieren (Auswahl, `ls` zeigt alle):
 | `run widerhall +netz=7 &`, dann auf dem Rechner `echo hallo \| nc -u -w1 localhost 5555` | ein UDP-Echo-Dienst in void, vom Rechner aus erreichbar |
 | `run widerhall +netz=8` | ein Zugang nur für Port 8 kann Port 7 nicht öffnen |
 | `run geduld &`, `sichern`, neu starten | `recv_for`: eine Frist, die den Neustart übersteht |
+| `run annahme +katalog +schublade=programme +netz=21 &`, dann auf dem Rechner `python3 tools/liefern.py beispiele/gruss.vl`, dann `run gruss` | ein Programm übers Netz nachladen — geprüft beim Annehmen und bei jedem Start |
+| `run wecker &` (geliefert), `sichern`, neu starten | auch gelieferte Programme laufen nach dem Neustart weiter |
 
 `make trace` startet void ohne Fenster, fängt den Ereignis-Trace über die zweite serielle
 Schnittstelle (COM2) auf und baut daraus `build/trace.html`: Zeitleiste aller Phasen, dieselben
@@ -178,6 +193,10 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 17 | Speicher als Capability (wie die „Space Banks“ von EROS): Programme wachsen (`mem.grow`, in VL `new [n]T`), bezahlt aus ihrer Speicherbank — auch Kanäle, Listen, Widerrufer, Programme; jeder Job der Shell hat eine eigene (`+speicher=KiB`), zerstört man sie, endet alles daraus | ✅ |
 | 18 | Ablage: ein Dienst als VL-Programm (`programs/ablage.vl`), der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt. Dazu Marken an Sendeenden (`sender(rx, marke)`, `badge`) und `try_send` | ✅ |
 | 19 | Netz: virtio-net als Capability (der Kernel kennt nur Ethernet-Rahmen; `notify` meldet "Rahmen da"), ARP/IPv4/ICMP/UDP als VL-Programm (`programs/netz.vl`), Zugänge und Ports als Sendeenden mit Marke (`+netz=PORT`), `ping`, `sende`, UDP-Echo `widerhall` vom Rechner aus; dazu `recv_for` (recv mit Frist) | ✅ |
+| 21 | Programme nachladen: `program(katalog, name, bytes)` (Katalog-Operation `build`) baut ein Programm aus Bytes, geprüft vom Verifier; `tools/liefern.py` schickt Programme per UDP an die `annahme` (VL-Programm), die sie prüft und in die Ablage legt (`programme/`); `run NAME` startet sie über den `lader`; Ablage-Einträge bis 256 KiB; die Sicherung nimmt gebaute Programme samt Bytes mit | ✅ |
+| 22 | DHCP und DNS als VL-Programme (`ping example.org`) | |
+| 23 | Tempo: Interpreter messen und schneller machen (ohne JIT); offene Kontingente schließen (Task-Plätze, Listenplätze, Schubladen) | |
+| 24 | TCP als VL-Programm, Vorführung: ein kleiner Webserver (zeigt freigegebene Teile der Ablage im Browser) | |
 
 ## Aufbau
 
@@ -190,7 +209,8 @@ kernel/src/         Kernel-Quellcode (Etappe 14: pci.c, virtio_blk.c Treiber, di
                     Etappe 15: ckpt.c Sicherung der Welt, dazu *_ckpt_* in task.c, chan.c, event.c, revoke.c;
                     Etappe 16: hlist.c Handle-Listen; Etappe 17: bank.c Speicherbänke;
                     Etappe 18: Marken in cap.c/chan.c; Etappe 19: virtio.c gemeinsam für virtio-blk/-net,
-                    virtio_net.c Treiber, nic.c Netzkarte als Capability, recv_for in chan.c)
+                    virtio_net.c Treiber, nic.c Netzkarte als Capability, recv_for in chan.c;
+                    Etappe 21: Katalog.build in task.c, gebaute Programme in ckpt.c)
 tools/psf2c.py      erzeugt kernel/src/font.c aus einem PSF-Konsolenfont
 tools/trace.py      make trace: QEMU starten, Trace von COM2 auffangen, HTML bauen
 tools/trace-viewer.html  Vorlage des Trace-Viewers (ohne externe Abhängigkeiten)
@@ -199,9 +219,11 @@ tools/vlc.py        Compiler für VL (-> vasm -> Bytecode); tools/vl_tests/: Fä
                     und ok/: Programme, deren Ausgabe stimmen muss
 tools/vbcrun.py     führt Bytecode auf dem Entwicklungsrechner aus (nur Konsole und Uhr) — für make check-vl
 tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
+tools/liefern.py    Etappe 21: ein Programm (.vl oder .vbc) per UDP an die annahme in void schicken
 programs/           void-Programme (VL und Bytecode-Assembler), tests/ = absichtlich fehlerhafte,
                     lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl, ip.vl); ablage.vl = die Ablage (Etappe 18),
-                    netz.vl = der Netz-Dienst (Etappe 19)
+                    netz.vl = der Netz-Dienst (Etappe 19), annahme.vl + lader.vl = Programme nachladen (Etappe 21)
+beispiele/          Etappe 21: Programme, die NICHT im Katalog stehen — zum Liefern mit tools/liefern.py
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
 ```
@@ -362,4 +384,15 @@ nachvollziehen oder ändern kann.
 | 19 | Ein Paket mit 0 Bytes (nur über `-netdev dgram` möglich) legt QEMUs Empfang still | eine QEMU-Eigenheit: virtio-net nimmt "0 Bytes" an, QEMU liest das als "später noch einmal". Echte Ethernet-Rahmen sind nie leer; der Fuzz-Test in `make test` schickt deshalb mindestens 1 Byte |
 | Kern | Pro Marke höchstens die halbe Schlange eines Kanals (4 von 8 Plätzen) | ein Dienst bekommt von vielen über EINEN Kanal; wer ohne Pause sendet, nahm sonst jeden frei werdenden Platz, und die anderen kamen nie dran (Fund aus dem Test zu Etappe 20, gui-dev). Gilt für Ablage und Netz-Dienst genauso |
 | Kern | Geräte-Ereignisse laufen über eine gemeinsame "Ereignisquelle" in event.c | eine Bindung pro Quelle, eine Nachricht unterwegs, Widerruf und Sicherung an einer Stelle — Etappe 19 hatte das nur für die Netzkarte |
+| 21 | Programme aus Bytes baut, wer den Katalog hat (`program(katalog, name, bytes)`, Katalog-Operation `build`, Leserecht wie `open`) | Sicherheit kommt vom Verifier und von den Handles, nicht von der Herkunft des Codes (wie bei Singularity): ein gebautes Programm bekommt nur, was sein Erbauer ihm gibt. Aber ein Programm-Handle ist das Recht, Tasks zu starten — und das war bisher an den Katalog gebunden (`+katalog`). Zuerst ging Bauen ohne Recht; dann hätte jeder Job die 16 Task-Plätze füllen können (Fund aus dem Review). Jetzt gilt wie vorher: ohne Katalog keine Tasks |
+| 21 | Ein Programm-Objekt kostet ~5× seine Größe (Kopie + 4 Bytes Sprungziel pro Code-Byte + Tabellen) und wird vor dem Prüfen abgerechnet | der Verifier braucht schon Kernel-Speicher; mit 3× und erst danach abgerechnet hätte ein Job mit großer Bank den Kernel-Heap leeren können (Fund aus dem Review) |
+| 21 | Gelieferte Programme liegen als DATEN in der Ablage (Schublade `programme`), nicht als Programm-Handles | so bezahlt sie die Ablage (ein Handle wäre aus der Bank des Jobs der annahme bezahlt und mit ihm weg), man sieht sie mit `ablage`, entfernt sie mit `weg` — und es ist dasselbe Werkzeug wie für Texte. Preis: der Verifier läuft bei jedem Start; was in der Ablage liegt, könnte ja jemand geändert haben, der dort schreiben darf |
+| 21 | Die Bytes holt ein eigener Task (`lader`) in der Bank des neuen Jobs | ein Task kann Speicher nicht einzeln freigeben: die Shell würde mit jedem Start wachsen. Der lader endet, sein Speicher geht an die Bank zurück; das Programm-Objekt ist aus derselben Bank bezahlt und endet mit dem Job |
+| 21 | Annehmen ist Absicht: ohne laufende `annahme` kommt nichts herein, und sie bekommt nur Netz (Port 21), Katalog (lesen) und ihre Schublade | Code aus dem Netz soll niemand bekommen, der es nicht will. Die annahme kann selbst nichts starten; eingebaute Namen lehnt sie ab (`run` sucht ohnehin zuerst im Katalog — ein geliefertes Programm verdeckt nie ein eingebautes) |
+| 21 | Protokoll "Stopp und warte": jedes Stück (224 Bytes) wird bestätigt, Unbestätigtes nach 0,3 s wiederholt; Stücke nur vom Absender des Anfangs; die Antwort auf das Ende erst nach Verifier und Ablage | einfach und robust gegen verlorene und doppelte Datagramme (eine Nachricht im Netz-Dienst hat 248 Bytes). Schnell genug für kleine Programme (40 KB in ~2,5 s); ein Fenster wäre etwas für Etappe 23 |
+| 21 | Programmnamen, die nicht aus dem Archiv kommen: 1–40 sichtbare ASCII-Zeichen, kein `/`, kein Leerzeichen (Kernel), in der Ablage höchstens 32 | Namen landen in `ps`, `jobs` und Fehlermeldungen auf der Konsole — Escape-Sequenzen darin könnten die Anzeige fälschen |
+| 21 | Ablage: die Daten aller Einträge liegen lückenlos in einer wachsenden "Halde" (gewachsener Speicher); wächst ein Eintrag, der nicht hinten liegt, rückt er ans Ende; Entferntes wird zusammengeschoben; Einträge bis 256 KiB, Stellen im Protokoll 32 Bit | VL kann Speicher nicht freigeben, aber wiederverwenden: so bleibt nie ein Loch, und die Ablage braucht nur so viel Speicher, wie Daten da sind (vorher: 128 feste Fächer à 1 KiB). Offen (Etappe 23): ein Kontingent pro Schublade — heute kann jeder mit Schreibrecht die gemeinsame Halde füllen; abwechselndes Anhängen an zwei große Einträge kopiert viel um |
+| 21 | Ersetzen in der Ablage ist nicht atomar (Stücke à 200 Bytes); scheitert das Ablegen eines gelieferten Programms, entfernt die annahme das halbe | ein abgeschnittenes Programm sähe sonst in `ls` wie geliefert aus. Eine ältere Version gleichen Namens ist dann allerdings auch weg — für atomares Ersetzen bräuchte die Ablage "umbenennen" |
+| 21 | Der Assembler lässt Datensegmente aus lauter Nullen weg | der Programmspeicher beginnt ohnehin mit Nullen; große `var`-Felder machten Dateien riesig (die Ablage: 150 KB -> 9 KB) — wichtig, seit Programme übers Netz reisen und in der Ablage liegen |
+| 21 | Sicherung (Format 7): gebaute Programme mit Name und Bytes, Katalog-Programme wie bisher mit Name und Prüfsumme; beim Laden prüft der Verifier gebaute Programme noch einmal | ein gebautes Programm steht nirgends sonst. Was in die Welt kommt, geht immer durch den Verifier — auch aus einer Sicherung, deren Prüfsumme zufällig passt |
 | 6 | Objekttypen werden erst zur Laufzeit geprüft (`cap.call` auf falschem Objekt = Laufzeitfehler) | der Verifier kennt nur "Handle", nicht welche Art — das hält das Typsystem klein |

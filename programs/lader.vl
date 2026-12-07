@@ -1,0 +1,66 @@
+// lader — holt ein Programm aus der Ablage und baut daraus ein Programm-Handle (Etappe 21).
+//
+// Die Shell startet ihn, wenn ein Programm nicht im Katalog steht, aber in der Schublade
+// "programme" liegt (dorthin legt es die annahme, siehe programs/annahme.vl):
+//
+//   Handles: 0 die Schublade "programme", nur zum Lesen
+//            1 Empfangsende: darin wartet der Auftrag — der Name des Programms
+//            2 Sendeende für die Antwort: leerer Text + das Programm-Handle, oder ein Fehlertext
+//            3 der Katalog (zum Bauen: program(katalog, name, bytes))
+//
+// Er liest die Bytes in seinen eigenen (gewachsenen) Speicher und ruft program(katalog, name, bytes): der
+// Kernel prüft sie mit demselben Verifier wie jedes Programm aus dem Katalog. Was in der Ablage
+// liegt, kann jeder geändert haben, der dort schreiben darf — geprüft wird deshalb bei JEDEM Start.
+//
+// Warum ein eigener Task und nicht die Shell selbst? Freigeben kann ein Task Speicher nicht einzeln;
+// die Shell würde mit jedem Start wachsen. Der lader läuft in der Bank des neuen Jobs, und wenn er
+// endet, ist sein Speicher wieder frei — nur das Programm-Objekt bleibt, bezahlt aus derselben Bank.
+
+import "schublade.vl" as sch;
+
+buf name[48];
+buf grund[96];
+
+fn antworten(an: handle, fehler: str) {
+    _ = send(an, fehler);
+}
+
+fn main() -> int {
+    let fach: handle = cap(0);
+    let auftrag: handle = cap(1);
+    let an: handle = cap(2);
+    let kat: handle = cap(3);
+    let n: int = recv(auftrag, name, size(name));
+    if n <= 0 || n > sch.NAME_MAX {
+        antworten(an, "lader: kein gültiger Name im Auftrag");
+        return 1;
+    }
+    let nm: str = text(name, n);
+    let g: int = sch.groesse(fach, nm);
+    if g < 0 {
+        antworten(an, sch.fehler(g));
+        return 1;
+    }
+    if g == 0 {
+        antworten(an, "die Daten sind leer");
+        return 1;
+    }
+    let bytes: []byte = new [g]byte;
+    if len(bytes) == 0 {
+        antworten(an, "zu wenig Speicher in der Bank des Jobs (+speicher=KiB)");
+        return 1;
+    }
+    let m: int = sch.lesen(fach, nm, bytes);
+    if m != g || sch.groesse(fach, nm) != g {        // inzwischen gewachsen? (lesen liest nur, was passt)
+        antworten(an, "hat sich beim Lesen geändert");
+        return 1;
+    }
+    let p: handle = program(kat, nm, text(bytes));
+    if is_none(p) {
+        let k: int = last_error(grund, size(grund));
+        antworten(an, text(grund, k));
+        return 1;
+    }
+    _ = send(an, "", p);
+    return 0;
+}

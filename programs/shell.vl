@@ -34,6 +34,11 @@
 // Etappe 19: Ebenso startet sie den Netz-Dienst (programs/netz.vl), gibt IHM die Netzkarte und
 // schließt ihr eigenes Handle darauf: danach hat nur noch der Dienst die Karte. Die Shell behält
 // einen Zugang, verteilt Zugänge (run … +netz[=PORT]) und kann selbst ping, sende und netz.
+//
+// Etappe 21: Programme, die nicht im Katalog stehen, sondern in der Schublade "programme" der Ablage
+// liegen (dorthin legt sie die annahme, wenn jemand sie mit tools/liefern.py schickt), startet run
+// genauso. Die Bytes holt der lader (programs/lader.vl) in der Bank des neuen Jobs und baut daraus
+// ein Programm-Handle — der Verifier prüft dabei, wie bei open. ls zeigt beide Sorten.
 
 import "std.vl";
 import "text.vl" as text;
@@ -58,7 +63,7 @@ struct Job {
 
 var jobs: [JOBS]Job;        // Job k steht in jobs[k - 1]
 const ABLAGE_BANK: int = 2 * JOBS;      // Platz in jt: die Bank der Ablage (Etappe 18)
-const ABLAGE_KIB: int = 1024;
+const ABLAGE_KIB: int = 8192;            // Etappe 21: mit gelieferten Programmen darin
 const NETZ_BANK: int = 2 * JOBS + 1;    // Platz in jt: die Bank des Netz-Dienstes (Etappe 19)
 const NETZ_KIB: int = 512;
 var netz_info: ip.Info;
@@ -153,7 +158,7 @@ fn read_line(con: handle) -> int {
 
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
-    print(con, "  ls                         Programme im Katalog\n");
+    print(con, "  ls                         Programme im Katalog und gelieferte (Ablage, programme/)\n");
     print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]\n");
     print(con, "                             Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
@@ -177,12 +182,14 @@ fn hilfe(con: handle) {
     print(con, "  netz                       Adresse und Zähler des Netz-Dienstes\n");
     print(con, "  ping ADRESSE [N]           N Echo-Anfragen (Standard 3), z. B. ping 10.0.2.2\n");
     print(con, "  sende ADRESSE:PORT TEXT    ein UDP-Datagramm schicken und 1 s auf eine Antwort warten\n");
+    print(con, "  (Programme liefern: run annahme +katalog +schublade=programme +netz=21 &, dann auf dem\n");
+    print(con, "   Rechner python3 tools/liefern.py DATEI.vl — danach run NAME wie jedes andere)\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
     print(con, "  echo TEXT                  Text ausgeben\n");
     print(con, "  ende                       Shell beenden\n");
 }
 
-fn ls(con: handle, kat: handle) {
+fn ls(con: handle, kat: handle, ablage: handle) {
     let i: int = 0;
     let anzahl: int = programs(kat);
     while i < anzahl {
@@ -192,6 +199,118 @@ fn ls(con: handle, kat: handle) {
         print(con, "\n");
         i = i + 1;
     }
+    // Etappe 21: gelieferte Programme (Schublade "programme" der Ablage)
+    if is_none(ablage) {
+        return;
+    }
+    let fach: handle = schublade_zu(ablage, "programme", false);
+    if is_none(fach) {
+        return;
+    }
+    let k: int = 0;
+    let gezeigt: bool = false;
+    while sch.eintrag(fach, k, &eintrag_info) >= 0 {
+        // Namen mit '.' vorn sind Hilfsnamen (die annahme schreibt dort, bevor sie umbenennt)
+        if eintrag_info.art == sch.DATEN && eintrag_info.namelen > 0 && eintrag_info.name[0] != '.' {
+            if !gezeigt {
+                print(con, "  geliefert (in der Ablage unter programme/, geprüft wird bei jedem Start):\n");
+                gezeigt = true;
+            }
+            print(con, "  ");
+            write_bytes(con, addr(eintrag_info.name), eintrag_info.namelen);
+            print(con, "  (");
+            print_int(con, eintrag_info.groesse);
+            print(con, " Bytes)\n");
+        }
+        k += 1;
+    }
+    drop(fach);
+}
+
+// Etappe 21: Steht NAME im Katalog? (der geht vor: ein geliefertes Programm verdeckt nie ein eingebautes)
+fn im_katalog(kat: handle, prog: str) -> bool {
+    for i in 0..programs(kat) {
+        let n: int = program_name(kat, i, name, size(name));
+        if str_eq(text(name, n), prog) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Etappe 21: Liegt ein geliefertes Programm NAME in der Ablage?
+fn geliefert(ablage: handle, prog: str) -> bool {
+    if is_none(ablage) {
+        return false;
+    }
+    let fach: handle = schublade_zu(ablage, "programme", false);
+    if is_none(fach) {
+        return false;
+    }
+    let g: int = sch.groesse(fach, prog);
+    drop(fach);
+    return g > 0;
+}
+
+buf lade_antwort[96];
+
+// Etappe 21: ein geliefertes Programm laden — der lader läuft in der Bank des Jobs (jb; leer: in der
+// eigenen), liest die Bytes aus der Ablage und schickt ein Programm-Handle zurück. Leer, wenn nicht.
+fn laden(con: handle, kat: handle, ablage: handle, jb: handle, prog: str) -> handle {
+    let l: handle = open(kat, "lader");
+    if is_none(l) {
+        zeige_fehler(con, "lader");
+        return none();
+    }
+    let fach: handle = schublade_zu(ablage, "programme", false);
+    let auftrag: handle = channel();
+    let antwort: handle = channel();
+    if is_none(fach) || is_none(auftrag) || is_none(antwort) {
+        print(con, "  lader: keine Schublade programme oder kein Speicher für Kanäle\n");
+        drop(l);
+        drop(fach);
+        drop(auftrag);
+        drop(antwort);
+        return none();
+    }
+    // Den Auftrag schon in die Schlange legen: der lader findet ihn, sobald er läuft
+    let a_tx: handle = sender(auftrag);
+    _ = send(a_tx, prog);
+    drop(a_tx);
+    let an: handle = sender(antwort);
+    let t: handle = none();
+    if is_none(jb) {
+        t = spawn(l, fach, auftrag, an, kat);
+    } else {
+        t = spawn_in(jb, l, fach, auftrag, an, kat);
+    }
+    drop(l);
+    drop(fach);
+    drop(auftrag);
+    drop(an);           // nur der lader hat jetzt ein Sendeende: endet er ohne Antwort, liefert recv -1
+    if is_none(t) {
+        zeige_fehler(con, "lader");
+        drop(antwort);
+        return none();
+    }
+    drop(t);
+    let p: handle = none();
+    let n: int = recv(antwort, lade_antwort, size(lade_antwort));
+    if n == 0 && handles(antwort) > 0 {
+        p = take(antwort, 0);
+    } else {
+        print(con, "  ");
+        print(con, prog);
+        print(con, " (geliefert): ");
+        if n > 0 {
+            write_bytes(con, lade_antwort, n);
+        } else {
+            print(con, "der lader hat nicht geantwortet");
+        }
+        print(con, "\n");
+    }
+    drop(antwort);
+    return p;
 }
 
 buf fehler[96];
@@ -980,12 +1099,18 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
         print(con, "  schon 8 Jobs (jobs zeigt sie, kill N beendet einen)\n");
         return;
     }
-    // open liefert ein leeres Handle, wenn es das Programm nicht gibt oder der Verifier es ablehnt
-    let programm: handle = open(kat, prog);
-    if is_none(programm) {
-        zeige_fehler(con, "open");
-        print(con, "  (ls zeigt alle Programme)\n");
-        return;
+    // open liefert ein leeres Handle, wenn es das Programm nicht gibt oder der Verifier es ablehnt.
+    // Etappe 21: steht es nicht im Katalog, aber in der Ablage, lädt es der lader (erst, wenn die
+    // Bank des Jobs steht — er läuft darin)
+    let ist_geliefert: bool = !im_katalog(kat, prog) && geliefert(ablage, prog);
+    let programm: handle = none();
+    if !ist_geliefert {
+        programm = open(kat, prog);
+        if is_none(programm) {
+            zeige_fehler(con, "open");
+            print(con, "  (ls zeigt alle Programme)\n");
+            return;
+        }
     }
     // Nur die Rechte geben, die der Befehl verlangt
     let maske: int = R_WRITE | R_TRANSFER;
@@ -999,6 +1124,16 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
         if is_none(jb) {
             drop(programm);
             zeige_fehler(con, "Speicher");
+            return;
+        }
+    }
+    if ist_geliefert {
+        programm = laden(con, kat, ablage, jb, prog);
+        if is_none(programm) {
+            if !is_none(jb) {
+                _ = bank_destroy(jb);
+                drop(jb);
+            }
             return;
         }
     }
@@ -1168,7 +1303,7 @@ fn main() -> int {
         if str_eq(befehl, "hilfe") || str_eq(befehl, "help") {
             hilfe(con);
         } else if str_eq(befehl, "ls") {
-            ls(con, kat);
+            ls(con, kat, ablage);
         } else if str_eq(befehl, "run") {
             run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, netz, rest);
         } else if str_eq(befehl, "jobs") {

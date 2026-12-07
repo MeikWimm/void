@@ -135,6 +135,7 @@ Laufzeitfehler. `cap.call op n` ruft Operation `op` auf dem Objekt hinter dem Ha
 | Katalog | 1 | `count` | – | Anzahl startbarer Programme |
 | Katalog | 2 | `name` | i, Adresse, max | Länge des Namens |
 | Katalog | callh 0 | `open` | Adresse, Länge | Programm-Handle (Programm wird geprüft); leeres Handle, wenn es fehlt oder abgelehnt wird (`err.text`) |
+| Katalog | callh 1 | `build` | Name-Adresse, Name-Länge, Adresse, Länge | Etappe 21: Programm aus Bytes im eigenen Speicher (bis 1 MiB); der Kernel kopiert sie und prüft sie wie bei `open`. Leserecht wie `open` — wer keinen Katalog hat, bekommt keine Programme und startet keine Tasks. Bezahlt aus der eigenen Bank (~5× die Größe), vor dem Prüfen. Name: 1–40 sichtbare ASCII-Zeichen, kein `/`, kein Leerzeichen, nicht auf `.vbc`. Abgelehnt (Verifier, Name, Bank voll): leeres Handle, Grund in `err.text`; Bereich außerhalb des Speichers: Abbruch |
 | Task | 0 | `wait` | – | Exit-Code (wartet; -1 bei Abbruch) |
 | Task | 1 | `status` | – | 0 läuft, 1 fertig, 2 abgebrochen, 3 beendet |
 | Task | 2 | `kill` | – | 0 (braucht Schreibrecht) |

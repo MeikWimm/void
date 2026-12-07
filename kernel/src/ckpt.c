@@ -20,13 +20,15 @@
 /* ===== Kopf einer Sicherung (Sektor 0 ihres Bereichs) ====================== */
 
 #define MAGIC        "VOIDWELT"
-#define VERSION      6          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
+#define VERSION      7          // bei jeder Änderung am Format hochzählen: alte Sicherungen gelten dann nicht
 /* Zusätzlich: ändert sich eine Zahl, die roh in der Sicherung steht (Objekttypen, Wartegründe, Plätze),
    gilt die Sicherung ebenfalls nicht — auch wenn jemand vergisst, VERSION hochzuzählen. */
 #define FINGERPRINT  ((uint32_t)KOBJ_TYPE_COUNT << 24 | (uint32_t)BLOCK_CKPT << 16 | CAP_SLOTS << 8 | CAP_VIA)
 #define FLAG_EMPTY   1          // die Welt war zu Ende: frisch starten
 #define END_MARK     0x454E4445u    // "EDNE" am Ende des Inhalts
 #define MAX_OBJECTS  1024
+#define PROG_ARCHIVE 0          // Etappe 21: Programm aus programs.tar (Name + Prüfsumme)
+#define PROG_BUILT   1          // ... oder mit Katalog.build gebaut (Name + Bytes)
 #define MAX_BYTES    (16u << 20) // höchstens 16 MiB pro Sicherung (Etappe 17: Programme wachsen)
 
 struct header {
@@ -268,11 +270,21 @@ static void write_object(struct ckpt_w *w, const struct kobj *o) {
     ckpt_w8(w, (uint8_t)o->type);
     switch (o->type) {
     case KOBJ_PROGRAM: {
+        // Etappe 21: ein gebautes Programm steht nirgends sonst — seine Bytes reisen mit
+        if (program_built(o)) {
+            const struct vm_module *m = o->data;
+            ckpt_w8(w, PROG_BUILT);
+            ckpt_wstr(w, m->name);
+            ckpt_w32(w, (uint32_t)m->image_len);
+            ckpt_wbytes(w, m->image, m->image_len);
+            break;
+        }
         char name[64];
         uint64_t hash;
         if (!program_ident(o, name, sizeof name, &hash)) {
             wfail(w, "ein Programm ist nicht mehr im Archiv");
         }
+        ckpt_w8(w, PROG_ARCHIVE);
         ckpt_wstr(w, name);
         ckpt_w64(w, hash);
         break;
@@ -612,6 +624,42 @@ void ckpt_rentry(struct ckpt_r *r, struct cap_entry *out) {
     }
 }
 
+/* Etappe 21: ein gebautes Programm — Name und Bytes stehen in der Sicherung. Der Verifier prüft
+   sie beim Laden noch einmal (wie jedes Programm, das in die Welt kommt), auch schon beim Probelesen. */
+static struct kobj *read_built_program(struct ckpt_r *r, bool apply) {
+    char name[PROGRAM_NAME_MAX + 1], err[128];
+    ckpt_rstr(r, name, sizeof name);
+    uint32_t len = ckpt_r32(r);
+    if (r->bad) {
+        return NULL;
+    }
+    if (program_name_problem((const uint8_t *)name, strlen(name)) != NULL || len > PROGRAM_BYTES_MAX) {
+        ckpt_fail(r, "gebautes Programm mit ungültigem Namen oder zu groß");
+        return NULL;
+    }
+    uint8_t *bytes = kmalloc(len ? len : 1);
+    if (bytes == NULL) {
+        ckpt_fail(r, "kein Speicher für ein gebautes Programm");
+        return NULL;
+    }
+    ckpt_rbytes(r, bytes, len);
+    struct kobj *o = NULL;
+    if (!r->bad) {
+        o = program_rebuild(name, bytes, len, err, sizeof err);
+        if (o == NULL) {
+            static char why[160];
+            ksnprintf(why, sizeof why, "gebautes Programm: %s", err);     // Verifier, oder kein Speicher
+            ckpt_fail(r, why);
+        } else if (!apply) {
+            kobj_get(o);
+            kobj_put(o);        // nur probegelesen: gleich wieder weg
+            o = NULL;
+        }
+    }
+    kfree(bytes);
+    return o;
+}
+
 /* Objekttabelle lesen. apply = false: nur prüfen, ob alle Programme noch dieselben sind. */
 static void read_objects(struct ckpt_r *r, uint32_t n, bool apply) {
     for (uint32_t i = 0; i < n && !r->bad; i++) {
@@ -627,6 +675,15 @@ static void read_objects(struct ckpt_r *r, uint32_t n, bool apply) {
         case KOBJ_NIC:        o = nic_object(); break;     // Etappe 19: auch ohne Karte (sendet dann nichts)
         case KOBJ_PROGRAM: {
             char name[64], err[128];
+            uint8_t art = ckpt_r8(r);
+            if (art == PROG_BUILT) {
+                o = read_built_program(r, apply);
+                break;
+            }
+            if (art != PROG_ARCHIVE) {
+                ckpt_fail(r, "unbekannte Art von Programm");
+                break;
+            }
             ckpt_rstr(r, name, sizeof name);
             uint64_t hash = ckpt_r64(r);
             char file[72];

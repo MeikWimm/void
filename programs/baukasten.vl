@@ -1,0 +1,169 @@
+// baukasten — Code ist nur Daten: ein Programm aus Bytes bauen (Etappe 21, Vorführung beim Start).
+//
+// Bisher kamen Programme nur aus dem Katalog (programs.tar, beim Booten mitgebracht). Mit
+// program(katalog, name, bytes) wird aus Bytes im eigenen Speicher ein Programm-Handle — der Kernel
+// prüft sie mit demselben Verifier. Wie open braucht das den Katalog: wer keinen hat, bekommt keine
+// Programme und startet keine Tasks. Was dabei herauskommt, bekommt beim Start nur die Handles, die
+// man ihm gibt, also nie mehr, als der Erbauer selbst schon hat.
+//
+// Hier setzen wir ein Mini-Programm Byte für Byte zusammen (Aufbau: docs/vbc.md), starten es, und
+// versuchen dann, den Verifier zu überlisten.
+//
+// Handles: 0 Konsole (schreiben, weitergeben), 2 Katalog
+
+import "std.vl";
+
+buf bau[256];
+var n: int;
+buf grund[96];
+buf zeile[160];
+var pos: int;
+
+fn b8(v: int) {
+    bau[n] = v & 255;
+    n += 1;
+}
+
+fn b16(v: int) {
+    b8(v);
+    b8(v >> 8);
+}
+
+fn b32(v: int) {
+    b16(v);
+    b16(v >> 16);
+}
+
+fn b64(v: int) {
+    b32(v);
+    b32(v >> 32);
+}
+
+fn bs(s: str) {
+    for i in 0..len(s) {
+        b8(s[i]);
+    }
+}
+
+const GRUSS_ADR: int = 16;      // dort liegt der Text im Speicher des neuen Programms
+
+// Das Mini-Programm: gibt inhalt aus und endet mit Exit-Code 42. faelschen: statt des Konsolen-Handles
+// (cap.get 0) eine ZAHL 0 auf den Stapel legen — so versucht man, ein Handle aus einer Zahl zu machen.
+fn bauen(inhalt: str, faelschen: bool) -> int {
+    n = 0;
+    bs("VOID");             // Magie
+    b16(1);                 // Version
+    b16(1);                 // eine Funktion
+    b32(4096);              // eine Seite Speicher
+    b16(0);                 // Startfunktion: Nummer 0
+    b16(1);                 // ein Datensegment ...
+    b32(GRUSS_ADR);         // ... ab Adresse 16
+    b32(len(inhalt));
+    bs(inhalt);
+    b8(0);                  // Funktion 0: keine Parameter,
+    b8(1);                  // ein Ergebnis
+    b8(0x7E);               // vom Typ i (Zahl)
+    b8(0);                  // keine Locals
+    let laenge_an: int = n;
+    b32(0);                 // Codelänge — tragen wir gleich ein
+    let code: int = n;
+    if faelschen {
+        b8(0x10);           // i64.const 0     <- eine Zahl, kein Handle
+        b64(0);
+    } else {
+        b8(0x70);           // cap.get 0       das Handle in Platz 0 (die Konsole)
+        b8(0);
+    }
+    b8(0x10);               // i64.const 16    Adresse des Textes
+    b64(GRUSS_ADR);
+    b8(0x10);               // i64.const len   Länge
+    b64(len(inhalt));
+    b8(0x71);               // cap.call write 2  (Operation 0 der Konsole, 2 Argumente)
+    b8(0);
+    b8(2);
+    b8(0x02);               // drop            (geschriebene Bytes)
+    b8(0x10);               // i64.const 42    Exit-Code
+    b64(42);
+    b8(0x64);               // end
+    let laenge: int = n - code;
+    bau[laenge_an] = laenge & 255;
+    bau[laenge_an + 1] = (laenge >> 8) & 255;
+    return n;
+}
+
+fn dazu(s: str) {
+    pos += copy(zeile[pos..], s);
+}
+
+fn zeigen(con: handle) {
+    dazu("\n");
+    write_bytes(con, zeile, pos);
+    pos = 0;
+}
+
+fn grund_zeigen(con: handle, was: str) {
+    let k: int = last_error(grund, size(grund));
+    dazu("  baukasten: ");
+    dazu(was);
+    dazu(" -> leeres Handle: ");
+    dazu(text(grund, k));
+    zeigen(con);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let kat: handle = cap(2);
+    let m: int = bauen("  bau: Hallo! Ich war eben noch Bytes im Speicher von baukasten.\n", false);
+    pos = 0;
+    dazu("  baukasten: ");
+    pos += fmt_int(zeile[pos..], m);
+    dazu(" Bytes zusammengesetzt, program(katalog, \"bau\", ...) prüft sie");
+    zeigen(con);
+    let p: handle = program(kat, "bau", text(bau, m));
+    if is_none(p) {
+        grund_zeigen(con, "program");
+        return 1;
+    }
+    // Ab jetzt hat der Kernel eine eigene Kopie: was wir in bau ändern, ändert das Programm nicht mehr
+    // (der Text beginnt bei Byte 24 der Datei — bau gibt trotzdem "Hallo!" aus, nicht "XXXXXX")
+    for i in 0..6 {
+        bau[24 + 8 + i] = 'X';
+    }
+    let t: handle = spawn(p, con);
+    let code: int = wait(t);
+    drop(t);
+    dazu("  baukasten: bau endete mit Exit-Code ");
+    pos += fmt_int(zeile[pos..], code);
+    dazu(" — und nur mit dem Handle, das wir ihm gaben (die Konsole)");
+    zeigen(con);
+    drop(p);
+
+    // Ein Byte im Code kaputt machen: der Code endet nicht mehr mit end (0x64)
+    m = bauen("kaputt\n", false);
+    bau[m - 1] = 0x00;
+    let q: handle = program(kat, "bau", text(bau, m));
+    if !is_none(q) {
+        print(con, "  baukasten: FEHLER — kaputter Code angenommen\n");
+        return 1;
+    }
+    grund_zeigen(con, "letztes Byte kaputt");
+
+    // Ein Handle aus einer Zahl machen: genau das verhindert der Verifier — VOR dem ersten Lauf
+    m = bauen("gefälscht\n", true);
+    q = program(kat, "bau", text(bau, m));
+    if !is_none(q) {
+        print(con, "  baukasten: FEHLER — gefälschtes Handle angenommen\n");
+        return 1;
+    }
+    grund_zeigen(con, "Zahl statt Handle");
+
+    // Namen landen in ps und Fehlermeldungen: nur sichtbares ASCII
+    m = bauen("x\n", false);
+    q = program(kat, "mit leerzeichen", text(bau, m));
+    if !is_none(q) {
+        print(con, "  baukasten: FEHLER — Name mit Leerzeichen angenommen\n");
+        return 1;
+    }
+    grund_zeigen(con, "Name \"mit leerzeichen\"");
+    return 0;
+}

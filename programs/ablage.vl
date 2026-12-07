@@ -22,6 +22,7 @@ const SCHUBLADEN: int = 64;
 const EINTRAEGE: int = 128;
 const R_LESEN: int = 1;
 const R_SCHREIBEN: int = 2;
+const HALDE_MAX: int = 16 * 1024 * 1024;    // mehr wird ein Programmspeicher ohnehin nicht
 
 struct Schublade {
     belegt: bool,
@@ -34,9 +35,9 @@ struct Eintrag {
     art: int,               // sch.DATEN, sch.HANDLE, sch.SCHUBLADE
     namelen: int,
     name: [32]byte,
-    laenge: int,            // DATEN: so viele Bytes in daten
+    laenge: int,            // DATEN: so viele Bytes ...
+    ort: int,               // ... ab dieser Stelle der Halde (nur gültig, wenn laenge > 0)
     ziel: int,              // SCHUBLADE: ihre Nummer
-    daten: [1024]byte,
 }
 
 var schubladen: [SCHUBLADEN]Schublade;
@@ -44,12 +45,128 @@ var eintraege: [EINTRAEGE]Eintrag;
 buf anfrage[256];
 buf antwort[256];
 
+// Etappe 21: Die DATEN aller Einträge liegen in der HALDE — einem Stück gewachsenen Speichers (new),
+// lückenlos hintereinander: [0, halde_voll) ist genau mit den Daten aller Einträge belegt. Wächst ein
+// Eintrag, der nicht hinten liegt, rückt er erst ans Ende; wird einer kleiner oder entfernt, rückt
+// alles dahinter nach vorn. So bleibt nie ein Loch übrig, und die Halde wächst nur, wenn wirklich
+// mehr Daten da sind — freigeben kann ein Task Speicher nicht, wiederverwenden schon.
+// Zeiger dürfen nicht in den Programmspeicher; die Halde merkt sich deshalb ihren Anfang als Abstand
+// zu einem festen Puffer (ptr - ptr ist eine Zahl, ptr + Zahl wieder ein Zeiger).
+buf anker[8];
+var halde_ab: int;          // Anfang der Halde: anker + halde_ab
+var halde_kap: int;         // so viele Bytes hat sie
+var halde_voll: int;        // so viele davon sind belegt
+
+fn halde(i: int) -> ptr {
+    return anker + halde_ab + i;
+}
+
+// Platz für mehr Bytes hinter halde_voll schaffen; false: die Bank ist voll (oder HALDE_MAX erreicht)
+fn platz(mehr: int) -> bool {
+    let noetig: int = halde_voll + mehr;
+    if noetig <= halde_kap {
+        return true;
+    }
+    if noetig > HALDE_MAX {
+        return false;
+    }
+    let dazu: int = halde_kap;              // mindestens verdoppeln: seltener wachsen
+    if dazu < noetig - halde_kap {
+        dazu = noetig - halde_kap;
+    }
+    if dazu < 4096 {
+        dazu = 4096;
+    }
+    dazu = (dazu + 4095) / 4096 * 4096;     // ganze Seiten: das nächste new schließt lückenlos an
+    if halde_kap + dazu > HALDE_MAX {
+        dazu = HALDE_MAX - halde_kap;
+    }
+    let neu: []byte = new [dazu]byte;
+    if len(neu) == 0 && dazu > noetig - halde_kap {
+        // Verdoppeln passt nicht mehr in die Bank: nur so viel, wie gebraucht wird (Fund aus dem Review —
+        // sonst endete die Halde bei der Hälfte der Bank)
+        dazu = (noetig - halde_kap + 4095) / 4096 * 4096;
+        neu = new [dazu]byte;
+    }
+    if len(neu) == 0 {
+        return false;
+    }
+    let ab: int = addr(neu) - anker;
+    if halde_kap == 0 {
+        halde_ab = ab;
+    } else if ab != halde_ab + halde_kap {
+        // new legt hinter das letzte Stück, solange die Ablage nicht selbst grow() aufruft (tut sie nie)
+        return false;
+    }
+    halde_kap += dazu;
+    return true;
+}
+
+// n Bytes von a nach b in der Halde (b < a oder die Bereiche überlappen nicht)
+fn verschieben(von: int, nach: int, n: int) {
+    let k: int = 0;
+    while k + 8 <= n {
+        store64(halde(nach + k), load64(halde(von + k)));
+        k += 8;
+    }
+    while k < n {
+        store8(halde(nach + k), load8(halde(von + k)));
+        k += 1;
+    }
+}
+
+// Die Daten von Eintrag i aus der Halde nehmen: alles dahinter rückt nach vorn
+fn daten_weg(i: int) {
+    let e: &Eintrag = &eintraege[i];
+    let o: int = e.ort;
+    let n: int = e.laenge;
+    e.laenge = 0;
+    if n == 0 {
+        return;
+    }
+    verschieben(o + n, o, halde_voll - o - n);
+    halde_voll -= n;
+    for k in 0..EINTRAEGE {
+        let x: &Eintrag = &eintraege[k];
+        if x.belegt && x.art == sch.DATEN && x.laenge > 0 && x.ort > o {
+            x.ort -= n;
+        }
+    }
+}
+
+// Eintrag i ans Ende der Halde rücken, damit er wachsen kann; false: kein Platz
+fn ans_ende(i: int) -> bool {
+    let e: &Eintrag = &eintraege[i];
+    if e.laenge == 0 {
+        e.ort = halde_voll;
+        return true;
+    }
+    if e.ort + e.laenge == halde_voll {
+        return true;
+    }
+    let o: int = e.ort;
+    let n: int = e.laenge;
+    if !platz(n) {
+        return false;
+    }
+    verschieben(o, halde_voll, n);          // Kopie hinter das Ende ...
+    verschieben(o + n, o, halde_voll - o);  // ... dann alles ab dem alten Platz nach vorn (samt Kopie)
+    for k in 0..EINTRAEGE {
+        let x: &Eintrag = &eintraege[k];
+        if k != i && x.belegt && x.art == sch.DATEN && x.laenge > 0 && x.ort > o {
+            x.ort -= n;
+        }
+    }
+    e.ort = halde_voll - n;
+    return true;
+}
+
 fn marke(fach: int, rechte: int) -> int {
     return (schubladen[fach].gen << 10) | (fach << 2) | rechte;
 }
 
 fn name_von(n: int) -> str {
-    return text(anfrage + 4, n);
+    return text(anfrage + sch.KOPF, n);
 }
 
 fn gleich(e: &Eintrag, name: str) -> bool {
@@ -106,6 +223,7 @@ fn anlegen(fach: int, name: str, art: int) -> int {
                 e.name[j] = name[j];
             }
             e.laenge = 0;
+            e.ort = 0;
             e.ziel = 0;
             return k;
         }
@@ -149,13 +267,16 @@ fn schreiben(an: handle, fach: int, rechte: int, name: str, stelle: int, daten: 
         antworten(an, sch.NUR_LESEN, 0);
         return;
     }
-    if !name_ok(name) {
+    if !name_ok(name) || stelle < 0 || stelle + len(daten) > sch.DATEN_MAX {
         antworten(an, sch.UNGUELTIG, 0);
         return;
     }
     let i: int = 0;
     if stelle == 0 {
         i = anlegen(fach, name, sch.DATEN);
+        if i >= 0 {
+            daten_weg(i);               // ersetzen: die alten Daten machen Platz
+        }
     } else {
         i = suchen(fach, name);         // weiteres Stück: hinten anhängen
         if i >= 0 && eintraege[i].art != sch.DATEN {
@@ -169,14 +290,17 @@ fn schreiben(an: handle, fach: int, rechte: int, name: str, stelle: int, daten: 
         return;
     }
     let e: &Eintrag = &eintraege[i];
-    if stelle + len(daten) > sch.DATEN_MAX {
-        antworten(an, sch.UNGUELTIG, 0);
-        return;
+    if len(daten) > 0 {
+        if !ans_ende(i) || !platz(len(daten)) {
+            antworten(an, sch.VOLL, 0);
+            return;
+        }
+        for k in 0..len(daten) {
+            store8(halde(halde_voll + k), daten[k]);
+        }
+        halde_voll += len(daten);
+        e.laenge += len(daten);
     }
-    for k in 0..len(daten) {
-        e.daten[stelle + k] = daten[k];
-    }
-    e.laenge = stelle + len(daten);
     antworten(an, 0, 0);
 }
 
@@ -192,14 +316,14 @@ fn lesen(an: handle, fach: int, name: str, stelle: int) {
         return;
     }
     let n: int = 0;
-    if stelle < e.laenge {
+    if stelle >= 0 && stelle < e.laenge {
         n = e.laenge - stelle;
     }
     if n > sch.STUECK {
         n = sch.STUECK;
     }
     for k in 0..n {
-        antwort[8 + k] = e.daten[stelle + k];
+        antwort[8 + k] = load8(halde(e.ort + stelle + k));
     }
     antworten(an, e.laenge, n);
 }
@@ -302,7 +426,54 @@ fn weg(an: handle, liste: handle, fach: int, rechte: int, name: str) {
     if e.art == sch.HANDLE {
         hput(liste, i, none());
     }
+    if e.art == sch.DATEN {
+        daten_weg(i);
+    }
     e.belegt = false;
+    antworten(an, 0, 0);
+}
+
+// Etappe 21: Eintrag name heißt danach neu; ein Eintrag gleicher Art unter neu wird dabei ersetzt
+fn umbenennen(an: handle, liste: handle, fach: int, rechte: int, name: str, neu: str) {
+    if (rechte & R_SCHREIBEN) == 0 {
+        antworten(an, sch.NUR_LESEN, 0);
+        return;
+    }
+    if !name_ok(neu) {
+        antworten(an, sch.UNGUELTIG, 0);
+        return;
+    }
+    let i: int = suchen(fach, name);
+    if i < 0 {
+        antworten(an, sch.FEHLT, 0);
+        return;
+    }
+    let e: &Eintrag = &eintraege[i];
+    if e.art == sch.SCHUBLADE {
+        antworten(an, sch.FALSCHE_ART, 0);
+        return;
+    }
+    let k: int = suchen(fach, neu);
+    if k == i {
+        antworten(an, 0, 0);
+        return;
+    }
+    if k >= 0 {
+        if eintraege[k].art != e.art {
+            antworten(an, sch.FALSCHE_ART, 0);
+            return;
+        }
+        if eintraege[k].art == sch.DATEN {
+            daten_weg(k);
+        } else {
+            hput(liste, k, none());
+        }
+        eintraege[k].belegt = false;
+    }
+    e.namelen = len(neu);
+    for j in 0..len(neu) {
+        e.name[j] = neu[j];
+    }
     antworten(an, 0, 0);
 }
 
@@ -374,7 +545,7 @@ fn main() -> int {
 // Eine Anfrage: n Bytes in anfrage, Marke b, Antwort-Kanal an, ein mitgeschicktes Handle mit
 fn bearbeiten(rx: handle, liste: handle, n: int, b: int, an: handle, mit: handle) {
     // Ohne Marke (Kernel-Nachricht, sender(rx) ohne Marke), zu kurz, ohne brauchbaren Antwort-Kanal: nicht von uns
-    if n < 4 || b == 0 || is_none(an) || kind(an) != T_CHANNEL || (rights(an) & R_WRITE) == 0 {
+    if n < sch.KOPF || b == 0 || is_none(an) || kind(an) != T_CHANNEL || (rights(an) & R_WRITE) == 0 {
         return;
     }
     let fach: int = (b >> 2) & 0xFF;
@@ -385,14 +556,14 @@ fn bearbeiten(rx: handle, liste: handle, n: int, b: int, an: handle, mit: handle
     }
     let op: int = anfrage[0];
     let namelen: int = anfrage[1];
-    let zahl: int = anfrage[2] | (anfrage[3] << 8);
-    if 4 + namelen > n {
+    let zahl: int = anfrage[2] | (anfrage[3] << 8) | (anfrage[4] << 16) | (anfrage[5] << 24);
+    if sch.KOPF + namelen > n {
         antworten(an, sch.UNGUELTIG, 0);
         return;
     }
     let name: str = name_von(namelen);
     if op == sch.OP_SCHREIBEN {
-        schreiben(an, fach, rechte, name, zahl, text(anfrage + 4 + namelen, n - 4 - namelen));
+        schreiben(an, fach, rechte, name, zahl, text(anfrage + sch.KOPF + namelen, n - sch.KOPF - namelen));
     } else if op == sch.OP_LESEN {
         lesen(an, fach, name, zahl);
     } else if op == sch.OP_HINLEGEN {
@@ -413,6 +584,8 @@ fn bearbeiten(rx: handle, liste: handle, n: int, b: int, an: handle, mit: handle
         weg(an, liste, fach, rechte, name);
     } else if op == sch.OP_EINTRAG {
         eintrag(an, liste, fach, zahl);
+    } else if op == sch.OP_UMBENENNEN {
+        umbenennen(an, liste, fach, rechte, name, text(anfrage + sch.KOPF + namelen, n - sch.KOPF - namelen));
     } else {
         antworten(an, sch.UNGUELTIG, 0);
     }

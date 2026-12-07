@@ -64,6 +64,7 @@ static const char *const titles[PH_COUNT] = {
     [PH_HLIST]    = "Handle-Listen: ein Schlüsselbund im Kernel",
     [PH_BANK]     = "Speicherbänke: wer anlegt, bezahlt",
     [PH_ABLAGE]   = "Die Ablage: Schubladen statt Dateien",
+    [PH_BAUEN]    = "Code ist nur Daten: Programme aus Bytes",
     [PH_DISK]     = "Die Platte als Capability: Ausschnitte und Rechte",
     [PH_NET]      = "Die Netzkarte: der Kernel bewegt nur Rahmen",
     [PH_PERSIST]  = "Persistenz: die ganze Welt überlebt den Neustart",
@@ -76,7 +77,7 @@ static const char *const keys[PH_COUNT] = {
     [PH_FIRMWARE] = "firmware", [PH_ENTRY] = "entry", [PH_GDT] = "gdt", [PH_IDT] = "idt",
     [PH_BOOTINFO] = "bootinfo", [PH_CONSOLE] = "console", [PH_PMM] = "pmm", [PH_VMM] = "vmm",
     [PH_RECLAIM] = "reclaim", [PH_HEAP] = "heap", [PH_OUTPUT] = "output", [PH_SELFTEST] = "selftest", [PH_ACPI] = "acpi",
-    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_DISK] = "disk", [PH_NET] = "net", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
+    [PH_APIC] = "apic", [PH_TIMER] = "timer", [PH_KEYBOARD] = "keyboard", [PH_PCI] = "pci", [PH_VM] = "vm", [PH_CAPS] = "caps", [PH_TASKS] = "tasks", [PH_CHANNELS] = "channels", [PH_REVOKE] = "revoke", [PH_HLIST] = "hlist", [PH_BANK] = "bank", [PH_ABLAGE] = "ablage", [PH_BAUEN] = "bauen", [PH_DISK] = "disk", [PH_NET] = "net", [PH_PERSIST] = "persist", [PH_SHELL] = "shell", [PH_DONE] = "done",
 };
 
 /* Einleitungstext jeder Seite — auch der HTML-Viewer bekommt ihn (explain_export). */
@@ -251,6 +252,15 @@ static const char *const intros[PH_COUNT] = {
         "ein Sendeende mit einer fest eingebauten Zahl (wie Badges in seL4, Start-Schlüssel in KeyKOS).\n"
         "Der Kernel legt sie jeder Nachricht bei (badge(rx)); prägen kann nur, wer das Empfangsende hat.\n"
         "Antworten schickt die Ablage mit try_send — sie wartet nie auf einen Auftraggeber.\n",
+    [PH_BAUEN] =
+        "Bisher kamen Programme nur aus dem Katalog — dem Archiv, das beim Booten mitkommt. Etappe 21:\n"
+        "program(katalog, name, bytes) macht aus Bytes im EIGENEN Speicher ein Programm-Handle. Der Kernel\n"
+        "kopiert sie und prüft sie mit demselben Verifier wie jedes Programm aus dem Katalog. Sicherheit\n"
+        "kommt nicht daher, wer den Code geschrieben hat, sondern vom Verifier und von den Handles — ein\n"
+        "gebautes Programm bekommt nur, was sein Erbauer ihm gibt. Wie open braucht es den Katalog.\n"
+        "Damit kommen Programme übers Netz: die annahme (ein VL-Programm) nimmt sie per UDP an, prüft sie\n"
+        "und legt sie in die Ablage (Schublade programme). run NAME lässt sie vom lader dort holen; der\n"
+        "Verifier prüft bei JEDEM Start neu. Die Sicherung nimmt gebaute Programme samt Bytes mit.\n",
     [PH_PCI] =
         "Tastatur, Timer und APIC sind \"schon immer\" an festen Adressen. Alles andere steckt am PCI-Bus,\n"
         "und der Kernel muss erst nachsehen, was da ist: jedes Gerät hat einen Konfigurationsraum mit\n"
@@ -1308,6 +1318,20 @@ static void page_ablage(void) {
             (1u << 10) | 3u, (1u << 10) | 1u);
 }
 
+static void page_bauen(void) {
+    uint64_t ok, rejected;
+    program_build_stats(&ok, &rejected);
+    section("Katalog.build bisher");
+    kprintf("  %lu Programm(e) aus Bytes gebaut, %lu Versuch(e) abgelehnt (Verifier, Name oder Größe)\n", ok, rejected);
+    section("Ein Programm-Objekt — woher es auch kommt");
+    kprintf("  aus dem Katalog:  open(katalog, name)  -> die Bytes stehen in programs.tar\n"
+            "  gebaut:           program(katalog, name, bytes) -> der Kernel kopiert die Bytes (bis %u KiB)\n"
+            "  beide:            Verifier vor dem ersten Lauf, bezahlt aus der Bank dessen, der öffnet/baut,\n"
+            "                    gestartet mit spawn(p, h1 .. h8) — mit genau diesen Handles, sonst keinen.\n"
+            "  Sicherung:        Katalog-Programme als Name + Prüfsumme, gebaute mit ihren Bytes.\n",
+            PROGRAM_BYTES_MAX / 1024);
+}
+
 static const char *task_state_name(enum task_state s) {
     switch (s) {
     case TASK_DONE:    return "fertig";
@@ -1418,6 +1442,7 @@ void explain_step(enum phase p) {
     case PH_HLIST:    page_hlist(); page_tasks(); break;
     case PH_BANK:     page_bank(); page_tasks(); break;
     case PH_ABLAGE:   page_ablage(); page_tasks(); break;
+    case PH_BAUEN:    page_bauen(); page_tasks(); break;
     case PH_PCI:      page_pci();      break;
     case PH_DISK:     page_disk(); page_tasks(); break;
     case PH_NET:      page_net(); page_tasks(); break;
@@ -1669,6 +1694,9 @@ void explain_export(bool crashed) {
     uint64_t bmint, bsent;
     chan_badge_stats(&bmint, &bsent);
     jf(",\"ablage\":{\"minted\":%lu,\"badged\":%lu}", bmint, bsent);
+    uint64_t gebaut, abgelehnt;
+    program_build_stats(&gebaut, &abgelehnt);
+    jf(",\"bauen\":{\"ok\":%lu,\"rejected\":%lu}", gebaut, abgelehnt);
     if (net_present()) {
         const struct net_stats *ns = net_stats();
         const uint8_t *m = net_mac();

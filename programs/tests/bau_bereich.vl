@@ -1,0 +1,9 @@
+// Etappe 21: Bytes außerhalb des eigenen Speichers sind ein Programmierfehler — Abbruch, kein leeres Handle.
+
+buf b[16];
+
+fn main() -> int {
+    let p: handle = program(cap(2), "x", text(b, 1000000));
+    drop(p);
+    return 0;
+}
