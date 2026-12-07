@@ -1,0 +1,675 @@
+// dns — Namen in Adressen auflösen (Etappe 22): ein DNS-Client (RFC 1035) als Dienst, ein VL-Programm.
+//
+// Wer "example.org" in eine Adresse verwandeln will, braucht keinen Netz-Zugang — nur einen Namen-Zugang
+// (run … +namen; Bibliothek namen.vl). Nur dieser Dienst redet mit dem DNS-Server; welcher das ist,
+// sagt der Netz-Dienst (ip.info: das hat DHCP eingetragen). Antworten merkt er sich so lange, wie der
+// Server erlaubt (TTL, höchstens einen Tag).
+//
+// Anfragen und Antworten vom Netz kommen auf EINEM Kanal an — die Marke sagt, woher:
+//   Nummer << 2 | 1  eine Anfrage über Namen-Zugang Nummer (0: der der Shell; nm.zugang prägt neue, für
+//                    jedes Programm einen — so belegt keins mehr als die Hälfte der offenen Fragen)
+//   2                ein Datagramm von unserem UDP-Port (ip.oeffnen_an)
+// Mehrere Fragen sind gleichzeitig unterwegs; wer fragt, bekommt genau eine Antwort (16 Bytes:
+// Adresse oder Fehler, und wie viele Sekunden sie noch gilt). Wie der Netz-Dienst warten wir nie
+// auf einen Auftraggeber (try_send) und prüfen jedes fremde Handle.
+//
+// Nachgeprüft wird alles, was ein Fälscher raten müsste: Absender (der Server, Port 53), Kennung
+// (zufällig, 16 Bit), unser Port (zufällig aus 49152-65535, alle 32 Fragen ein neuer) und die Frage in
+// der Antwort.
+//
+// Handles: 0 Konsole, 1 Uhr, 2 Netz-Zugang, 3 Sendeende, über das wir den Namen-Zugang abliefern
+
+import "std.vl";
+import "ip.vl" as ip;
+import "namen.vl" as nm;
+
+const ART_FRAGE: int = 1;               // (Marke & 3)
+const ART_POST: int = 2;
+const PRO_ZUGANG: int = 4;              // so viele offene Fragen höchstens pro Namen-Zugang
+const NEUER_PORT: int = 32;             // nach so vielen Fragen an den Server ein neuer Port
+
+const OFFEN: int = 8;                   // so viele Fragen gleichzeitig unterwegs
+const GEMERKT: int = 32;                // so viele Antworten im Gedächtnis
+const NAME_MAX: int = 253;
+const SEK: int = 1000000;
+const NOCHMAL: int = 2000000;           // µs: so lange auf den Server warten, dann noch einmal fragen
+const VERSUCHE: int = 3;
+const TTL_MAX: int = 86400;
+
+struct Frage {
+    belegt: bool,
+    marke: int,                         // über welchen Namen-Zugang gefragt wurde
+    kennung: int,
+    server: int,
+    gesendet: int,
+    versuche: int,
+    namelen: int,
+    name: [254]byte,
+}
+
+struct Gemerkt {
+    belegt: bool,
+    adresse: int,                       // oder ein Fehler (nm.FEHLT: "gibt es nicht", ein paar Sekunden lang)
+    bis: int,                           // µs
+    namelen: int,
+    name: [254]byte,
+}
+
+var fragen: [OFFEN]Frage;
+var gemerkt: [GEMERKT]Gemerkt;
+var netzinfo: ip.Info;
+var zufall: int;
+var gestellt: int;                      // Zähler (für "dns" ohne Namen)
+var zugaenge: int;                      // so viele Namen-Zugänge wurden geprägt
+var seit_port: int;                     // Fragen an den Server über den jetzigen Port
+var aus_gedaechtnis: int;
+
+buf rein[1536];
+buf aus[600];
+buf antwort[16];
+buf ziel[256];                          // ein gelesener Name
+buf gesucht[256];                       // der Name, dessen Adresse wir suchen (folgt CNAMEs)
+var gesucht_len: int;
+var dn: int;                            // Länge der DNS-Nachricht in rein (ab ip.KOPF)
+
+// ---------------------------------------------------------------- Bytes
+
+fn d8(o: int) -> int {
+    return rein[ip.KOPF + o];
+}
+
+fn d16(o: int) -> int {
+    return (d8(o) << 8) | d8(o + 1);
+}
+
+fn d32(o: int) -> int {
+    return (d16(o) << 16) | d16(o + 2);
+}
+
+fn s16(o: int, v: int) {
+    aus[o] = (v >> 8) & 255;
+    aus[o + 1] = v & 255;
+}
+
+fn klein(c: int) -> int {
+    if c >= 'A' && c <= 'Z' {
+        return c + 32;
+    }
+    return c;
+}
+
+fn neue_zufall(uhr: handle) -> int {
+    // xorshift, gemischt mit der Uhr: die Kennung soll ein Fälscher nicht raten können
+    zufall = zufall ^ now(uhr);
+    zufall = zufall ^ ((zufall << 13) & 0xFFFFFFFFFFFF);
+    zufall = zufall ^ (zufall >> 7);
+    zufall = zufall ^ ((zufall << 17) & 0xFFFFFFFFFFFF);
+    zufall = zufall & 0xFFFFFFFFFFFF;
+    return zufall;
+}
+
+// ---------------------------------------------------------------- Namen
+
+// Den Namen der Anfrage prüfen und klein geschrieben nach ziel: Teile 1-63 Zeichen aus a-z, 0-9, '-', '_',
+// zusammen höchstens 253; ein Punkt am Ende ist erlaubt. Rückgabe: Länge, -1 = ungültig
+fn name_pruefen(s: str) -> int {
+    let n: int = len(s);
+    if n > 0 && s[n - 1] == '.' {
+        n -= 1;
+    }
+    if n == 0 || n > NAME_MAX {
+        return 0 - 1;
+    }
+    let teil: int = 0;
+    for i in 0..n {
+        let c: int = klein(s[i]);
+        if c == '.' {
+            if teil == 0 {
+                return 0 - 1;
+            }
+            teil = 0;
+        } else if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_' {
+            teil += 1;
+            if teil > 63 {
+                return 0 - 1;
+            }
+        } else {
+            return 0 - 1;
+        }
+        ziel[i] = c;
+    }
+    if teil == 0 {
+        return 0 - 1;
+    }
+    // Der letzte Teil (die Endung) besteht nie nur aus Ziffern (RFC 3696, 2): "10.0.2" ist eine
+    // unvollständige Adresse, kein Name
+    let ziffern: bool = true;
+    for i in n - teil..n {
+        if ziel[i] < '0' || ziel[i] > '9' {
+            ziffern = false;
+        }
+    }
+    if ziffern {
+        return 0 - 1;
+    }
+    return n;
+}
+
+// Einen Namen aus der Antwort lesen (mit Zeigern: RFC 1035, 4.1.4) — klein geschrieben, mit Punkten,
+// nach ziel. Rückgabe: Länge, -1 = kaputt (über das Ende hinaus, zu lang, Zeiger im Kreis)
+fn name_lesen(o: int) -> int {
+    let p: int = o;
+    let k: int = 0;
+    let spruenge: int = 0;
+    while true {
+        if p >= dn {
+            return 0 - 1;
+        }
+        let l: int = d8(p);
+        if l == 0 {
+            return k;
+        }
+        if (l & 0xC0) == 0xC0 {
+            if p + 1 >= dn || spruenge >= 16 {
+                return 0 - 1;
+            }
+            p = ((l & 0x3F) << 8) | d8(p + 1);
+            spruenge += 1;
+            continue;
+        }
+        if (l & 0xC0) != 0 || p + 1 + l > dn || k + l + 1 > NAME_MAX + 1 {
+            return 0 - 1;
+        }
+        if k > 0 {
+            ziel[k] = '.';
+            k += 1;
+        }
+        for i in 0..l {
+            ziel[k + i] = klein(d8(p + 1 + i));
+        }
+        k += l;
+        p += 1 + l;
+    }
+    return 0 - 1;
+}
+
+// Hinter einen Namen springen (ohne Zeigern zu folgen). Rückgabe: Stelle danach, -1 = kaputt
+fn name_ueber(o: int) -> int {
+    let p: int = o;
+    while p < dn {
+        let l: int = d8(p);
+        if l == 0 {
+            return p + 1;
+        }
+        if (l & 0xC0) == 0xC0 {
+            if p + 1 >= dn {
+                return 0 - 1;
+            }
+            return p + 2;
+        }
+        if (l & 0xC0) != 0 {
+            return 0 - 1;
+        }
+        p += 1 + l;
+    }
+    return 0 - 1;
+}
+
+fn gleich(a: []byte, an: int, b: []byte, bn: int) -> bool {
+    if an != bn {
+        return false;
+    }
+    for i in 0..an {
+        if a[i] != b[i] {
+            return false;
+        }
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------- Gedächtnis
+
+fn nachsehen(jetzt: int, n: int) -> int {
+    for i in 0..GEMERKT {
+        let g: &Gemerkt = &gemerkt[i];
+        if g.belegt && g.bis > jetzt && gleich(g.name[..], g.namelen, ziel[..], n) {
+            return i;
+        }
+    }
+    return 0 - 1;
+}
+
+fn merken(jetzt: int, name: []byte, n: int, adresse: int, ttl: int) {
+    if ttl <= 0 {
+        return;
+    }
+    let k: int = 0;
+    for i in 0..GEMERKT {
+        let g: &Gemerkt = &gemerkt[i];
+        if !g.belegt || g.bis <= jetzt || gleich(g.name[..], g.namelen, name, n) {
+            k = i;
+            break;
+        }
+        if g.bis < gemerkt[k].bis {
+            k = i;                      // voll: der, der am ehesten abläuft, fliegt
+        }
+    }
+    let g: &Gemerkt = &gemerkt[k];
+    g.belegt = true;
+    g.adresse = adresse;
+    g.bis = jetzt + ttl * SEK;
+    g.namelen = n;
+    for i in 0..n {
+        g.name[i] = name[i];
+    }
+}
+
+// ---------------------------------------------------------------- Antworten an Programme
+
+fn antworten(an: handle, ergebnis: int, ttl: int) {
+    store64(antwort, ergebnis);
+    store64(antwort + 8, ttl);
+    _ = try_send(an, text(antwort, 16));
+}
+
+fn sendeende(rx: handle, h: handle) -> bool {
+    return !is_none(h) && kind(h) == T_CHANNEL && (rights(h) & (R_WRITE | R_TRANSFER)) == (R_WRITE | R_TRANSFER)
+        && !sends_to(h, rx);
+}
+
+fn erledigt(liste: handle, k: int, ergebnis: int, ttl: int) {
+    let an: handle = hget(liste, k);
+    antworten(an, ergebnis, ttl);
+    drop(an);
+    hput(liste, k, none());
+    fragen[k].belegt = false;
+}
+
+// ---------------------------------------------------------------- Fragen
+
+fn frage_schicken(port: handle, k: int) -> bool {
+    let f: &Frage = &fragen[k];
+    s16(0, f.kennung);
+    s16(2, 0x0100);                     // eine Standard-Anfrage, "bitte rekursiv"
+    s16(4, 1);                          // eine Frage
+    s16(6, 0);
+    s16(8, 0);
+    s16(10, 0);
+    let p: int = 12;
+    let anfang: int = 0;
+    for i in 0..f.namelen + 1 {
+        if i == f.namelen || f.name[i] == '.' {
+            aus[p] = i - anfang;
+            for j in anfang..i {
+                aus[p + 1 + j - anfang] = f.name[j];
+            }
+            p += 1 + i - anfang;
+            anfang = i + 1;
+        }
+    }
+    aus[p] = 0;
+    s16(p + 1, 1);                      // Typ A (eine IPv4-Adresse)
+    s16(p + 3, 1);                      // Klasse IN
+    f.versuche += 1;
+    return ip.senden(port, f.server, 53, text(aus, p + 5)) == 0;
+}
+
+fn neue_frage(rx: handle, liste: handle, zugang: handle, port: handle, uhr: handle, an: handle, marke: int, s: str) {
+    if !sendeende(rx, an) {
+        return;
+    }
+    let jetzt: int = now(uhr);
+    let a: int = ip.adresse_lesen(s);
+    if a >= 0 {
+        antworten(an, a, TTL_MAX);      // schon eine Adresse
+        return;
+    }
+    let n: int = name_pruefen(s);
+    if n < 0 {
+        antworten(an, nm.UNGUELTIG, 0);
+        return;
+    }
+    gestellt += 1;
+    let g: int = nachsehen(jetzt, n);
+    if g >= 0 {
+        aus_gedaechtnis += 1;
+        antworten(an, gemerkt[g].adresse, (gemerkt[g].bis - jetzt) / SEK);
+        return;
+    }
+    if ip.info(zugang, &netzinfo) < 0 {
+        antworten(an, nm.STUMM, 0);
+        return;
+    }
+    if netzinfo.dns == 0 {
+        antworten(an, nm.KEIN_SERVER, 0);
+        return;
+    }
+    let k: int = 0 - 1;
+    let eigene: int = 0;
+    for i in 0..OFFEN {
+        if !fragen[i].belegt && k < 0 {
+            k = i;
+        }
+        if fragen[i].belegt && fragen[i].marke == marke {
+            eigene += 1;
+        }
+    }
+    if k < 0 {
+        // Alle Plätze belegt — vielleicht wartet bei manchen niemand mehr auf die Antwort (Fund aus dem
+        // Test): die geben wir frei, statt "voll" zu sagen
+        for i in 0..OFFEN {
+            let h: handle = hget(liste, i);
+            if fragen[i].belegt && (is_none(h) || try_send(h, text(antwort, 0)) == 0 - 1) {
+                hput(liste, i, none());
+                fragen[i].belegt = false;
+                if k < 0 {
+                    k = i;
+                }
+            }
+            drop(h);
+        }
+    }
+    if k < 0 || eigene >= PRO_ZUGANG {
+        antworten(an, nm.VOLL, 0);
+        return;
+    }
+    let f: &Frage = &fragen[k];
+    f.belegt = true;
+    f.marke = marke;
+    f.server = netzinfo.dns;
+    seit_port += 1;
+    f.versuche = 0;
+    f.gesendet = jetzt;
+    f.namelen = n;
+    for i in 0..n {
+        f.name[i] = ziel[i];
+    }
+    // eine Kennung, die gerade keine andere Frage hat
+    let frei: bool = false;
+    while !frei {
+        f.kennung = neue_zufall(uhr) & 0xFFFF;
+        frei = true;
+        for i in 0..OFFEN {
+            if i != k && fragen[i].belegt && fragen[i].kennung == f.kennung {
+                frei = false;
+            }
+        }
+    }
+    hput(liste, k, an);
+    if !frage_schicken(port, k) {
+        erledigt(liste, k, nm.STUMM, 0);
+    }
+}
+
+// Was nicht beantwortet wurde, noch einmal fragen — oder aufgeben. Rückgabe: ms bis zur nächsten Frist, -1 = keine
+fn fristen(liste: handle, port: handle, jetzt: int) -> int {
+    let frist: int = 0 - 1;
+    for k in 0..OFFEN {
+        let f: &Frage = &fragen[k];
+        if f.belegt && jetzt - f.gesendet >= NOCHMAL {
+            if f.versuche >= VERSUCHE {
+                erledigt(liste, k, nm.ZEIT, 0);
+            } else {
+                f.gesendet = jetzt;
+                if !frage_schicken(port, k) {
+                    erledigt(liste, k, nm.STUMM, 0);
+                }
+            }
+        }
+        if f.belegt {
+            let rest: int = (f.gesendet + NOCHMAL - jetzt) / 1000 + 1;
+            if frist < 0 || rest < frist {
+                frist = rest;
+            }
+        }
+    }
+    return frist;
+}
+
+// ---------------------------------------------------------------- Antworten vom Server
+
+// Die DNS-Nachricht liegt in rein ab ip.KOPF (dn Bytes); von: Absender-IP und -Port davor
+fn post(liste: handle, uhr: handle, n: int) {
+    if n < ip.KOPF + 12 {
+        return;
+    }
+    dn = n - ip.KOPF;
+    let von_ip: int = (rein[0] << 24) | (rein[1] << 16) | (rein[2] << 8) | rein[3];
+    let von_port: int = (rein[4] << 8) | rein[5];
+    let kennung: int = d16(0);
+    let k: int = 0 - 1;
+    for i in 0..OFFEN {
+        if fragen[i].belegt && fragen[i].kennung == kennung && fragen[i].server == von_ip && von_port == 53 {
+            k = i;
+        }
+    }
+    if k < 0 {
+        return;                         // keine Antwort auf eine unserer Fragen (oder gefälscht)
+    }
+    let f: &Frage = &fragen[k];
+    let kopf: int = d16(2);
+    if (kopf & 0x8000) == 0 || (kopf & 0x7800) != 0 || d16(4) != 1 {
+        return;                         // keine Antwort, keine Standard-Anfrage, nicht genau eine Frage
+    }
+    // Die Frage muss unsere sein (sonst könnte jemand mit passender Kennung eine fremde Antwort unterschieben)
+    let ql: int = name_lesen(12);
+    let p: int = name_ueber(12);
+    if ql < 0 || p < 0 || p + 4 > dn || !gleich(ziel[..], ql, f.name[..], f.namelen) || d16(p) != 1 || d16(p + 2) != 1 {
+        return;
+    }
+    p += 4;
+    let rcode: int = kopf & 15;
+    if rcode == 3 {
+        merken(now(uhr), f.name[..], f.namelen, nm.FEHLT, 10);   // "gibt es nicht": kurz merken
+        erledigt(liste, k, nm.FEHLT, 0);
+        return;
+    }
+    if rcode != 0 {
+        erledigt(liste, k, nm.FEHLER, 0);
+        return;
+    }
+    // Antworten durchgehen: A für den gesuchten Namen — oder ein CNAME, dann ist dessen Ziel gesucht
+    gesucht_len = f.namelen;
+    for i in 0..f.namelen {
+        gesucht[i] = f.name[i];
+    }
+    let anfang: int = p;
+    let anzahl: int = d16(6);
+    let ttl_min: int = TTL_MAX;
+    for _runde in 0..8 {                // CNAME-Ketten: höchstens 8 Glieder
+        let q: int = anfang;
+        let weiter: bool = false;
+        for _i in 0..anzahl {
+            let ol: int = name_lesen(q);
+            q = name_ueber(q);
+            if ol < 0 || q < 0 || q + 10 > dn {
+                erledigt(liste, k, nm.FEHLER, 0);   // kaputte Antwort
+                return;
+            }
+            let typ: int = d16(q);
+            let klasse: int = d16(q + 2);
+            let ttl: int = d32(q + 4);
+            let rl: int = d16(q + 8);
+            let r: int = q + 10;
+            if r + rl > dn {
+                erledigt(liste, k, nm.FEHLER, 0);
+                return;
+            }
+            if klasse == 1 && gleich(ziel[..], ol, gesucht[..], gesucht_len) {
+                if ttl >= 0x80000000 {
+                    ttl = 0;                // oberstes Bit gesetzt: gilt als 0 (RFC 2181, 8)
+                } else if ttl > TTL_MAX {
+                    ttl = TTL_MAX;
+                }
+                if ttl < ttl_min {
+                    ttl_min = ttl;
+                }
+                // 0.x, 127.x (wir haben kein "lokal"), Gruppen und "an alle" sind keine Ziele (Fund aus dem Test:
+                // "ping alle.test" pingte sonst an alle) — solche Einträge übergehen wir
+                let a: int = 0;
+                if typ == 1 && rl == 4 {
+                    a = d32(r);
+                }
+                if a != 0 && (a >> 24) != 127 && (a >> 24) != 0 && (a >> 28) < 14 {
+                    merken(now(uhr), f.name[..], f.namelen, a, ttl_min);
+                    erledigt(liste, k, a, ttl_min);
+                    return;
+                }
+                if typ == 5 && !weiter {
+                    let cl: int = name_lesen(r);
+                    if cl < 0 {
+                        erledigt(liste, k, nm.FEHLER, 0);
+                        return;
+                    }
+                    gesucht_len = cl;
+                    for j in 0..cl {
+                        gesucht[j] = ziel[j];
+                    }
+                    weiter = true;
+                }
+            }
+            q = r + rl;
+        }
+        if !weiter {
+            break;
+        }
+    }
+    if (kopf & 0x0200) != 0 {
+        erledigt(liste, k, nm.FEHLER, 0);   // abgeschnitten (TC) und keine Adresse dabei — TCP können wir nicht
+        return;
+    }
+    erledigt(liste, k, nm.KEINE_ADRESSE, 0);
+}
+
+fn stand(an: handle, rx: handle, zugang: handle) {
+    if !sendeende(rx, an) {
+        return;
+    }
+    let server: int = 0;
+    if ip.info(zugang, &netzinfo) == 0 {
+        server = netzinfo.dns;
+    }
+    let offen: int = 0;
+    for k in 0..OFFEN {
+        if fragen[k].belegt {
+            offen += 1;
+        }
+    }
+    store64(rein, 0);
+    store64(rein + 8, server);
+    store64(rein + 16, gestellt);
+    store64(rein + 24, aus_gedaechtnis);
+    store64(rein + 32, offen);
+    _ = try_send(an, text(rein, 40));
+}
+
+// Ein neuer UDP-Port, zufällig aus 49152-65535 (der Netz-Dienst vergibt "irgendeinen" der Reihe nach —
+// den könnte ein Fälscher raten; Fund aus dem Review). Leer, wenn es nicht ging
+fn port_oeffnen(rx: handle, zugang: handle, uhr: handle) -> handle {
+    seit_port = 0;
+    let liefer: handle = sender(rx, ART_POST);
+    let p: handle = none();
+    for _v in 0..20 {
+        p = ip.oeffnen_an(zugang, 49152 + neue_zufall(uhr) % 16384, liefer);
+        if !is_none(p) || ip.letzter_fehler() != ip.BELEGT {
+            break;
+        }
+    }
+    if is_none(p) {
+        p = ip.oeffnen_an(zugang, 0, liefer);
+    }
+    drop(liefer);
+    return p;
+}
+
+// Ein neuer Namen-Zugang (eigene Marke) für jemanden, der schon einen hat
+fn neuer_zugang(rx: handle, an: handle) {
+    if !sendeende(rx, an) {
+        return;
+    }
+    zugaenge += 1;
+    let z: handle = sender(rx, ((zugaenge & 0xFFFFFF) << 2) | ART_FRAGE);
+    store64(antwort, 0);
+    store64(antwort + 8, 0);
+    _ = try_send(an, text(antwort, 16), z);
+    drop(z);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let zugang: handle = cap(2);
+    let abliefern: handle = cap(3);
+    if kind(zugang) != T_CHANNEL {
+        print(con, "  dns braucht einen Netz-Zugang\n");
+        return 1;
+    }
+    let rx: handle = channel();
+    let liste: handle = hlist(OFFEN);       // Platz k: wohin die Antwort auf Frage k geht
+    zufall = now(uhr) | 1;
+    let port: handle = port_oeffnen(rx, zugang, uhr);
+    if is_none(port) {
+        print(con, "  dns: kein UDP-Port: ");
+        print(con, ip.fehler(ip.letzter_fehler()));
+        print(con, "\n");
+        return 1;
+    }
+    let z: handle = sender(rx, ART_FRAGE);
+    _ = try_send(abliefern, "dns", z);
+    drop(z);
+    drop(abliefern);
+    while true {
+        let frist: int = fristen(liste, port, now(uhr));
+        let n: int = 0;
+        if frist < 0 {
+            n = recv(rx, rein, size(rein));
+        } else {
+            n = recv_for(rx, rein, size(rein), frist);
+        }
+        if n == 0 - 1 {
+            return 0;                   // kein Sendeende mehr: niemand kann uns je wieder fragen
+        }
+        if n < 0 {
+            continue;
+        }
+        let nh: int = handles(rx);
+        let an: handle = none();
+        if nh > 0 {
+            an = take(rx, 0);
+        }
+        for i in 1..nh {
+            drop(take(rx, i));
+        }
+        let b: int = badge(rx);
+        if b == ART_POST {
+            post(liste, uhr, n);
+        } else if (b & 3) == ART_FRAGE && n >= 1 {
+            if rein[0] == nm.OP_AUFLOESEN {
+                neue_frage(rx, liste, zugang, port, uhr, an, b, text(rein + 1, n - 1));
+            } else if rein[0] == nm.OP_ZUGANG {
+                neuer_zugang(rx, an);
+            } else if rein[0] == nm.OP_STAND {
+                stand(an, rx, zugang);
+            } else if sendeende(rx, an) {
+                antworten(an, nm.UNGUELTIG, 0);
+            }
+        }
+        drop(an);
+        // Alle NEUER_PORT Fragen ein neuer Port — aber nur, wenn keine Antwort mehr unterwegs ist
+        if seit_port >= NEUER_PORT {
+            let offen: bool = false;
+            for k in 0..OFFEN {
+                offen = offen || fragen[k].belegt;
+            }
+            if !offen {
+                let neu: handle = port_oeffnen(rx, zugang, uhr);
+                if !is_none(neu) {
+                    ip.schliessen(port);
+                    drop(port);
+                    port = neu;
+                }
+            }
+        }
+    }
+    return 0;
+}

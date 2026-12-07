@@ -26,6 +26,7 @@ pub const OP_SCHLIESSEN: int = 3;   // Port                                    (
 pub const OP_PING: int = 4;         // Zugang: Ziel-IP (4), Folgenummer (2)    + Antwort-Kanal
 pub const OP_INFO: int = 5;         // Zugang                                  + Antwort-Kanal
 pub const OP_NUR_PORT: int = 6;     // Zugang: Port (2)                        + Antwort-Kanal
+pub const OP_KONFIG: int = 7;       // Konfig: IP (4), Maske (4), Gateway (4), DNS (4), Dauer s (4) + Antwort-Kanal (Etappe 22)
 
 // Fehler (negativ)
 pub const KEIN_RECHT: int = 0 - 1;  // der Zugang erlaubt diesen Port nicht (oder kein ping)
@@ -34,8 +35,10 @@ pub const VOLL: int = 0 - 3;        // der Dienst (oder die eigene Bank) hat kei
 pub const UNGUELTIG: int = 0 - 4;   // Port, Adresse oder Daten ungültig
 pub const STUMM: int = 0 - 5;       // der Dienst antwortet nicht (gibt es nicht mehr / Port geschlossen)
 pub const ZEIT: int = 0 - 6;        // keine Antwort in der Zeit
+pub const KEINE_ADRESSE: int = 0 - 7;   // das Netz hat (noch) keine Adresse — DHCP läuft noch oder ging nicht
 
-pub const NUTZLAST_MAX: int = 248;  // so viele Daten-Bytes passen in ein Datagramm (eine Nachricht: 256)
+pub const NUTZLAST_MAX: int = 1472; // so viele Daten-Bytes hat ein Datagramm höchstens: ein Ethernet-Paket (1500)
+                                    // ohne IP- und UDP-Kopf — es reist als EINE Nachricht (bis 1536 Bytes, Etappe 22)
 pub const KOPF: int = 6;            // eine Lieferung: Absender-IP (4), Absender-Port (2), dann die Daten
 const TAG_MS: int = 86400000;       // länger wartet recv_for nicht (sonst Abbruch): darüber ohne Frist
 
@@ -55,10 +58,11 @@ pub struct Info {
     gesendet: int,
     ports: int,             // offene Ports
     arp: int,               // bekannte Nachbarn
+    dns: int,               // DNS-Server (Etappe 22; 0: keiner bekannt)
 }
 
-buf ip_frage[256];
-buf ip_antwort[256];
+buf ip_frage[1536];
+buf ip_antwort[1536];
 buf ip_hex[2];
 var ip_letzter: int;        // Ergebnis der letzten Anfrage (Zahl oder Fehler)
 
@@ -143,6 +147,9 @@ pub fn fehler(r: int) -> str {
     if r == ZEIT {
         return "keine Antwort";
     }
+    if r == KEINE_ADRESSE {
+        return "das Netz hat noch keine Adresse (DHCP)";
+    }
     return "unbekannter Fehler";
 }
 
@@ -207,11 +214,22 @@ pub fn oeffnen(zugang: handle, port: int, rx: handle) -> handle {
         ip_letzter = VOLL;              // typisch: channel() ging nicht, die eigene Bank ist voll (Review-Fund)
         return none();
     }
+    let liefer: handle = sender(rx);
+    let p: handle = oeffnen_an(zugang, port, liefer);
+    drop(liefer);
+    return p;
+}
+
+// Wie oeffnen, aber die Datagramme gehen an ein Sendeende, das man selbst wählt — etwa eins mit Marke,
+// damit sie im selben Kanal ankommen wie Anfragen von anderen und man sie unterscheiden kann (Etappe 22)
+pub fn oeffnen_an(zugang: handle, port: int, liefer: handle) -> handle {
+    if port < 0 || port > 65535 {
+        ip_letzter = UNGUELTIG;
+        return none();
+    }
     ip_frage[0] = OP_OEFFNEN;
     port_bytes(1, port);
-    let liefer: handle = sender(rx);
     let p: handle = fragen(zugang, 3, liefer);
-    drop(liefer);
     if ip_letzter < 0 {
         drop(p);
         return none();
@@ -249,14 +267,23 @@ pub fn schliessen(port: handle) {
 
 // Ein Datagramm empfangen: Daten nach ziel (so viel hineinpasst), Absender nach von.
 // ms: höchstens so lange warten (-1: ohne Frist; mehr als ein Tag: ein Tag). Rückgabe: Länge der Daten,
-// ZEIT oder STUMM
+// ZEIT oder STUMM. Mit Frist beendet auch eine Probe des Dienstes (eine leere Nachricht) das Warten mit
+// ZEIT — sonst finge die Frist mit jeder Probe von vorn an, und wer Proben auslöst, hielte uns für immer
+// fest (Fund aus dem Test). Wer eine feste Zeitgrenze hat, rechnet danach die Restzeit neu aus.
 pub fn empfangen(rx: handle, ziel: []byte, von: &Absender, ms: int) -> int {
     let n: int = 0;
-    while n == 0 {                      // 0 Bytes: der Dienst fragt nur, ob noch jemand empfängt — weiter
-        if ms < 0 || ms > TAG_MS {
+    if ms < 0 {
+        while n == 0 {                  // 0 Bytes: der Dienst fragt nur, ob noch jemand empfängt — weiter
             n = recv(rx, ip_antwort, size(ip_antwort));
-        } else {
-            n = recv_for(rx, ip_antwort, size(ip_antwort), ms);    // (nach einer Probe: die Frist neu)
+        }
+    } else {
+        let w: int = ms;
+        if w > TAG_MS {
+            w = TAG_MS;                 // recv_for wartet höchstens einen Tag
+        }
+        n = recv_for(rx, ip_antwort, size(ip_antwort), w);
+        if n == 0 {
+            return ZEIT;
         }
     }
     if n == 0 - 3 {
@@ -343,5 +370,21 @@ pub fn info(zugang: handle, i: &Info) -> int {
     i.gesendet = load64(ip_antwort + 48);
     i.ports = load64(ip_antwort + 56);
     i.arp = load64(ip_antwort + 64);
+    i.dns = load64(ip_antwort + 72);
     return 0;
+}
+
+// Etappe 22: die Adresse des Netz-Dienstes setzen — nur mit dem Konfig-Handle (der DHCP-Client hat es).
+// eigene 0: keine Adresse mehr. Rückgabe: 0, UNGUELTIG (Maske, Adressen passen nicht) oder STUMM
+// dauer: so viele Sekunden gilt die Adresse (0: unbegrenzt) — danach vergisst der Netz-Dienst sie selbst,
+// falls niemand sie vorher neu setzt (der DHCP-Client verlängert vorher)
+pub fn konfigurieren(konfig: handle, eigene: int, maske: int, gateway: int, dns: int, dauer: int) -> int {
+    ip_frage[0] = OP_KONFIG;
+    ip_bytes(1, eigene);
+    ip_bytes(5, maske);
+    ip_bytes(9, gateway);
+    ip_bytes(13, dns);
+    ip_bytes(17, dauer);
+    drop(fragen(konfig, 21, none()));
+    return ip_letzter;
 }

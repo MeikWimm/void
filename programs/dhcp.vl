@@ -1,0 +1,504 @@
+// dhcp — holt die Adresse fürs Netz (Etappe 22) und hält sie: ein DHCP-Client (RFC 2131) als VL-Programm.
+//
+// Der Netz-Dienst startet ohne Adresse. Setzen kann sie nur, wer das Konfig-Handle hat — die Shell gibt
+// es beim Start genau diesem Programm (und dazu einen Netz-Zugang, der nur Port 68 öffnen kann). Ablauf:
+//
+//   DISCOVER (an alle) -> OFFER (ein Server bietet eine Adresse an) -> REQUEST (die nehmen wir)
+//   -> ACK: Adresse, Maske, Gateway, DNS-Server und Dauer stehen fest — wir sagen es dem Netz-Dienst
+//
+// Nach der halben Dauer (T1) fragen wir den Server direkt, ob wir sie behalten dürfen; antwortet er
+// nicht, nach 7/8 (T2) alle Server; ist die Dauer um, ist die Adresse weg und es beginnt von vorn.
+// Ein NAK (der Server will nicht mehr) heißt ebenfalls: von vorn.
+//
+// Handles: 0 Konsole, 1 Uhr, 2 Netz-Zugang (nur Port 68), 3 Konfig des Netz-Dienstes,
+//          4 Sendeende: dorthin melden wir uns einmal, wenn die erste Adresse da ist (die Shell wartet kurz)
+
+import "std.vl";
+import "ip.vl" as ip;
+
+const DISCOVER: int = 1;
+const OFFER: int = 2;
+const REQUEST: int = 3;
+const ACK: int = 5;
+const NAK: int = 6;
+
+const SEK: int = 1000000;               // µs
+const DAUER_MAX: int = 31536000;        // länger als ein Jahr nehmen wir nichts an ("für immer": 0xFFFFFFFF)
+
+buf aus[548];
+buf rein[1472];
+var von: ip.Absender;
+var info: ip.Info;
+
+var mac: int;
+var xid: int;
+var erwartet: int;                      // ein ACK muss diese Adresse bringen (0: irgendeine)
+var gemeldet: bool;                     // die Shell weiß schon Bescheid
+
+// Was der Server sagt (aus der letzten passenden Antwort)
+var typ: int;
+var angebot: int;                       // yiaddr
+var server: int;                        // Option 54
+var maske: int;
+var gateway: int;
+var dns: int;
+var dauer: int;                         // Sekunden
+var t1: int;
+var t2: int;
+
+// Was gilt
+var adresse: int;
+var srv: int;
+var g_maske: int;
+var g_gateway: int;
+var g_dns: int;
+var seit: int;                          // µs: wann die Adresse bestätigt wurde
+var g_dauer: int;
+var g_t1: int;
+var g_t2: int;
+
+fn s16(o: int, v: int) {
+    aus[o] = (v >> 8) & 255;
+    aus[o + 1] = v & 255;
+}
+
+fn s32(o: int, v: int) {
+    s16(o, (v >> 16) & 0xFFFF);
+    s16(o + 2, v & 0xFFFF);
+}
+
+fn g16(o: int) -> int {
+    return (rein[o] << 8) | rein[o + 1];
+}
+
+fn g32(o: int) -> int {
+    return (g16(o) << 16) | g16(o + 2);
+}
+
+// Ein BOOTP-Kopf mit Nachrichtentyp. ciaddr: unsere Adresse (beim Verlängern), sonst 0 — dann bitten
+// wir den Server, an alle zu antworten (wir haben ja noch keine Adresse, an die er schicken könnte).
+fn kopf(art: int, ciaddr: int) -> int {
+    for i in 0..size(aus) {
+        aus[i] = 0;
+    }
+    aus[0] = 1;                         // BOOTREQUEST
+    aus[1] = 1;                         // Ethernet
+    aus[2] = 6;                         // MAC: 6 Bytes
+    s32(4, xid);
+    if ciaddr == 0 {
+        s16(10, 0x8000);                // "bitte an alle antworten"
+    }
+    s32(12, ciaddr);
+    for i in 0..6 {
+        aus[28 + i] = (mac >> (40 - 8 * i)) & 255;
+    }
+    aus[236] = 99;                      // magic cookie: ab hier Optionen
+    aus[237] = 130;
+    aus[238] = 83;
+    aus[239] = 99;
+    aus[240] = 53;
+    aus[241] = 1;
+    aus[242] = art;
+    return 243;
+}
+
+fn opt_ip(n: int, code: int, a: int) -> int {
+    aus[n] = code;
+    aus[n + 1] = 4;
+    s32(n + 2, a);
+    return n + 6;
+}
+
+// Wonach wir fragen: Maske, Gateway, DNS, Dauer, T1, T2 — dann Ende; mindestens 300 Bytes (BOOTP)
+fn schluss(n: int) -> int {
+    aus[n] = 55;
+    aus[n + 1] = 6;
+    aus[n + 2] = 1;
+    aus[n + 3] = 3;
+    aus[n + 4] = 6;
+    aus[n + 5] = 51;
+    aus[n + 6] = 58;
+    aus[n + 7] = 59;
+    aus[n + 8] = 255;
+    let m: int = n + 9;
+    if m < 300 {
+        m = 300;
+    }
+    return m;
+}
+
+fn schicken(port: handle, ziel: int, n: int) {
+    _ = ip.senden(port, ziel, 67, text(aus, n));
+}
+
+fn discover(port: handle) {
+    schicken(port, 0xFFFFFFFF, schluss(kopf(DISCOVER, 0)));
+}
+
+// REQUEST: nach einem OFFER (mit angebotener Adresse und Server) — oder zum Verlängern (ciaddr, ohne beides)
+fn request(port: handle, ciaddr: int, ziel: int) {
+    let n: int = kopf(REQUEST, ciaddr);
+    if ciaddr == 0 {
+        n = opt_ip(n, 50, angebot);
+        n = opt_ip(n, 54, server);
+    }
+    schicken(port, ziel, schluss(n));
+}
+
+// Ist das eine Antwort an uns? Dann die Optionen lesen (typ, maske, ...). Rückgabe: der Nachrichtentyp, sonst 0
+fn lesen(n: int) -> int {
+    if n < 244 || von.port != 67 || rein[0] != 2 || rein[1] != 1 || rein[2] != 6 || g32(4) != xid
+        || rein[236] != 99 || rein[237] != 130 || rein[238] != 83 || rein[239] != 99 {
+        return 0;
+    }
+    for i in 0..6 {
+        if rein[28 + i] != (mac >> (40 - 8 * i)) & 255 {
+            return 0;                   // für eine andere Karte
+        }
+    }
+    typ = 0;
+    angebot = g32(16);
+    server = 0;
+    maske = 0;
+    gateway = 0;
+    dns = 0;
+    dauer = 0 - 1;
+    t1 = 0 - 1;
+    t2 = 0 - 1;
+    let i: int = 240;
+    while i < n {
+        let code: int = rein[i];
+        if code == 255 {
+            break;
+        }
+        if code == 0 {
+            i += 1;                     // Füllbyte
+            continue;
+        }
+        if i + 1 >= n {
+            return 0;
+        }
+        let l: int = rein[i + 1];
+        let d: int = i + 2;
+        if d + l > n {
+            return 0;                   // Option ragt über das Paket hinaus: kaputt
+        }
+        if code == 53 && l == 1 {
+            typ = rein[d];
+        } else if code == 54 && l == 4 {
+            server = g32(d);
+        } else if code == 1 && l == 4 {
+            maske = g32(d);
+        } else if code == 3 && l >= 4 {
+            gateway = g32(d);           // das erste Gateway
+        } else if code == 6 && l >= 4 {
+            dns = g32(d);               // der erste DNS-Server
+        } else if code == 51 && l == 4 {
+            dauer = g32(d);
+        } else if code == 58 && l == 4 {
+            t1 = g32(d);
+        } else if code == 59 && l == 4 {
+            t2 = g32(d);
+        }
+        i = d + l;
+    }
+    return typ;
+}
+
+// Auf eine Antwort vom Typ a oder b warten, höchstens bis zum Zeitpunkt bis (µs) — von Server nur_von
+// (0: von jedem; eine Antwort ohne Server-Kennung zählt auch). Rückgabe: der Typ, 0 = keine in der Zeit,
+// -1 = der Port ist zu (der Netz-Dienst ist weg)
+fn warten(uhr: handle, rx: handle, a: int, b: int, bis: int, nur_von: int) -> int {
+    while true {
+        let rest: int = (bis - now(uhr)) / 1000;
+        if rest <= 0 {
+            return 0;
+        }
+        if rest > 3600000 {
+            rest = 3600000;             // höchstens eine Stunde am Stück: über einem Tag wartete ip.empfangen ohne Frist
+        }
+        let n: int = ip.empfangen(rx, rein[..], &von, rest);
+        if n == ip.ZEIT {
+            continue;                   // oben: ist bis erreicht?
+        }
+        if n < 0 {
+            return 0 - 1;
+        }
+        let t: int = lesen(n);
+        // Unbrauchbares zählt nicht und beendet das Warten nicht: sonst schickten wir sofort die nächste
+        // Anfrage — so schnell, wie ein kaputter Server antwortet (Fund aus dem Test)
+        let brauchbar: bool = true;
+        if t == OFFER {
+            brauchbar = angebot != 0 && server != 0;
+        } else if t == ACK {
+            brauchbar = angebot != 0 && (erwartet == 0 || angebot == erwartet);
+        }
+        if t != 0 && (t == a || t == b) && brauchbar && (nur_von == 0 || server == 0 || server == nur_von) {
+            return t;
+        }
+    }
+    return 0;
+}
+
+fn adresse_zeigen(con: handle, a: int) {
+    ip.adresse_zeigen(con, a);
+}
+
+fn bits(m: int) -> int {
+    let k: int = 0;
+    for i in 0..32 {
+        k += (m >> i) & 1;
+    }
+    return k;
+}
+
+// ACK: übernehmen. Rückgabe: false, wenn der Netz-Dienst die Werte nicht annimmt
+fn binden(con: handle, uhr: handle, konfig: handle, bereit: handle) -> bool {
+    if maske == 0 {
+        maske = 0xFFFFFF00;             // ohne Angabe: /24
+    }
+    if dauer < 0 || dauer > DAUER_MAX {
+        dauer = DAUER_MAX;              // ohne Angabe oder "für immer": ein Jahr, dann fragen wir wieder
+    }
+    if dauer < 4 {
+        dauer = 4;
+    }
+    // T1 und T2 vom Server nur, wenn sie Sinn ergeben: T1 = 0 hieße "sofort wieder verlängern" — und nach
+    // jedem ACK wieder (Fund aus dem Review). Also mindestens 10 s (bzw. die halbe Dauer), T2 echt dazwischen
+    let t1_min: int = 10;
+    if dauer / 2 < t1_min {
+        t1_min = dauer / 2;
+    }
+    if t1 < t1_min || t1 >= dauer {
+        t1 = dauer / 2;
+    }
+    if t2 <= t1 || t2 >= dauer {
+        t2 = dauer * 7 / 8;
+        if t2 <= t1 {
+            t2 = (t1 + dauer) / 2;
+        }
+    }
+    if server == 0 {
+        server = srv;
+    }
+    // Was nicht passt, lassen wir weg, statt die ganze Adresse abzulehnen (Fund aus dem Test): ein Gateway
+    // außerhalb des Netzes, ein DNS-Server, der kein Rechner sein kann
+    let rand: int = maske ^ 0xFFFFFFFF;
+    if (gateway & maske) != (angebot & maske) || (gateway & rand) == 0 || (gateway & rand) == rand || gateway == angebot {
+        gateway = 0;
+    }
+    if dns == 0 || (dns >> 28) >= 14 || (dns >> 24) == 127 || (dns >> 24) == 0
+        || ((dns & maske) == (angebot & maske) && ((dns & rand) == 0 || (dns & rand) == rand)) {
+        dns = 0;
+    }
+    let neu: bool = angebot != adresse || srv != server || maske != g_maske || gateway != g_gateway || dns != g_dns;
+    // immer: der Netz-Dienst erfährt die neue Dauer (und vergisst die Adresse selbst, wenn wir es nicht mehr können)
+    let r: int = ip.konfigurieren(konfig, angebot, maske, gateway, dns, dauer);
+    if neu {
+        if r < 0 {
+            print(con, "  dhcp: der Netz-Dienst nimmt ");
+            adresse_zeigen(con, angebot);
+            print(con, " nicht an (");
+            print(con, ip.fehler(r));
+            print(con, ")\n");
+            return false;
+        }
+        print(con, "  dhcp: Adresse ");
+        adresse_zeigen(con, angebot);
+        print(con, "/");
+        print_int(con, bits(maske));
+        print(con, ", Gateway ");
+        adresse_zeigen(con, gateway);
+        print(con, ", DNS ");
+        adresse_zeigen(con, dns);
+        print(con, " — für ");
+        print_int(con, dauer);
+        print(con, " s (von ");
+        adresse_zeigen(con, server);
+        print(con, ")\n");
+    }
+    if r < 0 {
+        return false;
+    }
+    adresse = angebot;
+    srv = server;
+    g_maske = maske;
+    g_gateway = gateway;
+    g_dns = dns;
+    seit = now(uhr);
+    g_dauer = dauer;
+    g_t1 = t1;
+    g_t2 = t2;
+    if !gemeldet {
+        gemeldet = true;
+        _ = try_send(bereit, "dhcp");
+    }
+    return true;
+}
+
+fn vergessen(con: handle, konfig: handle, warum: str) {
+    if adresse != 0 {
+        _ = ip.konfigurieren(konfig, 0, 0, 0, 0, 0);
+        print(con, "  dhcp: ");
+        print(con, warum);
+        print(con, " — keine Adresse mehr\n");
+    }
+    adresse = 0;
+    srv = 0;
+    g_maske = 0;
+    g_gateway = 0;
+    g_dns = 0;
+}
+
+// Ohne Adresse: DISCOVER, OFFER, REQUEST, ACK. Wiederholt mit wachsendem Abstand (2, 4, 8, 16, 32 s).
+// Rückgabe: false, wenn der Port zu ist
+fn erwerben(con: handle, uhr: handle, port: handle, rx: handle, konfig: handle, bereit: handle) -> bool {
+    let abstand: int = 2;
+    while true {
+        xid = (xid + 0x10001) & 0xFFFFFFFF;
+        let fenster: int = now(uhr) + abstand * SEK;
+        discover(port);
+        let t: int = warten(uhr, rx, OFFER, OFFER, fenster, 0);
+        if t < 0 {
+            return false;
+        }
+        if t == OFFER {
+            let angeboten: int = angebot;
+            let von_server: int = server;
+            erwartet = angeboten;
+            for _v in 0..3 {
+                angebot = angeboten;
+                server = von_server;
+                request(port, 0, 0xFFFFFFFF);
+                t = warten(uhr, rx, ACK, NAK, now(uhr) + 2 * SEK, von_server);
+                if t != 0 {
+                    break;
+                }
+            }
+            erwartet = 0;
+            if t < 0 {
+                return false;
+            }
+            if t == ACK {
+                if binden(con, uhr, konfig, bereit) {
+                    return true;
+                }
+                sleep(uhr, 10000);      // passt nicht: in 10 s noch einmal von vorn
+            }
+        }
+        // Ein DISCOVER höchstens alle "abstand" Sekunden, auch wenn Server sofort (und unbrauchbar) antworten
+        // oder NAK sagen (Fund aus dem Test: über 1000 Pakete in 20 s)
+        if warten(uhr, rx, 0 - 1, 0 - 1, fenster, 0) < 0 {
+            return false;
+        }
+        if abstand < 32 {
+            abstand = abstand * 2;
+        }
+    }
+    return false;
+}
+
+// Mit Adresse: bis T1 warten, dann verlängern (erst beim Server, ab T2 bei allen), bis die Dauer um ist.
+// Rückgabe: false, wenn der Port zu ist; true, wenn die Adresse weg ist (dann von vorn)
+fn halten(con: handle, uhr: handle, port: handle, rx: handle, konfig: handle, bereit: handle) -> bool {
+    while true {
+        let ende: int = seit + g_dauer * SEK;
+        let bis_t1: int = seit + g_t1 * SEK;
+        let bis_t2: int = seit + g_t2 * SEK;
+        // bis T1: nichts zu tun (was an Port 68 ankommt, ist für andere — weg damit)
+        if warten(uhr, rx, 0 - 1, 0 - 1, bis_t1, 0) < 0 {
+            return false;
+        }
+        // Eine andere Netzkarte (die Welt wurde auf einem anderen Rechner geladen)? Dann gehört die Adresse
+        // nicht uns: von vorn, mit der neuen MAC (Fund aus dem Review)
+        if ip.info(konfig, &info) < 0 {
+            return false;
+        }
+        if info.mac != mac {
+            mac = info.mac;
+            vergessen(con, konfig, "eine andere Netzkarte");
+            return true;
+        }
+        let verlaengert: bool = false;
+        while !verlaengert {
+            let jetzt: int = now(uhr);
+            if jetzt >= ende {
+                vergessen(con, konfig, "die Adresse ist abgelaufen");
+                return true;
+            }
+            // vor T2 den eigenen Server, danach alle; warten: die Hälfte der Zeit bis T2 bzw. bis zum Ende,
+            // mindestens 1 s, höchstens 60 s (RFC 2131, 4.4.5)
+            let ziel: int = srv;
+            let grenze: int = bis_t2;
+            let nur_von: int = srv;
+            if jetzt >= bis_t2 {
+                ziel = 0xFFFFFFFF;
+                grenze = ende;
+                nur_von = 0;
+            }
+            let w: int = (grenze - jetzt) / 2;
+            if w < SEK {
+                w = SEK;
+            }
+            if w > 60 * SEK {
+                w = 60 * SEK;
+            }
+            xid = (xid + 0x10001) & 0xFFFFFFFF;
+            request(port, adresse, ziel);
+            let t: int = warten(uhr, rx, ACK, NAK, jetzt + w, nur_von);
+            if t < 0 {
+                return false;
+            }
+            if t == NAK {
+                vergessen(con, konfig, "der Server will die Adresse nicht mehr verlängern");
+                return true;
+            }
+            if t == ACK && angebot != 0 {
+                // (eine andere Adresse als bisher: binden nimmt sie und sagt es)
+                if !binden(con, uhr, konfig, bereit) {
+                    vergessen(con, konfig, "die neuen Werte passen nicht");
+                    return true;
+                }
+                verlaengert = true;
+            }
+        }
+    }
+    return true;
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let uhr: handle = cap(1);
+    let zugang: handle = cap(2);
+    let konfig: handle = cap(3);
+    let bereit: handle = cap(4);
+    if kind(zugang) != T_CHANNEL || kind(konfig) != T_CHANNEL {
+        print(con, "  dhcp braucht einen Netz-Zugang (Port 68) und die Konfig des Netz-Dienstes\n");
+        return 1;
+    }
+    if ip.info(konfig, &info) < 0 {
+        print(con, "  dhcp: der Netz-Dienst antwortet nicht\n");
+        return 1;
+    }
+    mac = info.mac;
+    let rx: handle = channel();
+    let port: handle = ip.oeffnen(zugang, 68, rx);
+    if is_none(port) {
+        print(con, "  dhcp: Port 68: ");
+        print(con, ip.fehler(ip.letzter_fehler()));
+        print(con, "\n");
+        return 1;
+    }
+    // Kennung der Anfragen: aus Uhr und MAC, damit zwei Rechner im selben Netz sich nicht verwechseln
+    xid = (now(uhr) ^ mac ^ (mac >> 16)) & 0xFFFFFFFF;
+    while true {
+        if !erwerben(con, uhr, port, rx, konfig, bereit) {
+            break;
+        }
+        if !halten(con, uhr, port, rx, konfig, bereit) {
+            break;
+        }
+    }
+    print(con, "  dhcp: der Netz-Dienst ist weg\n");
+    return 1;
+}

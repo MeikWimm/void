@@ -510,6 +510,11 @@ def t_shell(vm):
         raise Failed("run +netz ohne Netzkarte")
     if "widerhall: kein Netz" not in out(vm, "run widerhall", timeout=30):
         raise Failed("widerhall ohne Zugang")
+    # Etappe 22 (Fund aus dem Review: das brach die Shell ab)
+    if "+namen: diese Shell hat keinen DNS-Dienst" not in out(vm, "run hello +namen"):
+        raise Failed("run +namen ohne DNS-Dienst")
+    if "diese Shell hat kein Netz" not in out(vm, "dns example.org"):
+        raise Failed("dns ohne Netzkarte")
     vm.line("bla")
     if "unbekannter Befehl: bla" not in vm.text():
         raise Failed("unbekannter Befehl wird nicht gemeldet")
@@ -1720,12 +1725,66 @@ class Frame:
         return self.l4[6:8] == b"\0\0" or inet_sum(pseudo + self.l4) == 0
 
 
+def dhcp_opts(raw):
+    """Optionen eines DHCP-Pakets (ab Byte 240) -> {code: bytes}; None, wenn es keins ist."""
+    if len(raw) < 240 or raw[236:240] != b"\x63\x82\x53\x63":
+        return None
+    o, i = {}, 240
+    while i < len(raw) and raw[i] != 255:
+        if raw[i] == 0:
+            i += 1
+            continue
+        if i + 1 >= len(raw):
+            break
+        n = raw[i + 1]
+        o[raw[i]] = raw[i + 2:i + 2 + n]
+        i += 2 + n
+    return o
+
+
+def dhcp_packet(typ, xid, chaddr, yiaddr, lease, dns=GW_IP, extra=b"", flags=0, sid=True):
+    m = bytearray(240)
+    m[0:4] = b"\x02\x01\x06\x00"
+    m[4:8] = xid
+    m[10:12] = flags.to_bytes(2, "big")
+    m[16:20] = yiaddr
+    m[20:24] = GW_IP
+    m[28:34] = chaddr
+    m[236:240] = b"\x63\x82\x53\x63"
+    o = bytes([53, 1, typ]) + (bytes([54, 4]) + GW_IP if sid else b"")
+    if typ != 6:
+        o += bytes([51, 4]) + lease.to_bytes(4, "big") + bytes([1, 4, 255, 255, 255, 0, 3, 4]) + GW_IP
+        o += bytes([6, 4]) + dns
+    m += o + extra + b"\xff"
+    return bytes(m) + bytes(max(0, 300 - len(m) - 1))
+
+
+def dns_name(name):
+    return b"".join(bytes([len(p)]) + p.encode() for p in name.split(".")) + b"\0"
+
+
+def dns_rr(name_bytes, typ, ttl, rdata):
+    return name_bytes + typ.to_bytes(2, "big") + b"\0\1" + ttl.to_bytes(4, "big") + len(rdata).to_bytes(2, "big") + rdata
+
+
 class EthPeer:
     """Der andere Endpunkt eines -netdev dgram: Ethernet-Rahmen kommen als UDP-Pakete an. Spielt das
     Gateway 10.0.2.2 — beantwortet ARP und ping, auf UDP-Port 4000 ein Echo mit "zurück: " davor.
-    arp_extra: weitere Adressen, für die er ARP beantwortet (ip -> [mac, wie viele Anfragen ignorieren])."""
+    arp_extra: weitere Adressen, für die er ARP beantwortet (ip -> [mac, wie viele Anfragen ignorieren]).
+    Etappe 22: auch DHCP-Server (Port 67: vergibt 10.0.2.15, DNS-Server 10.0.2.2, dhcp_lease Sekunden;
+    dhcp_nak: die nächste Verlängerung bekommt ein NAK; dhcp_still: antwortet nicht) und DNS-Server
+    (Port 53, Namen in dns_antworten: Name -> Funktion(Anfrage, Kennung) -> Liste von Antworten (Bytes,
+    Absender-Port) oder ein Wert für dns_einfach). dns_fragen: alle Fragen als (Name, Kennung)."""
 
     def __init__(self):
+        self.dhcp_lease = 3600
+        self.dhcp_nak = False
+        self.dhcp_still = False
+        self.dhcp_nak_alle = False                      # jedes REQUEST bekommt ein NAK
+        self.dhcp_ohne_sid = False                      # OFFER ohne Server-Kennung (unbrauchbar)
+        self.dhcp_dns = GW_IP
+        self.dns_antworten = {}
+        self.dns_fragen = []
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.port = self.sock.getsockname()[1]
@@ -1753,10 +1812,68 @@ class EthPeer:
                 self.send(eth(f.src, mac, 0x0806, arp(2, mac, tpa, f.raw[22:28], f.raw[28:32])))
         elif f.proto == 1 and f.ip_dst == GW_IP and len(f.l4) >= 8 and f.l4[0] == 8:
             self.send(eth(f.src, GW_MAC, 0x0800, ipv4(GW_IP, f.ip_src, 1, icmp(0, 0, f.l4[4:8], f.l4[8:]))))
+        elif f.proto == 17 and len(f.l4) >= 8 and f.l4[2:4] == (67).to_bytes(2, "big"):
+            self._dhcp(f)
+        elif f.proto == 17 and f.ip_dst == GW_IP and len(f.l4) >= 8 and f.l4[2:4] == (53).to_bytes(2, "big"):
+            self._dns(f)
         elif f.proto == 17 and f.ip_dst == GW_IP and len(f.l4) >= 8 and f.l4[2:4] == (4000).to_bytes(2, "big"):
             data = b"zur\xc3\xbcck: " + f.l4[8:]
             self.send(eth(f.src, GW_MAC, 0x0800, ipv4(GW_IP, f.ip_src, 17,
                                                       udp(GW_IP, f.ip_src, 4000, int.from_bytes(f.l4[0:2], "big"), data))))
+
+    def _dhcp(self, f):
+        m = f.l4[8:]
+        o = dhcp_opts(m)
+        if o is None or m[0] != 1 or 53 not in o or self.dhcp_still:
+            return
+        typ, xid, ciaddr, chaddr = o[53][0], m[4:8], m[12:16], m[28:34]
+        antwort = None
+        if typ == 1:                                    # DISCOVER -> OFFER
+            antwort = dhcp_packet(2, xid, chaddr, GUEST_IP, self.dhcp_lease, sid=not self.dhcp_ohne_sid)
+        elif typ == 3 and self.dhcp_nak_alle:
+            antwort = dhcp_packet(6, xid, chaddr, bytes(4), 0)
+        elif typ == 3 and ciaddr == bytes(4):           # REQUEST nach dem OFFER
+            if o.get(54) == GW_IP and o.get(50) == GUEST_IP:
+                antwort = dhcp_packet(5, xid, chaddr, GUEST_IP, self.dhcp_lease, dns=self.dhcp_dns)
+        elif typ == 3:                                  # verlängern
+            if self.dhcp_nak:
+                self.dhcp_nak = False
+                antwort = dhcp_packet(6, xid, chaddr, bytes(4), 0)
+            else:
+                antwort = dhcp_packet(5, xid, chaddr, ciaddr, self.dhcp_lease, dns=self.dhcp_dns)
+        if antwort is None:
+            return
+        if ciaddr != bytes(4) and typ == 3:
+            self.send(eth(f.src, GW_MAC, 0x0800, ipv4(GW_IP, ciaddr, 17, udp(GW_IP, ciaddr, 67, 68, antwort))))
+        else:
+            bc = b"\xff" * 4
+            self.send(eth(BCAST, GW_MAC, 0x0800, ipv4(GW_IP, bc, 17, udp(GW_IP, bc, 67, 68, antwort))))
+
+    def dhcp_an_gast(self, nachricht, sport=67):
+        bc = b"\xff" * 4
+        self.send(eth(BCAST, GW_MAC, 0x0800, ipv4(GW_IP, bc, 17, udp(GW_IP, bc, sport, 68, nachricht))))
+
+    def _dns(self, f):
+        q = f.l4[8:]
+        if len(q) < 17:
+            return
+        kennung = q[0:2]
+        teile, i = [], 12
+        while i < len(q) and q[i] != 0:
+            teile.append(q[i + 1:i + 1 + q[i]].decode("ascii", "replace"))
+            i += 1 + q[i]
+        name = ".".join(teile)
+        frage = q[12:i + 5]
+        sport = int.from_bytes(f.l4[0:2], "big")
+        with self.cond:
+            self.dns_fragen.append((name, kennung))
+        h = self.dns_antworten.get(name)
+        if h is None:
+            antworten = [(q[0:2] + b"\x81\x83\0\1\0\0\0\0\0\0" + frage, 53)]      # NXDOMAIN
+        else:
+            antworten = h(frage, kennung)
+        for daten, von_port in antworten:
+            self.send(eth(f.src, GW_MAC, 0x0800, ipv4(GW_IP, f.ip_src, 17, udp(GW_IP, f.ip_src, von_port, sport, daten))))
 
     def _reader(self):
         while not self.closed:
@@ -1896,16 +2013,27 @@ def t_netz(vm):
         raise Failed("rechte: die Shell hat keinen Netz-Zugang")
     if re.search(r"Netzkarte", out(vm, "rechte")):
         raise Failed("die Shell hat die Netzkarte noch selbst")
+    # Etappe 22: die Adresse kommt von QEMUs DHCP-Server, bevor die Shell ihren Prompt zeigt
+    boot = vm.text()
+    m = re.search(r"dhcp: Adresse 10\.0\.2\.15/24, Gateway 10\.0\.2\.2, DNS 10\.0\.2\.3 — für 86400 s \(von 10\.0\.2\.2\)\n", boot)
+    if not m or m.start() > boot.find("void-Shell."):
+        raise Failed("dhcp beim Start: %r" % boot[-600:])
+    if "Namen-Zugang (DNS): schreiben weitergeben" not in out(vm, "rechte"):
+        raise Failed("rechte: die Shell hat keinen Namen-Zugang")
     t = out(vm, "netz")
-    if "Netz: 10.0.2.15/24, Gateway 10.0.2.2, MAC 52:54:00:12:34:56" not in t:
+    if "Netz: 10.0.2.15/24, Gateway 10.0.2.2, DNS 10.0.2.3, MAC 52:54:00:12:34:56" not in t:
         raise Failed("netz: %r" % t)
+    if "DNS-Server 10.0.2.3; 0 Frage(n)" not in out(vm, "dns"):
+        raise Failed("dns: der Dienst kennt den Server nicht")
+    if "2 Port(s) offen" not in t:
+        raise Failed("netz: nicht genau 2 Ports offen (dhcp: 68, dns): %r" % t)
     t = out(vm, "ping 10.0.2.2 2", timeout=30)
     if len(re.findall(r"Antwort von 10\.0\.2\.2: Folge \d, \d+,\d{3} ms", t)) != 2 or "2 gesendet, 2 Antwort(en)" not in t:
         raise Failed("ping 10.0.2.2: %r" % t)
     t = out(vm, "ping 10.0.2.99 1", timeout=30)        # dort antwortet niemand (nicht einmal ARP)
     if "Folge 1: keine Antwort" not in t or "1 gesendet, 0 Antwort(en)" not in t:
         raise Failed("ping ins Leere: %r" % t)
-    if "ping ADRESSE" not in out(vm, "ping 10.0.2"):
+    if "10.0.2: kein gültiger Name" not in out(vm, "ping 10.0.2"):
         raise Failed("ping mit kaputter Adresse")
     # Rechte: ohne +netz kein Netz, +netz=8 erlaubt Port 7 nicht
     if "widerhall: kein Netz" not in out(vm, "run widerhall", timeout=30):
@@ -1951,13 +2079,15 @@ def t_netz(vm):
         raise Failed("sende: der Rechner bekam %r" % got)
     if not re.search(r"Antwort von 10\.0\.2\.2:%d: antwort vom Rechner" % 0 + r"|Antwort von 10\.0\.2\.2:\d+: antwort vom Rechner", t):
         raise Failed("sende: keine Antwort gezeigt: %r" % t)
-    if "sende ADRESSE:PORT" not in out(vm, "sende 10.0.2.2 ohne-port"):
+    if "sende ZIEL:PORT" not in out(vm, "sende 10.0.2.2 ohne-port"):
         raise Failed("sende ohne Port")
     t = out(vm, "speicher")
-    if not re.search(r"Netz-Dienst: \d+ von 512 KiB", t):
+    if not re.search(r"Netz-Dienste \(netz, dhcp, dns\): \d+ von 1024 KiB", t):
         raise Failed("speicher zeigt die Bank des Netz-Dienstes nicht: %r" % t)
-    if len(re.findall(r"\bnetz\b", out(vm, "ps"))) != 1:
-        raise Failed("ps: nicht genau ein Netz-Dienst")
+    t = out(vm, "ps")
+    for d in ("netz", "dhcp", "dns"):
+        if len(re.findall(r"\b%s\b" % d, t)) != 1:
+            raise Failed("ps: nicht genau ein %s: %r" % (d, t))
     # Persistenz: Netz-Dienst und widerhall laufen nach dem Neustart weiter
     if not re.search(r"gesichert: Sicherung Nr\. \d+\n", vm.line("sichern")):
         raise Failed("sichern ging nicht")
@@ -1978,8 +2108,14 @@ def t_netz(vm):
             raise Failed("widerhall antwortet nach dem Neustart nicht")
         finally:
             s.close()
-        if len(re.findall(r"\bnetz\b", out(vm2, "ps"))) != 1:
-            raise Failed("nach dem Laden läuft nicht genau ein Netz-Dienst")
+        t = out(vm2, "ps")
+        for d in ("netz", "dhcp", "dns"):
+            if len(re.findall(r"\b%s\b" % d, t)) != 1:
+                raise Failed("nach dem Laden läuft nicht genau ein %s: %r" % (d, t))
+        if "Netz: 10.0.2.15/24, Gateway 10.0.2.2, DNS 10.0.2.3" not in out(vm2, "netz"):
+            raise Failed("nach dem Laden: keine Adresse mehr")
+        if "DNS-Server 10.0.2.3" not in out(vm2, "dns"):
+            raise Failed("nach dem Laden: der DNS-Dienst antwortet nicht")
         vm2.expect_not(NO_CRASH)
         vm2.expect_not(r"netz\.vbc abgebrochen")
     finally:
@@ -2007,6 +2143,199 @@ def t_welt_frist(vm):
         vm2.expect_not(NO_CRASH)
     finally:
         vm2.close()
+
+
+def dhcp_vom_gast(typ, ciaddr=None):
+    def passt(f):
+        if f.proto != 17 or len(f.l4) < 8 or f.l4[2:4] != (67).to_bytes(2, "big"):
+            return False
+        o = dhcp_opts(f.l4[8:])
+        return (o is not None and 53 in o and o[53][:1] == bytes([typ])
+                and (ciaddr is None or f.l4[8 + 12:8 + 16] == ciaddr))
+    return passt
+
+
+@test("dhcp", "", net="dgram")
+def t_dhcp(vm):
+    """Etappe 22: DHCP gegen einen Partner — erwerben, verlängern, NAK, ablaufen, Fälschungen."""
+    import random
+    peer = vm.peer
+    peer.dhcp_lease = 8                                 # T1 = 4 s, T2 = 7 s
+    boot_to_shell(vm)
+    if "dhcp: Adresse 10.0.2.15/24, Gateway 10.0.2.2, DNS 10.0.2.2 — für 8 s (von 10.0.2.2)" not in vm.text():
+        raise Failed("dhcp beim Start: %r" % vm.text()[-500:])
+    d = peer.wait(dhcp_vom_gast(1), 0, what="DISCOVER")
+    m, o = d.l4[8:], dhcp_opts(d.l4[8:])
+    if (d.ip_src != bytes(4) or d.ip_dst != b"\xff" * 4 or d.dst != BCAST or d.l4[0:2] != (68).to_bytes(2, "big")
+            or not d.udp_ok() or m[0] != 1 or m[10:12] != b"\x80\x00" or m[28:34] != GUEST_MAC or len(m) < 300
+            or not {1, 3, 6, 51} <= set(o.get(55, b""))):
+        raise Failed("DISCOVER falsch: %r" % m[:64])
+    r = peer.wait(dhcp_vom_gast(3, bytes(4)), 0, what="REQUEST")
+    o = dhcp_opts(r.l4[8:])
+    if o.get(50) != GUEST_IP or o.get(54) != GW_IP or r.l4[8 + 4:8 + 8] != m[4:8]:
+        raise Failed("REQUEST falsch: %r" % o)
+    # nach T1: verlängern — direkt beim Server, mit der eigenen Adresse
+    f = peer.wait(dhcp_vom_gast(3, GUEST_IP), peer.mark(), timeout=8, what="Verlängerung")
+    o = dhcp_opts(f.l4[8:])
+    if f.ip_dst != GW_IP or f.ip_src != GUEST_IP or f.dst != GW_MAC or 50 in o or 54 in o:
+        raise Failed("Verlängerung falsch: %r %r" % (f.ip_dst, o))
+    # Fälschungen und Unsinn an Port 68: nichts davon darf die Adresse nehmen
+    xid = f.l4[8 + 4:8 + 8]
+    peer.dhcp_an_gast(dhcp_packet(6, bytes([xid[0] ^ 1]) + xid[1:], GUEST_MAC, bytes(4), 0))   # NAK, fremde Kennung
+    peer.dhcp_an_gast(dhcp_packet(6, xid, GUEST_MAC, bytes(4), 0), sport=66)                   # NAK, falscher Port
+    peer.dhcp_an_gast(dhcp_packet(6, xid, bytes(6), bytes(4), 0))                             # NAK, andere Karte
+    kaputt = bytearray(dhcp_packet(5, xid, GUEST_MAC, bytes([10, 0, 2, 66]), 8))
+    kaputt[241] = 200                                                                       # Option ragt hinaus
+    peer.dhcp_an_gast(bytes(kaputt[:250]))
+    rnd = random.Random(22)
+    for _ in range(40):
+        peer.dhcp_an_gast(bytes(rnd.getrandbits(8) for _ in range(rnd.randrange(0, 600))))
+    t = out(vm, "netz")
+    if "Netz: 10.0.2.15/24" not in t:
+        raise Failed("nach den Fälschungen: %r" % t)
+    # NAK bei der nächsten Verlängerung: Adresse weg, dann von vorn
+    seit = len(vm.text())
+    peer.dhcp_dns = bytes([224, 0, 0, 251])             # unbrauchbar: die Adresse nehmen, den DNS-Server nicht
+    peer.dhcp_nak = True
+    warte_im_text(vm, r"dhcp: der Server will die Adresse nicht mehr verlängern — keine Adresse mehr\n", seit, 15)
+    warte_im_text(vm, r"keine Adresse mehr\n(.|\n)*dhcp: Adresse 10\.0\.2\.15/24, Gateway 10\.0\.2\.2, DNS 0\.0\.0\.0", seit, 20)
+    seit = len(vm.text())
+    peer.dhcp_dns = GW_IP                               # die nächste Verlängerung bringt ihn: übernommen
+    warte_im_text(vm, r"dhcp: Adresse 10\.0\.2\.15/24, Gateway 10\.0\.2\.2, DNS 10\.0\.2\.2", seit, 15)
+    # der Server schweigt: erst beim Server, ab T2 bei allen fragen — dann ist die Adresse abgelaufen
+    seit = len(vm.text())
+    m0 = peer.mark()
+    peer.dhcp_still = True
+    warte_im_text(vm, r"dhcp: die Adresse ist abgelaufen — keine Adresse mehr\n", seit, 20)
+    peer.wait(lambda f: dhcp_vom_gast(3, GUEST_IP)(f) and f.ip_dst == b"\xff" * 4, m0, timeout=1, what="REQUEST an alle (T2)")
+    if "Netz: noch keine Adresse (DHCP)" not in out(vm, "netz"):
+        raise Failed("netz ohne Adresse")
+    if "Folge 1: das Netz hat noch keine Adresse (DHCP)" not in out(vm, "ping 10.0.2.2 1", timeout=30):
+        raise Failed("ping ohne Adresse")
+    if "kein DNS-Server bekannt" not in out(vm, "dns gw.test", timeout=30):
+        raise Failed("dns ohne Adresse")
+    m0 = peer.mark()
+    if "sende: das Netz hat noch keine Adresse (DHCP)" not in out(vm, "sende 10.0.2.2:4000 da?", timeout=30):
+        raise Failed("sende ohne Adresse")
+    peer.none(lambda f: f.proto == 17 and f.l4[2:4] == (4000).to_bytes(2, "big"), m0)
+    # unbrauchbare Server: der Client hält Abstand (Fund aus dem Test: über 1000 Pakete in 20 s)
+    for art in ("dhcp_nak_alle", "dhcp_ohne_sid"):
+        setattr(peer, art, True)
+        peer.dhcp_still = False
+        m0 = peer.mark()
+        time.sleep(8)
+        n = sum(1 for f in peer.frames[m0:] if dhcp_vom_gast(1)(f) or dhcp_vom_gast(3)(f))
+        peer.dhcp_still = True
+        setattr(peer, art, False)
+        if n > 8:
+            raise Failed("%s: %d DHCP-Pakete in 8 s" % (art, n))
+    # der Server ist wieder da
+    seit = len(vm.text())
+    peer.dhcp_still = False
+    peer.dhcp_lease = 3600
+    warte_im_text(vm, r"dhcp: Adresse 10\.0\.2\.15/24, Gateway 10\.0\.2\.2, DNS 10\.0\.2\.2 — für 3600 s", seit, 40)
+    if "1 gesendet, 1 Antwort(en)" not in out(vm, "ping 10.0.2.2 1", timeout=30):
+        raise Failed("ping mit neuer Adresse")
+    t = out(vm, "run netzprobe +netz", timeout=60)
+    if "[netzprobe beendet, Exit-Code 0" not in t:
+        raise Failed("netzprobe (ein Zugang darf die Adresse nicht setzen): %r" % t[-400:])
+    vm.expect_not(NO_CRASH)
+
+
+def dns_a(adresse, ttl=60):
+    return lambda frage, k: [(k + b"\x81\x80\0\1\0\1\0\0\0\0" + frage + dns_rr(b"\xc0\x0c", 1, ttl, bytes(adresse)), 53)]
+
+
+@test("dns", "", net="dgram")
+def t_dns(vm):
+    """Etappe 22: DNS gegen einen Partner — CNAME, Zeiger, Fehler, Fälschungen, Gedächtnis, +namen."""
+    peer = vm.peer
+    ant = peer.dns_antworten
+    ant["gw.test"] = dns_a(GW_IP)
+    ant["a.test"] = dns_a([10, 9, 8, 7], 300)
+
+    def cname(frage, k):
+        q = k + b"\x81\x80\0\1\0\2\0\0\0\0" + frage
+        ziel = len(q) + 12                              # dort beginnt der Name im CNAME
+        return [(q + dns_rr(b"\xc0\x0c", 5, 100, dns_name("x.test"))
+                 + dns_rr(bytes([0xC0 | (ziel >> 8), ziel & 255]), 1, 30, bytes([10, 1, 2, 3])), 53)]
+    ant["c.test"] = cname
+    ant["leer.test"] = lambda frage, k: [(k + b"\x81\x80\0\1\0\0\0\0\0\0" + frage, 53)]
+    ant["still.test"] = lambda frage, k: []
+
+    def kaputt(frage, k):                               # ein Zeiger auf sich selbst
+        q = k + b"\x81\x80\0\1\0\1\0\0\0\0" + frage
+        return [(q + bytes([0xC0 | (len(q) >> 8), len(q) & 255]) + b"\0\1\0\1\0\0\0\x3c\0\4\1\2\3\4", 53)]
+    ant["kaputt.test"] = kaputt
+
+    def falsch(frage, k):                               # erst Fälschungen, dann die echte Antwort
+        def a(kk, fr, adr):
+            return kk + b"\x81\x80\0\1\0\1\0\0\0\0" + fr + dns_rr(b"\xc0\x0c", 1, 60, bytes(adr))
+        return [(a(bytes([k[0], k[1] ^ 1]), frage, [6, 6, 6, 6]), 53),             # falsche Kennung
+                (a(k, frage, [6, 6, 6, 7]), 54),                                     # falscher Port
+                (a(k, dns_name("gw.test") + b"\0\1\0\1", [6, 6, 6, 8]), 53),        # fremde Frage
+                (a(k, frage, [10, 7, 7, 7]), 53)]
+    ant["falsch.test"] = falsch
+    ant["gross.test"] = lambda frage, k: [(k + b"\x81\x80\0\1\0\1\0\0\0\0" + dns_name("GROSS.Test") + b"\0\1\0\1"
+                                           + dns_rr(b"\xc0\x0c", 1, 60, bytes([10, 4, 4, 4])), 53)]
+
+    def viele(frage, k):                                # über 1000 Bytes: eine Nachricht bis 1536 Bytes
+        rauschen = b"".join(dns_rr(dns_name("rauschen%d.test" % i), 1, 60, bytes([10, 0, 0, i])) for i in range(40))
+        q = k + b"\x81\x80\0\1" + (41).to_bytes(2, "big") + b"\0\0\0\0" + frage
+        return [(q + rauschen + dns_rr(b"\xc0\x0c", 1, 60, bytes([10, 5, 5, 5])), 53)]
+    ant["viele.test"] = viele
+    ant["alle.test"] = dns_a([255, 255, 255, 255])     # kein Ziel: übergehen
+    boot_to_shell(vm)
+    for frage, erwartet in [("gw.test", "gw.test ist 10.0.2.2 (gilt noch 60 s)"),
+                            ("A.Test.", "A.Test. ist 10.9.8.7 (gilt noch 300 s)"),
+                            ("c.test", "c.test ist 10.1.2.3 (gilt noch 30 s)"),
+                            ("gibts.nicht", "gibts.nicht: den Namen gibt es nicht"),
+                            ("leer.test", "leer.test: der Name hat keine IPv4-Adresse"),
+                            ("kaputt.test", "kaputt.test: der DNS-Server meldet einen Fehler"),
+                            ("falsch.test", "falsch.test ist 10.7.7.7"),
+                            ("gross.test", "gross.test ist 10.4.4.4"),
+                            ("viele.test", "viele.test ist 10.5.5.5"),
+                            ("a..b", "a..b: kein gültiger Name"),
+                            ("x" * 64 + ".test", "kein gültiger Name"),
+                            ("alle.test", "alle.test: der Name hat keine IPv4-Adresse"),
+                            ("still.test", "still.test: der DNS-Server antwortet nicht")]:
+        t = out(vm, "dns " + frage, timeout=30)
+        if erwartet not in t:
+            raise Failed("dns %s: %r" % (frage, t))
+    fragen = [n for n, _ in peer.dns_fragen]
+    if fragen.count("still.test") != 3 or fragen.count("a.test") != 1 or "a..b" in fragen:
+        raise Failed("Fragen beim Server: %r" % fragen)
+    if len({k for _, k in peer.dns_fragen}) < len(peer.dns_fragen) - 3:
+        raise Failed("Kennungen wiederholen sich: %r" % peer.dns_fragen)
+    q = peer.wait(lambda f: f.proto == 17 and f.l4[2:4] == (53).to_bytes(2, "big"), 0, what="DNS-Frage")
+    if int.from_bytes(q.l4[0:2], "big") in (49152, 49153) or q.l4[8 + 2:8 + 6] != b"\x01\x00\x00\x01":
+        raise Failed("DNS-Frage: Port nicht zufällig oder Kopf falsch: %r" % q.l4[:20])
+    # Gedächtnis: a.test und gibts.nicht fragt er nicht noch einmal
+    if not re.search(r"a\.test ist 10\.9\.8\.7 \(gilt noch (2\d\d|300) s\)", out(vm, "dns a.test")):
+        raise Failed("a.test aus dem Gedächtnis")
+    out(vm, "dns gibts.nicht")
+    fragen = [n for n, _ in peer.dns_fragen]
+    if fragen.count("a.test") != 1 or fragen.count("gibts.nicht") != 1:
+        raise Failed("das Gedächtnis fragt doch: %r" % fragen)
+    if not re.search(r"DNS-Server 10\.0\.2\.2; \d+ Frage\(n\), davon 2 aus dem Gedächtnis; 0 unterwegs", out(vm, "dns")):
+        raise Failed("dns-Stand: %r" % out(vm, "dns"))
+    # Namen in ping und sende
+    t = out(vm, "ping gw.test 1", timeout=30)
+    if "gw.test ist 10.0.2.2" not in t or "1 gesendet, 1 Antwort(en)" not in t:
+        raise Failed("ping gw.test: %r" % t)
+    if "Antwort von 10.0.2.2:4000: zurück: hallo" not in out(vm, "sende gw.test:4000 hallo", timeout=30):
+        raise Failed("sende gw.test")
+    if "nirgends.test: den Namen gibt es nicht" not in out(vm, "sende nirgends.test:4000 hallo", timeout=30):
+        raise Failed("sende an einen unbekannten Namen")
+    # +namen
+    if "namenprobe: kein Namen-Zugang" not in out(vm, "run namenprobe", timeout=30):
+        raise Failed("namenprobe ohne +namen")
+    t = out(vm, "run namenprobe +namen", timeout=60)
+    if "namenprobe: gw.test ist 10.0.2.2" not in t or "[namenprobe beendet, Exit-Code 0" not in t:
+        raise Failed("namenprobe +namen: %r" % t[-400:])
+    if "gw.test ist 10.0.2.2" not in out(vm, "dns gw.test"):
+        raise Failed("der DNS-Dienst nach namenprobe")
+    vm.expect_not(NO_CRASH)
 
 
 @test("netz-partner", "", net="dgram")
@@ -2052,8 +2381,8 @@ def t_netz_partner(vm):
     peer.send(udp_frame(5003, 7, b"falsche summe", good_sum=False))
     peer.none(lambda f: f.proto == 17 and f.l4[2:4] == (5003).to_bytes(2, "big"), m)
     m = peer.mark()
-    peer.send(udp_frame(5004, 7, bytes(248)))           # das größte, das durch eine Nachricht passt
-    expect_udp(peer, m, 7, 5004, bytes(248))
+    peer.send(udp_frame(5004, 7, bytes(1472)))          # das größte ohne Teilstücke (eine Nachricht: 1536 Bytes)
+    expect_udp(peer, m, 7, 5004, bytes(1472))
     # Gast -> Partner: sende und ping aus der Shell
     t = out(vm, "sende 10.0.2.2:4000 hallo", timeout=30)
     if not re.search(r"Antwort von 10\.0\.2\.2:4000: zurück: hallo", t):
@@ -2107,7 +2436,7 @@ def t_netz_partner(vm):
     vm.line("run widerhall +netz=7 &")
     vm.expect(r"widerhall: hört auf UDP-Port 7", 30)
     t = out(vm, "netz")
-    mm = re.search(r"(\d+) Rahmen empfangen, (\d+) gesendet; 1 Port\(s\) offen", t)
+    mm = re.search(r"(\d+) Rahmen empfangen, (\d+) gesendet; 3 Port\(s\) offen", t)     # dhcp, dns, widerhall
     usable = len([fr for fr in frames if len(fr) >= 14])     # kürzere verwirft schon der Kernel
     if not mm or int(mm.group(1)) < usable:
         raise Failed("netz nach dem Fuzzing: %r" % t)

@@ -5,27 +5,29 @@
 //
 //   ZUGANG   ein Sendeende zu unserem Kanal mit Marke  erlaubt << 2 | 1   (erlaubt: Port, 0 = alle + ping)
 //   PORT     ein Sendeende mit Marke  Generation << 10 | Nummer << 2 | 2
+//   KONFIG   ein Sendeende mit Marke 3: Adresse, Maske, Gateway, DNS-Server setzen (Etappe 22) — das gibt es
+//            genau einmal; die Shell reicht es an den DHCP-Client weiter (programs/dhcp.vl)
 //
 // Nur wir haben das Empfangsende, also kann nur dieser Dienst Marken prägen; der Kernel legt die
 // Marke jeder Nachricht bei (badge). Was an einem Port ankommt, geht als Nachricht an den Kanal,
 // den der Öffnende mitgeschickt hat (Absender-IP, Absender-Port, Daten). Kernel-Nachrichten (Marke 0)
 // heißen: "es liegen Rahmen bereit" — notify auf die Netzkarte.
 //
-// Handles beim Start: 0 die Netzkarte, 1 die Uhr, 2 ein Sendeende, über das wir den Zugang abliefern.
+// Handles beim Start: 0 die Netzkarte, 1 die Uhr, 2 ein Sendeende, über das wir Zugang und Konfig abliefern.
 //
-// Die Adresse ist fest: 10.0.2.15/24, Gateway 10.0.2.2 — so richtet QEMU ("user"-Netz) sein
-// eingebautes Netz ein. Wir warten nie auf einen Auftraggeber (Antworten mit try_send) und prüfen
+// Etappe 22: Wir starten OHNE Adresse (0.0.0.0) — dann geht nur, was DHCP braucht: UDP an alle
+// (255.255.255.255) senden und empfangen. Die Adresse setzt, wer das Konfig-Handle hat (bis Etappe 21
+// war sie fest 10.0.2.15/24). Wir warten nie auf einen Auftraggeber (Antworten mit try_send) und prüfen
 // jedes fremde Handle, bevor wir es benutzen: ein Abbruch hier nähme allen das Netz.
 
 import "ip.vl" as ip;
 
-const MEINE_IP: int = 0x0A00020F;       // 10.0.2.15
-const MASKE: int = 0xFFFFFF00;          // /24
-const GATEWAY: int = 0x0A000202;        // 10.0.2.2
 const ALLE: int = 0xFFFFFFFFFFFF;       // Ethernet-Broadcast
+const AN_ALLE: int = 0xFFFFFFFF;        // 255.255.255.255
 
 const ART_ZUGANG: int = 1;
 const ART_PORT: int = 2;
+const ART_KONFIG: int = 3;
 
 const PORTS: int = 16;
 const PINGS: int = 8;
@@ -73,6 +75,12 @@ var nachbarn: [NACHBARN]Nachbar;
 var wartend: [WARTEND]Wartend;
 var pings: [PINGS]Ping;
 var meine_mac: int;
+var meine_ip: int;                      // 0: noch keine Adresse (Etappe 22: DHCP setzt sie)
+var maske: int;
+var gateway: int;                       // 0: keins — dann nur das eigene Netz
+var dns: int;                           // DNS-Server (nur zum Weitersagen: ip.info)
+var ablauf: int;                        // µs: dann ist die Adresse weg, auch wenn niemand sie verlängert (0: nie)
+var letzte_probe: int;                  // µs: wann wir zuletzt alle Liefer-Kanäle gefragt haben
 var kennung: int;                       // IP-Kennung (zählt pro Paket)
 var naechster_port: int = 49152;        // freie Ports ab hier (wie üblich: 49152..65535)
 var rein: int;                          // Rahmen empfangen
@@ -82,9 +90,9 @@ var verworfen: int;
 buf rahmen[1514];                       // der empfangene Rahmen
 buf aus[1514];                          // der Rahmen, der gerade entsteht
 buf arp_aus[42];
-buf anfrage[256];
+buf anfrage[1536];                      // Etappe 22: eine Nachricht trägt bis zu 1536 Bytes
 buf antwort[256];
-buf lieferung[256];
+buf lieferung[1536];
 
 // ---------------------------------------------------------------- Bytes in Netz-Reihenfolge
 
@@ -139,11 +147,11 @@ fn pseudo(quelle: int, ziel: int, laenge: int) -> int {
 }
 
 fn im_netz(a: int) -> bool {
-    return (a & MASKE) == (MEINE_IP & MASKE);
+    return meine_ip != 0 && (a & maske) == (meine_ip & maske);
 }
 
 fn an_alle_im_netz(a: int) -> bool {
-    return a == 0xFFFFFFFF || a == (MEINE_IP | (MASKE ^ 0xFFFFFFFF));
+    return a == AN_ALLE || (meine_ip != 0 && a == (meine_ip | (maske ^ 0xFFFFFFFF)));
 }
 
 // Darf das ein Absender sein? Nicht 0.0.0.0, keine Gruppe (224.0.0.0/4 und darüber), nicht "an alle"
@@ -175,7 +183,7 @@ fn arp_rahmen(op: int, ziel_mac: int, ziel_ip: int) {
     b[19] = 4;
     s16(b, 20, op);                     // 1 Anfrage, 2 Antwort
     s48(b, 22, meine_mac);
-    s32(b, 28, MEINE_IP);
+    s32(b, 28, meine_ip);
     s48(b, 32, ziel_mac);
     s32(b, 38, ziel_ip);
 }
@@ -196,7 +204,7 @@ fn nachbar_suchen(a: int) -> int {
 
 // Nachbarn merken (oder auffrischen); ist die Tabelle voll, fliegt der älteste
 fn lernen(karte: handle, jetzt: int, a: int, mac: int) {
-    if !im_netz(a) || a == MEINE_IP || (mac >> 40) & 1 == 1 || mac == 0 {
+    if !im_netz(a) || a == meine_ip || (mac >> 40) & 1 == 1 || mac == 0 {
         return;                         // nur echte Nachbarn, keine Gruppenadressen
     }
     let frei: int = 0 - 1;
@@ -258,6 +266,10 @@ fn warten(karte: handle, jetzt: int, hop: int, n: int) {
 // Die Nutzlast (ICMP oder UDP, n Bytes) liegt schon ab aus[34]: IP- und Ethernet-Kopf davor, abschicken
 fn ip_senden(karte: handle, jetzt: int, ziel: int, proto: int, n: int) {
     let b: []byte = aus[..];
+    if meine_ip == 0 && ziel != AN_ALLE {
+        verworfen += 1;                 // ohne Adresse nur "an alle" (DHCP)
+        return;
+    }
     let gesamt: int = 20 + n;
     b[14] = 0x45;                       // Version 4, Kopf 5 × 4 Bytes
     b[15] = 0;
@@ -268,7 +280,7 @@ fn ip_senden(karte: handle, jetzt: int, ziel: int, proto: int, n: int) {
     b[22] = 64;                         // Lebensdauer (Hops)
     b[23] = proto;
     s16(b, 24, 0);
-    s32(b, 26, MEINE_IP);
+    s32(b, 26, meine_ip);
     s32(b, 30, ziel);
     s16(b, 24, summe(b, 14, 20, 0) ^ 0xFFFF);
     s48(b, 6, meine_mac);
@@ -278,9 +290,12 @@ fn ip_senden(karte: handle, jetzt: int, ziel: int, proto: int, n: int) {
         rahmen_senden(karte, aus, 14 + gesamt);
         return;
     }
-    let hop: int = GATEWAY;             // außerhalb des eigenen Netzes: über das Gateway
+    let hop: int = gateway;             // außerhalb des eigenen Netzes: über das Gateway
     if im_netz(ziel) {
         hop = ziel;
+    } else if gateway == 0 {
+        verworfen += 1;                 // kein Gateway: dorthin führt kein Weg
+        return;
     }
     let mac: int = nachbar_suchen(hop);
     if mac < 0 {
@@ -298,7 +313,7 @@ fn udp_senden(karte: handle, jetzt: int, quelle: int, ziel: int, zport: int, n: 
     s16(b, 36, zport);
     s16(b, 38, 8 + n);
     s16(b, 40, 0);
-    let pz: int = summe(b, 34, 8 + n, pseudo(MEINE_IP, ziel, 8 + n)) ^ 0xFFFF;
+    let pz: int = summe(b, 34, 8 + n, pseudo(meine_ip, ziel, 8 + n)) ^ 0xFFFF;
     if pz == 0 {
         pz = 0xFFFF;                    // 0 hieße "keine Prüfsumme"
     }
@@ -318,7 +333,7 @@ fn arp_bearbeiten(karte: handle, jetzt: int, n: int) {
     let spa: int = g32(b, 28);
     let tpa: int = g32(b, 38);
     lernen(karte, jetzt, spa, sha);
-    if op == 1 && tpa == MEINE_IP {
+    if op == 1 && meine_ip != 0 && tpa == meine_ip {
         arp_rahmen(2, sha, spa);        // "10.0.2.15 ist meine MAC"
         rahmen_senden(karte, arp_aus, 42);
     }
@@ -419,7 +434,7 @@ fn udp_bearbeiten(karte: handle, liste: handle, jetzt: int, von: int, an_alle: b
     }
     let daten: int = ulen - 8;
     if daten > ip.NUTZLAST_MAX {
-        verworfen += 1;                 // passt in keine Nachricht (256 Bytes)
+        verworfen += 1;                 // mehr als ein Ethernet-Paket (kommt nicht vor: Teilstücke verwerfen wir)
         return;
     }
     let l: []byte = lieferung[..];
@@ -459,8 +474,8 @@ fn ip_bearbeiten(karte: handle, liste: handle, jetzt: int, n: int) {
         verworfen += 1;                 // ein Absender "an alle", 0.0.0.0 oder eine Gruppe: nie antworten (RFC 1122)
         return;
     }
-    let an_alle: bool = ziel == 0xFFFFFFFF || ziel == (MEINE_IP | (MASKE ^ 0xFFFFFFFF));
-    if ziel != MEINE_IP && !an_alle {
+    let an_alle: bool = an_alle_im_netz(ziel);
+    if (meine_ip == 0 || ziel != meine_ip) && !an_alle {
         return;                         // nicht für uns
     }
     lernen(karte, jetzt, von, g48(b, 6));
@@ -556,7 +571,7 @@ fn freier_platz() -> int {
     return 0 - 1;
 }
 
-fn oeffnen(rx: handle, liste: handle, an: handle, erlaubt: int, wunsch: int, liefer: handle) {
+fn oeffnen(rx: handle, liste: handle, jetzt: int, an: handle, erlaubt: int, wunsch: int, liefer: handle) {
     if erlaubt != 0 && wunsch != erlaubt {
         antworten(an, ip.KEIN_RECHT);
         return;
@@ -566,8 +581,12 @@ fn oeffnen(rx: handle, liste: handle, an: handle, erlaubt: int, wunsch: int, lie
         return;
     }
     tote_ports(liste, false);
-    if freier_platz() < 0 || (wunsch != 0 && port_suchen(wunsch) >= 0) {
-        tote_ports(liste, true);        // vielleicht ist ein Empfänger still gegangen
+    // vielleicht ist ein Empfänger still gegangen — aber höchstens einmal pro Sekunde fragen: sonst
+    // könnte jeder mit einem Zugang (immer wieder Port 68 verlangen) die Schlangen von dhcp und dns mit
+    // leeren Proben füllen, bis deren echte Datagramme verloren gehen (Fund aus dem Review)
+    if (freier_platz() < 0 || (wunsch != 0 && port_suchen(wunsch) >= 0)) && jetzt - letzte_probe >= 1000000 {
+        letzte_probe = jetzt;
+        tote_ports(liste, true);
     }
     let nummer: int = wunsch;
     if nummer == 0 {
@@ -638,15 +657,87 @@ fn info(an: handle, liste: handle) {
     }
     _ = liste;
     store64(antwort, 0);
-    store64(antwort + 8, MEINE_IP);
-    store64(antwort + 16, MASKE);
-    store64(antwort + 24, GATEWAY);
+    store64(antwort + 8, meine_ip);
+    store64(antwort + 16, maske);
+    store64(antwort + 24, gateway);
     store64(antwort + 32, meine_mac);
     store64(antwort + 40, rein);
     store64(antwort + 48, raus);
     store64(antwort + 56, offen);
     store64(antwort + 64, bekannt);
-    _ = try_send(an, text(antwort, 72));
+    store64(antwort + 72, dns);
+    _ = try_send(an, text(antwort, 80));
+}
+
+// Ist m eine Netzmaske (vorn lauter Einsen, dann Nullen) mit 8 bis 30 Bits?
+fn maske_ok(m: int) -> bool {
+    let bits: int = 0;
+    while bits < 32 && ((m >> (31 - bits)) & 1) == 1 {
+        bits += 1;
+    }
+    let voll: int = (0xFFFFFFFF << (32 - bits)) & 0xFFFFFFFF;
+    return m == voll && bits >= 8 && bits <= 30;
+}
+
+// Eine Adresse, die ein Rechner haben kann: nicht 0.x.x.x und nicht 127.x.x.x, keine Gruppe (224/4 und darüber), und im
+// Netz mit dieser Maske weder die Netz- noch die "an alle"-Adresse
+fn rechner_ok(a: int, m: int) -> bool {
+    let rand: int = m ^ 0xFFFFFFFF;
+    return (a >> 24) != 0 && (a >> 24) != 127 && (a >> 28) < 14 && (a & rand) != 0 && (a & rand) != rand;
+}
+
+// Etappe 22: Adresse, Maske, Gateway, DNS-Server setzen (Adresse 0: keine Adresse mehr), dazu die Dauer
+// in Sekunden (0: unbegrenzt) — ist sie um, vergessen wir die Adresse selbst, auch wenn der DHCP-Client
+// nicht mehr lebt (Fund aus dem Review). Was wir über die alte Adresse wussten — Nachbarn, wartende
+// Rahmen —, gilt nicht mehr. Geprüft wird gegen die NEUE Maske (nicht absender_ok: das kennt die alte).
+fn konfigurieren(karte: handle, jetzt: int, a: []byte, n: int, an: handle) {
+    let neu_ip: int = g32(a, 1);
+    let neu_maske: int = g32(a, 5);
+    let neu_gw: int = g32(a, 9);
+    let neu_dns: int = g32(a, 13);
+    let dauer: int = 0;
+    if n >= 21 {
+        dauer = g32(a, 17);
+    }
+    if neu_ip != 0 {
+        if !maske_ok(neu_maske) || !rechner_ok(neu_ip, neu_maske)
+            || (neu_gw != 0 && (!rechner_ok(neu_gw, neu_maske) || neu_gw == neu_ip
+                                || (neu_gw & neu_maske) != (neu_ip & neu_maske)))
+            || (neu_dns != 0 && (neu_dns >> 28) >= 14) {
+            antworten(an, ip.UNGUELTIG);
+            return;
+        }
+    } else {
+        neu_maske = 0;
+        neu_gw = 0;
+        neu_dns = 0;
+    }
+    let gleich: bool = neu_ip == meine_ip && neu_maske == maske && neu_gw == gateway;
+    meine_ip = neu_ip;
+    maske = neu_maske;
+    gateway = neu_gw;
+    dns = neu_dns;
+    ablauf = 0;
+    if neu_ip != 0 && dauer > 0 {
+        ablauf = jetzt + dauer * 1000000;
+    }
+    if gleich {
+        antworten(an, 0);               // nur verlängert: Nachbarn und wartende Rahmen bleiben
+        return;
+    }
+    for i in 0..NACHBARN {
+        nachbarn[i].belegt = false;
+    }
+    for i in 0..WARTEND {
+        if wartend[i].belegt {
+            wartend[i].belegt = false;
+            verworfen += 1;
+        }
+    }
+    if gateway != 0 {
+        arp_anfrage(karte, gateway);    // gleich fragen: fast alles geht über das Gateway
+    }
+    antworten(an, 0);
 }
 
 fn bearbeiten(karte: handle, rx: handle, liste: handle, jetzt: int, n: int, b: int, an: handle, mit: handle) {
@@ -675,15 +766,30 @@ fn bearbeiten(karte: handle, rx: handle, liste: handle, jetzt: int, n: int, b: i
         }
         return;
     }
-    if (b & 3) != ART_ZUGANG || !sendeende(rx, an) {
+    if !sendeende(rx, an) {
         return;                         // ohne Antwort-Kanal: nicht von uns (oder kaputt)
+    }
+    if b == ART_KONFIG {
+        if op == ip.OP_KONFIG && n >= 17 {
+            konfigurieren(karte, jetzt, a, n, an);
+        } else if op == ip.OP_INFO {
+            info(an, liste);
+        } else {
+            antworten(an, ip.UNGUELTIG);
+        }
+        return;
+    }
+    if (b & 3) != ART_ZUGANG {
+        return;
     }
     let erlaubt: int = (b >> 2) & 0xFFFF;
     if op == ip.OP_OEFFNEN && n >= 3 {
-        oeffnen(rx, liste, an, erlaubt, g16(a, 1), mit);
+        oeffnen(rx, liste, jetzt, an, erlaubt, g16(a, 1), mit);
     } else if op == ip.OP_PING && n >= 7 {
         if erlaubt != 0 {
             antworten(an, ip.KEIN_RECHT);
+        } else if meine_ip == 0 {
+            antworten(an, ip.KEINE_ADRESSE);
         } else {
             ping_senden(karte, liste, jetzt, an, g32(a, 1), g16(a, 5));
         }
@@ -726,6 +832,27 @@ fn aufraeumen(karte: handle, liste: handle, jetzt: int) -> int {
             frist = 200;
         }
     }
+    // Etappe 22: die Adresse ist abgelaufen (der DHCP-Client hätte sie verlängert — lebt er noch?)
+    if meine_ip != 0 && ablauf != 0 {
+        if jetzt >= ablauf {
+            meine_ip = 0;
+            maske = 0;
+            gateway = 0;
+            dns = 0;
+            ablauf = 0;
+            for i in 0..NACHBARN {
+                nachbarn[i].belegt = false;
+            }
+        } else {
+            let rest: int = (ablauf - jetzt) / 1000 + 1;
+            if rest > 3600000 {
+                rest = 3600000;         // recv_for wartet höchstens einen Tag
+            }
+            if frist < 0 || rest < frist {
+                frist = rest;
+            }
+        }
+    }
     for k in 0..PINGS {
         let p: &Ping = &pings[k];
         if p.belegt && jetzt - p.start >= PING_FRIST {
@@ -751,10 +878,11 @@ fn main() -> int {
     notify(karte, ereignis, 0);
     drop(ereignis);
     let zugang: handle = sender(rx, ART_ZUGANG);        // erlaubt = 0: alle Ports und ping
-    _ = try_send(abliefern, "netz", zugang);
+    let konfig: handle = sender(rx, ART_KONFIG);        // Etappe 22: nur einmal geprägt, hier
+    _ = try_send(abliefern, "netz", zugang, konfig);
     drop(zugang);
+    drop(konfig);
     drop(abliefern);
-    arp_anfrage(karte, GATEWAY);        // gleich fragen: fast alles geht über das Gateway
     while true {
         let frist: int = aufraeumen(karte, liste, now(uhr));
         let n: int = 0;

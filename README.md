@@ -35,7 +35,9 @@ Kernel bewegt nur Ethernet-Rahmen, ARP/IP/ICMP/UDP sind ein Programm (`programs/
 `ping 10.0.2.2` und `netz` in der Shell, `run widerhall +netz=7 &` für einen UDP-Echo-Dienst.
 Seit Etappe 21 lassen sich **Programme nachladen**: `tools/liefern.py` schickt eins vom Rechner per UDP,
 die `annahme` in void prüft es und legt es in die Ablage, `run NAME` startet es wie jedes andere
-(Beispiele zum Liefern in `beispiele/`).
+(Beispiele zum Liefern in `beispiele/`). Seit Etappe 22 holt sich void seine Adresse per **DHCP** und
+löst **Namen** auf — beides ebenfalls VL-Programme (`programs/dhcp.vl`, `programs/dns.vl`):
+`ping example.org`, `dns example.org`.
 
 ## Bauen & Starten
 
@@ -68,13 +70,15 @@ nach dem nächsten `make run` noch da ist. `make clean` löscht sie mit. Die Tes
 eine eigene, frische Platte.
 
 Seit Etappe 19 hängt `make run` auch eine **Netzkarte** an (virtio-net am eingebauten "user"-Netz von
-QEMU: void ist 10.0.2.15, QEMU spielt das Gateway 10.0.2.2). UDP an Port 5555 des Rechners landet auf
+QEMU: QEMU spielt das Gateway 10.0.2.2 und — seit Etappe 22 — den DHCP-Server, der void 10.0.2.15 gibt,
+und den DNS-Server 10.0.2.3, der Namen beim Rechner nachfragt). UDP an Port 5555 des Rechners landet auf
 Port 7 in void:
 
 ```sh
 void> run widerhall +netz=7 &          # in void: UDP-Echo auf Port 7
 echo hallo | nc -u -w1 localhost 5555  # auf dem Rechner (nc aus nmap-ncat): kommt als "hallo" zurück
 void> ping 10.0.2.2                    # das Gateway antwortet
+void> ping example.org                 # Etappe 22: der DNS-Dienst löst den Namen auf
 void> sende 10.0.2.2:6000 hallo        # an Port 6000 des Rechners (z. B. nc -u -l 6000)
 ```
 
@@ -121,13 +125,13 @@ QEMU-Fenster, deutsches Layout) oder das Terminal, in dem `make run` läuft.
 |---|---|
 | `hilfe` | alle Befehle |
 | `ls` | Programme im Katalog, darunter die gelieferten (Etappe 21, Ablage `programme/`) |
-| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte), `+netz` einen Zugang zum Netz-Dienst (Platz 6; `+netz=PORT`: nur dieser UDP-Port, kein ping); `&` im Hintergrund |
+| `run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [+namen] [&]` | Programm starten — es bekommt nur Konsole (schreiben) und Uhr, dazu: `+lesen` die Tastatur, `+katalog` darf selbst starten, `+platte` die Platte (Platz 3), `+bank` seine Speicherbank (Platz 4), `+speicher=KiB` deren Größe (Standard 4096, höchstens die der Wurzel), `+schublade=PFAD` eine Schublade der Ablage (Platz 5; ohne PFAD die nach dem Programm benannte), `+netz` einen Zugang zum Netz-Dienst (Platz 6; `+netz=PORT`: nur dieser UDP-Port, kein ping), `+namen` einen Namen-Zugang zum DNS-Dienst (Platz 7); `&` im Hintergrund |
 | `jobs`, `kill N` | Hintergrund-Jobs ansehen, beenden (mit allem, was sie gestartet und angelegt haben) |
 | `ps` | alle Tasks im System |
 | `rechte` | welche Handles die Shell selbst hat |
 | `platte`, `sichern`, `speicher` | Plattengröße; die Welt jetzt sichern; was die Speicherbänke belegen |
 | `ablage [PFAD]`, `leg PFAD TEXT`, `lies PFAD`, `weg PFAD` | Etappe 18: was in einer Schublade liegt; Text ablegen (Schubladen auf dem Weg werden angelegt, z. B. `leg briefe/gruss Hallo`); zeigen; entfernen (Schubladen nur leer) |
-| `netz`, `ping ADRESSE [N]`, `sende ADRESSE:PORT TEXT` | Etappe 19: Adresse und Zähler des Netz-Dienstes; N Echo-Anfragen (Standard 3); ein UDP-Datagramm schicken und 1 s auf eine Antwort warten |
+| `netz`, `ping ZIEL [N]`, `sende ZIEL:PORT TEXT`, `dns [NAME]` | Etappe 19/22: Adresse (von DHCP), DNS-Server und Zähler des Netz-Dienstes; N Echo-Anfragen (Standard 3); ein UDP-Datagramm schicken und 1 s auf eine Antwort warten; ZIEL ist eine Adresse oder ein Name; einen Namen auflösen (ohne NAME: was der DNS-Dienst weiß) |
 | `zeit`, `echo TEXT`, `ende` | Zeit seit dem Start; Text ausgeben; Shell (und Welt) beenden |
 | Strg+C | bricht den Vordergrund-Job ab |
 
@@ -149,6 +153,7 @@ Zum Ausprobieren (Auswahl, `ls` zeigt alle):
 | `run klingel +schublade=treff &`, dann `run rufer +schublade=treff` | ein Handle unter einem Namen finden — nur in derselben Schublade |
 | `run schubladen +katalog` | Marken, Schubladen nur zum Lesen, entfernte Schubladen |
 | `ping 10.0.2.2`, `netz` | Netz: ARP, IP und ICMP aus einem VL-Programm |
+| `ping example.org`, `dns example.org` | Etappe 22: DHCP und DNS aus VL-Programmen (braucht Internet auf dem Rechner) |
 | `run widerhall +netz=7 &`, dann auf dem Rechner `echo hallo \| nc -u -w1 localhost 5555` | ein UDP-Echo-Dienst in void, vom Rechner aus erreichbar |
 | `run widerhall +netz=8` | ein Zugang nur für Port 8 kann Port 7 nicht öffnen |
 | `run geduld &`, `sichern`, neu starten | `recv_for`: eine Frist, die den Neustart übersteht |
@@ -194,7 +199,7 @@ addr2line -f -i -e build/void.elf 0xffffffff8000245c
 | 18 | Ablage: ein Dienst als VL-Programm (`programs/ablage.vl`), der Handles und Daten unter Namen aufbewahrt — keine Dateien, lebt dank Persistenz weiter; wer ein Handle auf eine Schublade hat, sieht genau deren Inhalt. Dazu Marken an Sendeenden (`sender(rx, marke)`, `badge`) und `try_send` | ✅ |
 | 19 | Netz: virtio-net als Capability (der Kernel kennt nur Ethernet-Rahmen; `notify` meldet "Rahmen da"), ARP/IPv4/ICMP/UDP als VL-Programm (`programs/netz.vl`), Zugänge und Ports als Sendeenden mit Marke (`+netz=PORT`), `ping`, `sende`, UDP-Echo `widerhall` vom Rechner aus; dazu `recv_for` (recv mit Frist) | ✅ |
 | 21 | Programme nachladen: `program(katalog, name, bytes)` (Katalog-Operation `build`) baut ein Programm aus Bytes, geprüft vom Verifier; `tools/liefern.py` schickt Programme per UDP an die `annahme` (VL-Programm), die sie prüft und in die Ablage legt (`programme/`); `run NAME` startet sie über den `lader`; Ablage-Einträge bis 256 KiB; die Sicherung nimmt gebaute Programme samt Bytes mit | ✅ |
-| 22 | DHCP und DNS als VL-Programme (`ping example.org`) | |
+| 22 | DHCP und DNS als VL-Programme: der Netz-Dienst startet ohne Adresse; `dhcp.vl` (einziger Inhaber des Konfig-Handles) erwirbt, verlängert (T1/T2) und verliert sie; `dns.vl` löst Namen auf (CNAME, Zeiger, Gedächtnis mit TTL, Fälschungsschutz), Programme fragen mit `+namen` (Bibliothek `namen.vl`); `ping`/`sende` nehmen Namen, `dns NAME`; Kanal-Nachrichten fassen 1536 Bytes (ein ganzes Ethernet-Paket) | ✅ |
 | 23 | Tempo: Interpreter messen und schneller machen (ohne JIT); offene Kontingente schließen (Task-Plätze, Listenplätze, Schubladen) | |
 | 24 | TCP als VL-Programm, Vorführung: ein kleiner Webserver (zeigt freigegebene Teile der Ablage im Browser) | |
 
@@ -221,8 +226,9 @@ tools/vbcrun.py     führt Bytecode auf dem Entwicklungsrechner aus (nur Konsole
 tools/test.py       make test: Boot-Tests in QEMU (serielle Konsole, Monitor, screendump)
 tools/liefern.py    Etappe 21: ein Programm (.vl oder .vbc) per UDP an die annahme in void schicken
 programs/           void-Programme (VL und Bytecode-Assembler), tests/ = absichtlich fehlerhafte,
-                    lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl, ip.vl); ablage.vl = die Ablage (Etappe 18),
-                    netz.vl = der Netz-Dienst (Etappe 19), annahme.vl + lader.vl = Programme nachladen (Etappe 21)
+                    lib/ = VL-Bibliotheken (std.vl, text.vl, schublade.vl, ip.vl, namen.vl); ablage.vl = die Ablage
+                    (Etappe 18), netz.vl = der Netz-Dienst (Etappe 19), annahme.vl + lader.vl = Programme nachladen
+                    (Etappe 21), dhcp.vl + dns.vl = Adresse und Namen (Etappe 22)
 beispiele/          Etappe 21: Programme, die NICHT im Katalog stehen — zum Liefern mit tools/liefern.py
 docs/vbc.md         Spezifikation des Bytecodes und des Verifiers
 docs/vl.md          Die Sprache VL
@@ -372,8 +378,8 @@ nachvollziehen oder ändern kann.
 | 19 | Nur der Netz-Dienst hat die Netzkarte: die Shell bekommt sie in Platz 8, gibt sie beim Start an ihn weiter und schließt ihr eigenes Handle | sonst könnte die Shell (oder wem sie die Karte gibt) Rahmen mit fremden Absendern schicken oder alles mitlesen. Bricht der Dienst ab, ist das Netz bis zum nächsten frischen Start weg (wie bei der Ablage) |
 | 19 | `nic.recv` und `nic.send` warten nie; "Rahmen da" kommt per `notify` als Nachricht — eine, bis sie abgeholt ist | der Dienst wartet mit EINEM `recv` auf Rahmen und auf Anfragen der Programme (wie die Shell auf Jobs und Strg+C). Der Kernel schickt die nächste erst, wenn keine mehr im Kanal wartet: ein beschäftigter Dienst wird nicht zugeschüttet |
 | 19 | 32 Empfangs- und 16 Sendepuffer à 2 KiB; sind sie voll, verwirft das Gerät (empfangen) bzw. `send` liefert -2 | Ethernet darf verlieren — wer zuverlässig will, wiederholt (ping zählt, was ankommt). Ein Kernel, der für einen langsamen Dienst Rahmen aufstaut, wäre ein Speicherleck von außen |
-| 19 | Feste Adresse 10.0.2.15/24, Gateway 10.0.2.2, kein DHCP | so richtet QEMU sein "user"-Netz ein. DHCP wäre ein eigenes kleines Programm (UDP 67/68) — der nächste Schritt, wenn void in anderen Netzen laufen soll |
-| 19 | Datagramme höchstens 248 Bytes; IP-Teilstücke werden verworfen, wir senden mit "nicht zerteilen" | ein Datagramm reist als eine Nachricht (256 Bytes, 6 davon für den Absender). Größere bräuchten Stücke wie bei der Ablage — für ping, Echo und kleine Dienste reicht es |
+| 19 | Feste Adresse 10.0.2.15/24, Gateway 10.0.2.2, kein DHCP (bis Etappe 21; seit 22: DHCP) | so richtet QEMU sein "user"-Netz ein. DHCP wäre ein eigenes kleines Programm (UDP 67/68) — der nächste Schritt, wenn void in anderen Netzen laufen soll |
+| 19 | Datagramme höchstens 248 Bytes (bis Etappe 21; seit 22: 1472); IP-Teilstücke werden verworfen, wir senden mit "nicht zerteilen" | ein Datagramm reist als eine Nachricht (256 Bytes, 6 davon für den Absender). Größere bräuchten Stücke wie bei der Ablage — für ping, Echo und kleine Dienste reicht es |
 | 19 | Zugang und Port sind Sendeenden mit Marke (Zugang: erlaubter Port << 2 \| 1; Port: Generation << 10 \| Nummer << 2 \| 2) | wie Schubladen (Etappe 18): nur der Dienst kann prägen, der Kernel legt die Marke jeder Nachricht bei. Ein geschlossener Port zählt seine Generation hoch — alte Port-Handles senden ins Leere |
 | 19 | Ports werden frei auf `schliessen`, wenn der Liefer-Kanal abgeschnitten ist (der Job endete), wenn ein Datagramm ihn tot findet — oder wenn ein Port gebraucht wird: dann fragt der Dienst jeden Liefer-Kanal mit einer leeren Nachricht (`ip.empfangen` überspringt sie) | der Dienst kann nicht wissen, wann ein Programm sein Empfangsende fallen lässt; ohne Nachfrage hielte ein Programm, das 16 Ports öffnet und geht, alle für immer (Test-Fund). Die Probe nur bei Bedarf: sie landet bei jedem Empfänger |
 | 19 | Den eigenen Kanal (einen Zugang oder Port) nimmt der Dienst nicht als Antwort- oder Liefer-Kanal — neue Anweisung `chan.owns` (VL `sends_to(h, rx)`) | sonst läse er seine eigenen Lieferungen als Anfragen mit der Marke des Fremden (ein Datagramm von 3.x.x.x schlösse einen fremden Port), und der Port bliebe für immer belegt — auch über `sichern` hinweg (Test-Fund) |
@@ -383,6 +389,13 @@ nachvollziehen oder ändern kann.
 | 19 | Rahmen, die beim Sichern unterwegs waren, sind nach dem Laden verloren; die Bindung der Netzkarte und der Dienst (mit seiner Nachbar-Tabelle) bleiben | das Netz ist Außenwelt, wie Konsole und Platte. Nach dem Laden läuft der Dienst weiter; ARP und ping wiederholen sich ohnehin |
 | 19 | Ein Paket mit 0 Bytes (nur über `-netdev dgram` möglich) legt QEMUs Empfang still | eine QEMU-Eigenheit: virtio-net nimmt "0 Bytes" an, QEMU liest das als "später noch einmal". Echte Ethernet-Rahmen sind nie leer; der Fuzz-Test in `make test` schickt deshalb mindestens 1 Byte |
 | Kern | Pro Marke höchstens die halbe Schlange eines Kanals (4 von 8 Plätzen) | ein Dienst bekommt von vielen über EINEN Kanal; wer ohne Pause sendet, nahm sonst jeden frei werdenden Platz, und die anderen kamen nie dran (Fund aus dem Test zu Etappe 20, gui-dev). Gilt für Ablage und Netz-Dienst genauso |
+| 22 | Eine Kanal-Nachricht fasst 1536 Bytes (vorher 256), der Platz steckt weiter fest im Kanal (8 × 1536) | ein Datagramm reist als EINE Nachricht: DHCP-Antworten sind 300–548 Bytes, DNS bis 512, TCP-Segmente (Etappe 24) bis 1460. Ein Kanal kostet dafür ~15 statt ~3 KiB aus seiner Bank (Speicher erst beim Senden anzulegen hieße: `send` kann an einer vollen Bank scheitern; Stücke in VL: höchstens ~1000 Bytes wegen der Schlange). Entschieden mit dem Nutzer |
+| 22 | Der Netz-Dienst startet ohne Adresse; setzen kann sie nur, wer das **Konfig-Handle** hat (Marke 3, einmal geprägt) — die Shell gibt es dem DHCP-Client und behält es nicht | die Adresse ist Macht über das ganze Netz: wer sie setzt, lenkt alle Pakete um. Ein gewöhnlicher Zugang kann es nicht (`netzprobe` prüft das). Ohne Adresse geht nur UDP an alle — genau, was DHCP braucht |
+| 22 | DHCP als eigenes Programm mit einem Zugang nur für Port 68, statt im Netz-Dienst; der Netz-Dienst bekommt die Dauer mit und vergisst die Adresse selbst, wenn sie abläuft | der Dienst bleibt klein; ein Fehler im DHCP-Client nimmt nur die Adresse (spätestens, wenn sie abläuft), nicht das Netz. T1 unter 10 s glauben wir dem Server nicht (sonst verlängert der Client ohne Pause); unbrauchbare Antworten (ohne Server-Kennung, falsche Adresse, fremder Server) zählen nicht, und ein DISCOVER geht höchstens alle 2–32 s hinaus; ein unbrauchbares Gateway oder einen unbrauchbaren DNS-Server lassen wir weg, statt die Adresse abzulehnen. Offen: keine ARP-Probe auf Doppelbelegung vor dem Benutzen (kein DECLINE). Wir bitten um Antworten "an alle" (Broadcast-Bit), weil wir vor dem ACK keine Unicast-Adresse annehmen |
+| 22 | DNS als Dienst mit eigenem Zugang (`+namen`), nicht als Bibliothek, die selbst Port 53 fragt | Namen auflösen soll auch ein Programm dürfen, das sonst kein Netz hat; das Gedächtnis (TTL) teilen alle; fälschen muss man gegen zufällige Kennung + zufälligen Port (alle 32 Fragen ein neuer) + passende Frage. Jedes Programm bekommt einen eigenen Namen-Zugang (eigene Marke, `nm.zugang`) und höchstens 4 der 8 offenen Fragen. Anfragen der Programme und Antworten vom Netz kommen auf EINEM Kanal an, die Marke unterscheidet sie (`ip.oeffnen_an`). Offen: das Gedächtnis (32 Einträge) kann ein Programm mit vielen Namen verdrängen |
+| 22 | Nur A-Einträge (IPv4), und nur solche, die ein Ziel sein können (nicht 0.x, 127.x, Gruppen, "an alle"); kein TCP-Rückfall bei abgeschnittenen Antworten, "gibt es nicht" 10 s gemerkt | void kann nur IPv4 und hat kein "lokal"; Antworten bis 1472 Bytes passen fast immer (größere kommen in IP-Teilstücken, die der Netz-Dienst verwirft) |
+| 22 | Mit Frist beendet eine Probe des Netz-Dienstes (leere Nachricht) das Warten in `ip.empfangen` mit `ZEIT`; Proben gibt es höchstens einmal pro Sekunde | vorher fing die Frist mit jeder Probe von vorn an — wer immer wieder einen belegten Port verlangte, hielt so den DHCP-Client vom Verlängern ab (Fund aus dem Test) |
+| 22 | Nach dem Laden einer Sicherung gilt die alte Adresse weiter, bis DHCP sie bei T1 verlängert; hat die Karte dann eine andere MAC, beginnt der Client von vorn | die Welt läuft einfach weiter (die Uhr auch); in QEMUs user-Netz ist es dieselbe Adresse. Sofort zu merken bräuchte eine Meldung "Karte neu" an den DHCP-Client |
 | Kern | Geräte-Ereignisse laufen über eine gemeinsame "Ereignisquelle" in event.c | eine Bindung pro Quelle, eine Nachricht unterwegs, Widerruf und Sicherung an einer Stelle — Etappe 19 hatte das nur für die Netzkarte |
 | 21 | Programme aus Bytes baut, wer den Katalog hat (`program(katalog, name, bytes)`, Katalog-Operation `build`, Leserecht wie `open`) | Sicherheit kommt vom Verifier und von den Handles, nicht von der Herkunft des Codes (wie bei Singularity): ein gebautes Programm bekommt nur, was sein Erbauer ihm gibt. Aber ein Programm-Handle ist das Recht, Tasks zu starten — und das war bisher an den Katalog gebunden (`+katalog`). Zuerst ging Bauen ohne Recht; dann hätte jeder Job die 16 Task-Plätze füllen können (Fund aus dem Review). Jetzt gilt wie vorher: ohne Katalog keine Tasks |
 | 21 | Ein Programm-Objekt kostet ~5× seine Größe (Kopie + 4 Bytes Sprungziel pro Code-Byte + Tabellen) und wird vor dem Prüfen abgerechnet | der Verifier braucht schon Kernel-Speicher; mit 3× und erst danach abgerechnet hätte ein Job mit großer Bank den Kernel-Heap leeren können (Fund aus dem Review) |

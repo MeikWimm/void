@@ -79,7 +79,7 @@ fn main() -> int {
     zeige(con, "legen(geheim, \"pin\", \"4711\")", sch.legen(geheim, "pin", "4711"));
     zeige(con, "hinlegen(offen, \"uhr\", Uhr)", sch.hinlegen(offen, "uhr", uhr));
 
-    // Längere Daten reisen in Stücken (eine Nachricht trägt 256 Bytes)
+    // Längere Daten reisen in Stücken (schublade.vl schickt sie zu je 200 Bytes)
     for i in 0..size(lang) {
         lang[i] = 'a' + i % 26;
     }

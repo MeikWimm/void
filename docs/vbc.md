@@ -92,7 +92,7 @@ Immediates folgen direkt dem Opcode.
 | `0x76` | `cap.callh` | u8 Operation, u8 n | `[h, i × n] → [h']` Operation, die ein Handle liefert |
 | `0x77` | `task.spawn` | u8 n | `[Programm, h × n] → [Task]` neuer Task mit genau diesen Handles (Recht "weitergeben"); das leere Handle lässt seinen Platz frei |
 | `0x78` | `chan.new` | | `[] → [h]` neuer Kanal, Empfangsende |
-| `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` Nachricht mit bis zu 4 Handles; 0 gesendet, -1 niemand empfängt mehr. Empfangsenden dürfen nicht mitreisen |
+| `0x79` | `chan.send` | u8 n | `[Sendeende, i Adresse, i Länge, h × n] → [i]` Nachricht mit bis zu 1536 Bytes (bis Etappe 21: 256) und bis zu 4 Handles; 0 gesendet, -1 niemand empfängt mehr. Empfangsenden dürfen nicht mitreisen |
 | `0x7A` | `cap.none` | | `[] → [h]` das leere Handle |
 | `0x7B` | `err.text` | | `[i Adresse, i max] → [i Länge]` Grund, warum das letzte `open`/`spawn` ein leeres Handle lieferte (0 = keiner) |
 | `0x7C` | `ev.bind` | | `[h Quelle, h Sendeende, i Marke] → []` Ereignis der Quelle als Nachricht an den Kanal (siehe unten) |

@@ -17,7 +17,8 @@
  * (alle Handles darauf geschlossen) und ist die Schlange leer, liefert recv
  * -1 ("Ende"). Gibt es kein Empfangsende mehr, ist send ein Fehler.
  *
- * Eine Nachricht trägt bis zu 256 Bytes und bis zu 4 Handles. Unterwegs hält
+ * Eine Nachricht trägt bis zu 1536 Bytes (bis Etappe 21: 256 — seit 22 passt ein ganzes Ethernet-
+ * Paket hinein: DHCP, DNS, später TCP) und bis zu 4 Handles. Unterwegs hält
  * die Nachricht selbst einen Verweis auf die Objekte; beim Empfang landen die
  * Handles in der Tabelle des Empfängers (mit den Rechten, die sie beim
  * Absender hatten — weitergeben setzt dort R_TRANSFER voraus).
@@ -37,7 +38,7 @@
  */
 
 #define QUEUE 8
-#define MSG_BYTES 256
+#define MSG_BYTES 1536
 #define MSG_HANDLES 4
 
 struct msg {
@@ -181,7 +182,7 @@ const char *chan_send(struct vm_task *t, cap_handle h, uint64_t adr, uint64_t le
         return "chan.send: das ist kein Sendeende eines Kanals";
     }
     struct chan *c = e->obj->data;
-    if (len > MSG_BYTES) return "chan.send: höchstens 256 Bytes pro Nachricht";
+    if (len > MSG_BYTES) return "chan.send: höchstens 1536 Bytes pro Nachricht";
     if (n > MSG_HANDLES) return "chan.send: höchstens 4 Handles pro Nachricht";
     if (!vm_mem_range(t, adr, len)) return "chan.send: Text liegt außerhalb des Programmspeichers";
     struct cap_entry *es[MSG_HANDLES];

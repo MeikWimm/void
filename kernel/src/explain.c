@@ -210,7 +210,7 @@ static const char *const intros[PH_COUNT] = {
         "Zustand eines Tasks steckt in seiner VM-Struktur. Wer wartet (Taste, Zeit, anderer Task), schläft.\n",
     [PH_CHANNELS] =
         "Tasks reden über Kanäle miteinander. Ein Kanal hat ein Empfangsende (chan.new) und beliebig\n"
-        "viele Sendeenden (sender). Eine Nachricht trägt bis zu 256 Bytes und bis zu 4 Handles — so\n"
+        "viele Sendeenden (sender). Eine Nachricht trägt bis zu 1536 Bytes und bis zu 4 Handles — so\n"
         "verteilt man Rechte: der Auftraggeber legt dem Dienst das Sendeende seines Antwortkanals bei,\n"
         "und der Dienst antwortet genau dorthin. Es gibt keine globalen Namen, keine Prozess-IDs zum\n"
         "Adressieren: wer kein Handle bekommen hat, kann niemanden erreichen. Ist die Schlange voll,\n"

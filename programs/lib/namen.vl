@@ -1,0 +1,160 @@
+// namen.vl — Namen in Adressen auflösen (Etappe 22), über den DNS-Dienst (programs/dns.vl).
+//
+//   import "namen.vl" as nm;
+//   let a: int = nm.aufloesen(namen, "example.org");     // namen: der Namen-Zugang (run … +namen: Platz 7)
+//   if a < 0 { print(con, nm.fehler(a)); }               // sonst: die Adresse (wie ip.adresse)
+//
+// Ein Namen-Zugang erlaubt nur das: fragen. Wer ihn hat, braucht dafür keinen Netz-Zugang — und wer
+// nur einen Netz-Zugang hat, könnte selbst einen DNS-Server fragen (Port 53), aber ohne zu wissen, welchen.
+
+import "std.vl";
+import "ip.vl" as ip;
+
+pub const OP_AUFLOESEN: int = 1;    // Name                       + Antwort-Kanal -> Adresse oder Fehler (8), TTL (8)
+pub const OP_STAND: int = 2;        //                            + Antwort-Kanal -> 0, Server, Fragen, aus dem Gedächtnis, offen
+pub const OP_ZUGANG: int = 3;       //                            + Antwort-Kanal -> 0 + ein neuer Namen-Zugang (eigene Marke)
+
+// Fehler (negativ)
+pub const FEHLT: int = 0 - 1;           // den Namen gibt es nicht (NXDOMAIN)
+pub const UNGUELTIG: int = 0 - 2;       // kein gültiger Name
+pub const ZEIT: int = 0 - 3;            // der DNS-Server antwortet nicht
+pub const STUMM: int = 0 - 4;           // der DNS-Dienst (oder das Netz) antwortet nicht
+pub const KEIN_SERVER: int = 0 - 5;     // kein DNS-Server bekannt (DHCP hat keinen genannt)
+pub const VOLL: int = 0 - 6;            // zu viele Fragen gleichzeitig (oder die eigene Bank ist voll)
+pub const FEHLER: int = 0 - 7;          // der Server meldet einen Fehler, oder die Antwort ist kaputt
+pub const KEINE_ADRESSE: int = 0 - 8;   // den Namen gibt es, aber ohne IPv4-Adresse
+
+pub struct Stand {
+    server: int,
+    gestellt: int,
+    gedaechtnis: int,
+    offen: int,
+}
+
+buf nm_frage[260];
+buf nm_antwort[64];
+var nm_ttl: int;
+var nm_laenge: int;
+
+// Wie lange die letzte Antwort noch gilt (Sekunden)
+pub fn ttl() -> int {
+    return nm_ttl;
+}
+
+pub fn fehler(r: int) -> str {
+    if r == FEHLT {
+        return "den Namen gibt es nicht";
+    }
+    if r == UNGUELTIG {
+        return "kein gültiger Name";
+    }
+    if r == ZEIT {
+        return "der DNS-Server antwortet nicht";
+    }
+    if r == STUMM {
+        return "der DNS-Dienst antwortet nicht";
+    }
+    if r == KEIN_SERVER {
+        return "kein DNS-Server bekannt (DHCP?)";
+    }
+    if r == VOLL {
+        return "zu viele Fragen gleichzeitig";
+    }
+    if r == FEHLER {
+        return "der DNS-Server meldet einen Fehler (oder die Antwort ist kaputt)";
+    }
+    if r == KEINE_ADRESSE {
+        return "der Name hat keine IPv4-Adresse";
+    }
+    return "unbekannter Fehler";
+}
+
+// n Bytes aus nm_frage schicken, auf die Antwort warten (der Dienst antwortet immer, spätestens nach
+// ein paar Sekunden). Ergebnis in nm_laenge: Länge der Antwort in nm_antwort, oder STUMM / VOLL / ZEIT.
+// Rückgabe: das Handle, das die Antwort mitbrachte (leer, wenn keins)
+fn nm_fragen(namen: handle, n: int) -> handle {
+    nm_laenge = STUMM;
+    if is_none(namen) || kind(namen) != T_CHANNEL {
+        return none();
+    }
+    let rx: handle = channel();
+    if is_none(rx) {
+        nm_laenge = VOLL;
+        return none();
+    }
+    let tx: handle = sender(rx);
+    let r: int = send(namen, text(nm_frage, n), tx);
+    drop(tx);           // nur der Dienst hält jetzt ein Sendeende: gibt es ihn nicht mehr, liefert recv -1
+    if r < 0 {
+        drop(rx);
+        return none();
+    }
+    // Der Dienst antwortet nach spätestens 3 × 2 s; hängt er, hängen wir nicht mit (Fund aus dem Review)
+    let m: int = 0;
+    while m == 0 {                      // 0 Bytes: der Dienst fragt nur, ob wir noch warten
+        m = recv_for(rx, nm_antwort, size(nm_antwort), 15000);
+    }
+    let mit: handle = none();
+    if m >= 8 && handles(rx) > 0 {
+        mit = take(rx, 0);
+    }
+    drop(rx);
+    if m == 0 - 3 {
+        nm_laenge = ZEIT;
+    } else if m >= 8 {
+        nm_laenge = m;
+    }
+    return mit;
+}
+
+// Ein neuer Namen-Zugang mit eigener Marke — die Shell gibt jedem Programm (+namen) einen eigenen, damit
+// keins dem anderen alle offenen Fragen wegnimmt. Leer, wenn es nicht ging
+pub fn zugang(namen: handle) -> handle {
+    nm_frage[0] = OP_ZUGANG;
+    return nm_fragen(namen, 1);
+}
+
+// Den Namen auflösen: die Adresse (>= 0) oder ein Fehler. "10.0.2.2" ist schon eine Adresse — dafür
+// fragen wir niemanden.
+pub fn aufloesen(namen: handle, name: str) -> int {
+    nm_ttl = 0;
+    let a: int = ip.adresse_lesen(name);
+    if a >= 0 {
+        return a;
+    }
+    if len(name) == 0 || len(name) > 254 {
+        return UNGUELTIG;
+    }
+    nm_frage[0] = OP_AUFLOESEN;
+    for i in 0..len(name) {
+        nm_frage[1 + i] = name[i];
+    }
+    drop(nm_fragen(namen, 1 + len(name)));
+    let m: int = nm_laenge;
+    if m < 0 {
+        return m;
+    }
+    if m < 16 {
+        return STUMM;
+    }
+    nm_ttl = load64(nm_antwort + 8);
+    return load64(nm_antwort);
+}
+
+// Was der Dienst weiß. Rückgabe: 0 oder STUMM
+pub fn stand(namen: handle, s: &Stand) -> int {
+    nm_frage[0] = OP_STAND;
+    drop(nm_fragen(namen, 1));
+    let m: int = nm_laenge;
+    if m < 0 {
+        return m;
+    }
+    if m < 40 {
+        return STUMM;
+    }
+    s.server = load64(nm_antwort + 8);
+    s.gestellt = load64(nm_antwort + 16);
+    s.gedaechtnis = load64(nm_antwort + 24);
+    s.offen = load64(nm_antwort + 32);
+    return 0;
+}

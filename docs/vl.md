@@ -397,7 +397,7 @@ pingen). Mit der Bibliothek `ip.vl`:
 import "ip.vl" as ip;
 
 var von: ip.Absender;
-buf daten[248];
+buf daten[1472];
 
 let zugang: handle = cap_at(6);
 let rx: handle = channel();                         // hier kommen die Datagramme an
@@ -411,13 +411,46 @@ let us: int = ip.ping(zugang, ip.adresse(10, 0, 2, 2), 1, 1000);   // Laufzeit i
 ```
 
 Ein **Port** ist wieder ein Sendeende mit Marke: wer es hat, sendet von diesem Port aus; wer keins
-hat, kann es nicht. Datagramme tragen höchstens 248 Bytes (eine Nachricht hat 256, davon 6 für den
-Absender). Wie bei UDP üblich gibt es keine Garantie: ist der Kanal des Empfängers voll, verwirft der
+hat, kann es nicht. Datagramme tragen höchstens 1472 Bytes (`ip.NUTZLAST_MAX`: ein Ethernet-Paket ohne
+IP- und UDP-Kopf; es reist als eine Nachricht, die seit Etappe 22 bis zu 1536 Bytes fasst). Wie bei UDP üblich gibt es keine Garantie: ist der Kanal des Empfängers voll, verwirft der
 Dienst das Datagramm. Endet ein Programm, ist sein Kanal weg — der Dienst merkt es beim nächsten
 Datagramm — oder wenn jemand einen Port braucht und keiner frei ist: dann fragt der Dienst jeden
 Liefer-Kanal mit einer leeren Nachricht, ob noch jemand empfängt (`ip.empfangen` überspringt sie).
-Den eigenen Kanal des Dienstes (einen Zugang, einen Port) als Liefer-Kanal lehnt er ab (`sends_to`). Die Adresse ist fest: 10.0.2.15/24, Gateway 10.0.2.2 (so richtet
-QEMU sein "user"-Netz ein). Beispiel: `programs/widerhall.vl` (UDP-Echo auf Port 7).
+Den eigenen Kanal des Dienstes (einen Zugang, einen Port) als Liefer-Kanal lehnt er ab (`sends_to`).
+`ip.oeffnen_an(zugang, port, liefer)` nimmt statt eines Empfangsendes ein Sendeende — etwa eins mit
+Marke, damit Datagramme im selben Kanal ankommen wie andere Nachrichten. Beispiel:
+`programs/widerhall.vl` (UDP-Echo auf Port 7).
+
+### Adresse und Namen (Etappe 22)
+
+Der Netz-Dienst startet **ohne Adresse**. Setzen kann sie nur, wer das **Konfig-Handle** hat
+(`ip.konfigurieren(konfig, adresse, maske, gateway, dns, dauer)`; ist die Dauer um, vergisst der
+Dienst die Adresse selbst) — die Shell gibt es beim Start dem
+DHCP-Client `programs/dhcp.vl` und behält es selbst nicht. Er holt die Adresse (DISCOVER, OFFER,
+REQUEST, ACK), verlängert sie nach der halben Dauer beim Server, ab 7/8 bei allen, und gibt sie auf,
+wenn sie abgelaufen ist oder der Server NAK sagt. Bis dahin liefert `ip.ping` `ip.KEINE_ADRESSE`,
+und Datagramme gehen nur "an alle". `ip.info` nennt seit Etappe 22 auch den DNS-Server.
+
+Namen löst der **DNS-Dienst** `programs/dns.vl` auf. Programme fragen ihn mit einem Namen-Zugang
+(`run NAME +namen`, Platz 7) über die Bibliothek `namen.vl` — einen Netz-Zugang brauchen sie dafür nicht:
+
+```
+import "namen.vl" as nm;
+
+let a: int = nm.aufloesen(cap_at(7), "example.org");    // "10.0.2.2" geht auch (ohne zu fragen)
+if a < 0 {
+    print(con, nm.fehler(a));       // z. B. "den Namen gibt es nicht", "der DNS-Server antwortet nicht"
+} else {
+    ip.adresse_zeigen(con, a);      // und nm.ttl(): so viele Sekunden gilt sie noch
+}
+```
+
+Der Dienst folgt CNAMEs und Zeigern, merkt sich Antworten so lange, wie der Server erlaubt (höchstens
+einen Tag; "gibt es nicht" 10 s), und nimmt nur Antworten an, die vom gefragten Server (Port 53) kommen,
+an seinen zufälligen Port (alle 32 Fragen ein neuer), mit der zufälligen Kennung und der eigenen Frage darin.
+Die Shell gibt jedem Programm mit `+namen` einen eigenen Namen-Zugang (`nm.zugang`, eigene Marke);
+über einen Zugang sind höchstens 4 der 8 offenen Fragen gleichzeitig unterwegs. Beispiel und Probe:
+`programs/namenprobe.vl`.
 
 `recv_for(rx, puffer, max, ms)` ist `recv` mit Frist (-3 = Zeit um) — damit wartet `ping` höchstens
 eine Sekunde und der Netz-Dienst wiederholt ARP-Anfragen. Die Frist läuft auch über eine Sicherung

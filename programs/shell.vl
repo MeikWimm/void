@@ -15,6 +15,7 @@
 //               benannte — das Programm sieht genau deren Inhalt, nichts darüber
 //   +netz[=PORT] einen Zugang zum Netz-Dienst in Platz 6 (Etappe 19); mit PORT darf das Programm nur
 //               diesen einen UDP-Port öffnen (und nicht pingen)
+//   +namen      einen Namen-Zugang zum DNS-Dienst in Platz 7 (Etappe 22): Namen auflösen, sonst nichts
 //   +speicher=N so viele KiB bekommt die Bank des Jobs (Standard 4096); alles, was der Job und seine
 //               Kinder anlegen, zählt dort — und endet der Job, zerstört die Shell die Bank: nichts bleibt
 //   &           im Hintergrund: die Shell wartet nicht (jobs, kill N)
@@ -35,6 +36,11 @@
 // schließt ihr eigenes Handle darauf: danach hat nur noch der Dienst die Karte. Die Shell behält
 // einen Zugang, verteilt Zugänge (run … +netz[=PORT]) und kann selbst ping, sende und netz.
 //
+// Etappe 22: Der Netz-Dienst startet ohne Adresse. Die Shell startet dazu den DHCP-Client
+// (programs/dhcp.vl) — er bekommt als Einziger das Konfig-Handle des Netz-Dienstes und einen Zugang nur
+// für Port 68 — und den DNS-Dienst (programs/dns.vl), dessen Namen-Zugang sie behält und verteilt.
+// Auf die erste Adresse wartet sie höchstens 3 s.
+//
 // Etappe 21: Programme, die nicht im Katalog stehen, sondern in der Schublade "programme" der Ablage
 // liegen (dorthin legt sie die annahme, wenn jemand sie mit tools/liefern.py schickt), startet run
 // genauso. Die Bytes holt der lader (programs/lader.vl) in der Bank des neuen Jobs und baut daraus
@@ -44,6 +50,7 @@ import "std.vl";
 import "text.vl" as text;
 import "schublade.vl" as sch;
 import "ip.vl" as ip;
+import "namen.vl" as nm;
 
 buf zeile[160];
 buf name[48];
@@ -65,7 +72,7 @@ var jobs: [JOBS]Job;        // Job k steht in jobs[k - 1]
 const ABLAGE_BANK: int = 2 * JOBS;      // Platz in jt: die Bank der Ablage (Etappe 18)
 const ABLAGE_KIB: int = 8192;            // Etappe 21: mit gelieferten Programmen darin
 const NETZ_BANK: int = 2 * JOBS + 1;    // Platz in jt: die Bank des Netz-Dienstes (Etappe 19)
-const NETZ_KIB: int = 512;
+const NETZ_KIB: int = 1024;             // Etappe 22: Netz-Dienst, DHCP-Client und DNS-Dienst teilen sie
 var netz_info: ip.Info;
 var netz_von: ip.Absender;
 var eintrag_info: sch.Eintrag;
@@ -159,13 +166,14 @@ fn read_line(con: handle) -> int {
 fn hilfe(con: handle) {
     print(con, "  hilfe                      diese Übersicht\n");
     print(con, "  ls                         Programme im Katalog und gelieferte (Ablage, programme/)\n");
-    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]\n");
+    print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [+namen] [&]\n");
     print(con, "                             Programm starten; es bekommt nur:\n");
     print(con, "                               Konsole (schreiben) + Uhr, +lesen: Tastatur, +katalog: darf starten,\n");
     print(con, "                               +platte: die Platte (Platz 3)\n");
     print(con, "                               +bank: die eigene Speicherbank (Platz 4), +speicher=KiB: wie groß sie ist\n");
     print(con, "                               +schublade=PFAD: diese Schublade der Ablage (Platz 5; ohne PFAD: NAME)\n");
     print(con, "                               +netz: ein Zugang zum Netz (Platz 6), +netz=PORT: nur für diesen UDP-Port\n");
+    print(con, "                               +namen: Namen auflösen (DNS, Platz 7)\n");
     print(con, "                               (alle Handles mit Weitergaberecht; Reihenfolge: Konsole, Uhr, Katalog)\n");
     print(con, "                               ohne &: warten (Strg+C bricht ab), mit &: im Hintergrund\n");
     print(con, "  jobs                       Programme im Hintergrund\n");
@@ -179,9 +187,10 @@ fn hilfe(con: handle) {
     print(con, "  leg PFAD TEXT              Text in der Ablage ablegen (Schubladen auf dem Weg werden angelegt)\n");
     print(con, "  lies PFAD                  Text aus der Ablage zeigen\n");
     print(con, "  weg PFAD                   Eintrag entfernen (Schubladen nur, wenn sie leer sind)\n");
-    print(con, "  netz                       Adresse und Zähler des Netz-Dienstes\n");
-    print(con, "  ping ADRESSE [N]           N Echo-Anfragen (Standard 3), z. B. ping 10.0.2.2\n");
-    print(con, "  sende ADRESSE:PORT TEXT    ein UDP-Datagramm schicken und 1 s auf eine Antwort warten\n");
+    print(con, "  netz                       Adresse (von DHCP) und Zähler des Netz-Dienstes\n");
+    print(con, "  ping ZIEL [N]              N Echo-Anfragen (Standard 3), z. B. ping 10.0.2.2 oder ping example.org\n");
+    print(con, "  sende ZIEL:PORT TEXT       ein UDP-Datagramm schicken und 1 s auf eine Antwort warten\n");
+    print(con, "  dns [NAME]                 Namen auflösen (ohne NAME: was der DNS-Dienst weiß)\n");
     print(con, "  (Programme liefern: run annahme +katalog +schublade=programme +netz=21 &, dann auf dem\n");
     print(con, "   Rechner python3 tools/liefern.py DATEI.vl — danach run NAME wie jedes andere)\n");
     print(con, "  zeit                       Zeit seit dem Start\n");
@@ -544,7 +553,7 @@ fn speicher_zeigen(con: handle, wurzel: handle, jt: handle) {
     drop(ab);
     let nb: handle = hget(jt, NETZ_BANK);
     if !is_none(nb) {
-        print(con, "  Netz-Dienst: ");
+        print(con, "  Netz-Dienste (netz, dhcp, dns): ");
         print_int(con, bank_used(nb) / 1024);
         print(con, " von ");
         print_int(con, bank_limit(nb) / 1024);
@@ -822,7 +831,8 @@ fn ablage_befehl(con: handle, ablage: handle, befehl: str, rest: str) {
 // ---------------------------------------------------------------- Netz (Etappe 19)
 
 buf netz_post[16];
-buf netz_daten[248];
+buf netz_daten[1472];
+var dns_stand: nm.Stand;
 
 // Den Netz-Dienst starten (nur die erste Shell, einmal pro Welt): eine eigene Bank, die Netzkarte, ein
 // Kanal, über den er seinen Zugang abliefert. Rückgabe: der Zugang (leer, wenn es nicht ging)
@@ -851,14 +861,142 @@ fn netz_starten(con: handle, kat: handle, uhr: handle, karte: handle, wurzel: ha
         return none();
     }
     let z: handle = none();
-    if recv(rx, netz_post, size(netz_post)) >= 0 && handles(rx) > 0 {
+    let konfig: handle = none();
+    if recv(rx, netz_post, size(netz_post)) >= 0 && handles(rx) > 1 {
         z = take(rx, 0);
+        konfig = take(rx, 1);
     }
     drop(rx);
     drop(t);
     hput(jt, NETZ_BANK, b);             // für "speicher"; zerstört wird sie nie
+    if !is_none(z) {
+        dhcp_starten(con, kat, uhr, b, z, konfig);
+    }
+    drop(konfig);                       // nur der DHCP-Client behält es
     drop(b);
     return z;
+}
+
+// Etappe 22: der DHCP-Client — mit dem Konfig-Handle und einem Zugang, der nur Port 68 öffnen kann.
+// Wir warten höchstens 3 s auf die erste Adresse; er versucht es danach allein weiter.
+fn dhcp_starten(con: handle, kat: handle, uhr: handle, b: handle, z: handle, konfig: handle) {
+    let p: handle = open(kat, "dhcp");
+    let z68: handle = ip.nur_port(z, 68);
+    if is_none(p) || is_none(z68) {
+        zeige_fehler(con, "DHCP");
+        drop(p);
+        drop(z68);
+        return;
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let aus: handle = restrict(con, R_WRITE | R_TRANSFER);
+    let t: handle = spawn_in(b, p, aus, uhr, z68, konfig, tx);
+    drop(aus);
+    drop(tx);
+    drop(p);
+    drop(z68);
+    if is_none(t) {
+        zeige_fehler(con, "DHCP");
+    } else if recv_for(rx, netz_post, size(netz_post), 3000) < 0 {
+        print(con, "  dhcp: noch keine Adresse — er versucht es weiter (netz zeigt den Stand)\n");
+    }
+    drop(t);
+    drop(rx);
+}
+
+// Etappe 22: der DNS-Dienst, in der Bank des Netz-Dienstes. Rückgabe: der Namen-Zugang (leer, wenn es nicht ging)
+fn dns_starten(con: handle, kat: handle, uhr: handle, netz: handle, jt: handle) -> handle {
+    let p: handle = open(kat, "dns");
+    let b: handle = hget(jt, NETZ_BANK);
+    if is_none(p) || is_none(b) {
+        zeige_fehler(con, "DNS");
+        drop(p);
+        drop(b);
+        return none();
+    }
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    let aus: handle = restrict(con, R_WRITE | R_TRANSFER);
+    let zn: handle = restrict(netz, R_WRITE | R_TRANSFER);
+    let t: handle = spawn_in(b, p, aus, uhr, zn, tx);
+    drop(aus);
+    drop(zn);
+    drop(tx);
+    drop(p);
+    drop(b);
+    let n: handle = none();
+    if is_none(t) {
+        zeige_fehler(con, "DNS");
+    } else if recv_for(rx, netz_post, size(netz_post), 5000) >= 0 && handles(rx) > 0 {
+        n = take(rx, 0);
+    }
+    drop(t);
+    drop(rx);
+    return n;
+}
+
+// Ziel aus einem Namen oder einer Adresse; -1 (und eine Meldung), wenn es nicht geht
+fn ziel_aufloesen(con: handle, namen: handle, wer: str, ziel: str) -> int {
+    let a: int = ip.adresse_lesen(ziel);
+    if a >= 0 {
+        return a;
+    }
+    if is_none(namen) {
+        print(con, "  ");
+        print(con, wer);
+        print(con, ": ");
+        print(con, ziel);
+        print(con, " ist keine Adresse, und diese Shell kann keine Namen auflösen\n");
+        return 0 - 1;
+    }
+    a = nm.aufloesen(namen, ziel);
+    if a < 0 {
+        print(con, "  ");
+        print(con, wer);
+        print(con, ": ");
+        print(con, ziel);
+        print(con, ": ");
+        print(con, nm.fehler(a));
+        print(con, "\n");
+        return 0 - 1;
+    }
+    return a;
+}
+
+fn dns_befehl(con: handle, namen: handle, rest: str) {
+    let wer: str = text.word(rest, 0);
+    if len(wer) == 0 {
+        let s: &nm.Stand = &dns_stand;
+        if nm.stand(namen, s) < 0 {
+            print(con, "  dns: der DNS-Dienst antwortet nicht\n");
+            return;
+        }
+        print(con, "  DNS-Server ");
+        ip.adresse_zeigen(con, s.server);
+        print(con, "; ");
+        print_int(con, s.gestellt);
+        print(con, " Frage(n), davon ");
+        print_int(con, s.gedaechtnis);
+        print(con, " aus dem Gedächtnis; ");
+        print_int(con, s.offen);
+        print(con, " unterwegs\n");
+        return;
+    }
+    let a: int = nm.aufloesen(namen, wer);
+    print(con, "  ");
+    print(con, wer);
+    if a < 0 {
+        print(con, ": ");
+        print(con, nm.fehler(a));
+        print(con, "\n");
+        return;
+    }
+    print(con, " ist ");
+    ip.adresse_zeigen(con, a);
+    print(con, " (gilt noch ");
+    print_int(con, nm.ttl());
+    print(con, " s)\n");
 }
 
 fn netz_zeigen(con: handle, netz: handle) {
@@ -875,11 +1013,17 @@ fn netz_zeigen(con: handle, netz: handle) {
         bits += (i.maske >> k) & 1;
     }
     print(con, "  Netz: ");
-    ip.adresse_zeigen(con, i.ip);
-    print(con, "/");
-    print_int(con, bits);
-    print(con, ", Gateway ");
-    ip.adresse_zeigen(con, i.gateway);
+    if i.ip == 0 {
+        print(con, "noch keine Adresse (DHCP)");
+    } else {
+        ip.adresse_zeigen(con, i.ip);
+        print(con, "/");
+        print_int(con, bits);
+        print(con, ", Gateway ");
+        ip.adresse_zeigen(con, i.gateway);
+        print(con, ", DNS ");
+        ip.adresse_zeigen(con, i.dns);
+    }
     print(con, ", MAC ");
     ip.mac_zeigen(con, i.mac);
     print(con, "\n  ");
@@ -908,11 +1052,22 @@ fn ms_zeigen(con: handle, us: int) {
     print(con, " ms");
 }
 
-fn ping_befehl(con: handle, uhr: handle, netz: handle, rest: str) {
-    let ziel: int = ip.adresse_lesen(text.word(rest, 0));
-    if ziel < 0 {
-        print(con, "  ping ADRESSE [N], z. B. ping 10.0.2.2\n");
+fn ping_befehl(con: handle, uhr: handle, netz: handle, namen: handle, rest: str) {
+    let wer: str = text.word(rest, 0);
+    if len(wer) == 0 {
+        print(con, "  ping ZIEL [N], z. B. ping 10.0.2.2 oder ping example.org\n");
         return;
+    }
+    let ziel: int = ziel_aufloesen(con, namen, "ping", wer);
+    if ziel < 0 {
+        return;
+    }
+    if ip.adresse_lesen(wer) < 0 {
+        print(con, "  ");
+        print(con, wer);
+        print(con, " ist ");
+        ip.adresse_zeigen(con, ziel);
+        print(con, "\n");
     }
     let n: int = 3;
     let zahl: str = text.word(rest, text.word_end(rest, text.skip_spaces(rest, 0)));
@@ -958,22 +1113,25 @@ fn ping_befehl(con: handle, uhr: handle, netz: handle, rest: str) {
     print(con, " Antwort(en)\n");
 }
 
-fn sende_befehl(con: handle, netz: handle, rest: str) {
+fn sende_befehl(con: handle, netz: handle, namen: handle, rest: str) {
     let ziel_text: str = text.word(rest, 0);
     let dp: int = text.find(ziel_text, ':');
-    let ziel: int = 0 - 1;
     let zport: int = 0 - 1;
     if dp > 0 {
-        ziel = ip.adresse_lesen(ziel_text[..dp]);
         zport = text.to_int(ziel_text[dp + 1..]);
     }
     let nutzdaten: str = text.trim(rest[text.word_end(rest, text.skip_spaces(rest, 0))..]);
-    if ziel < 0 || zport < 1 || zport > 65535 || len(nutzdaten) == 0 {
-        print(con, "  sende ADRESSE:PORT TEXT, z. B. sende 10.0.2.2:5555 hallo\n");
+    if dp <= 0 || zport < 1 || zport > 65535 || len(nutzdaten) == 0 {
+        print(con, "  sende ZIEL:PORT TEXT, z. B. sende 10.0.2.2:5555 hallo\n");
         return;
     }
-    if len(nutzdaten) > ip.NUTZLAST_MAX {
-        print(con, "  sende: höchstens 248 Bytes\n");
+    let ziel: int = ziel_aufloesen(con, namen, "sende", ziel_text[..dp]);
+    if ziel < 0 {
+        return;
+    }
+    // Ohne Adresse verwirft der Netz-Dienst das Datagramm still (UDP antwortet nie) — also vorher sagen
+    if ip.info(netz, &netz_info) == 0 && netz_info.ip == 0 {
+        print(con, "  sende: das Netz hat noch keine Adresse (DHCP)\n");
         return;
     }
     let rx: handle = channel();                         // leer, wenn die Bank voll ist: oeffnen sagt es
@@ -1011,10 +1169,10 @@ fn sende_befehl(con: handle, netz: handle, rest: str) {
 }
 
 fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev_rx: handle, ev_tx: handle,
-       jt: handle, ablage: handle, netz: handle, rest: str) {
+       jt: handle, ablage: handle, netz: handle, namen: handle, rest: str) {
     let prog: str = text.word(rest, 0);
     if len(prog) == 0 {
-        print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [&]\n");
+        print(con, "  run NAME [+lesen] [+katalog] [+platte] [+bank] [+speicher=KiB] [+schublade[=PFAD]] [+netz[=PORT]] [+namen] [&]\n");
         return;
     }
     // Optionen lesen
@@ -1028,6 +1186,7 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     let fach_pfad: str = prog;          // +schublade ohne PFAD: die nach dem Programm benannte
     let mit_netz: bool = false;
     let netz_port: int = 0;             // +netz=PORT: nur dieser Port (0: alle)
+    let mit_namen: bool = false;
     let p: int = text.word_end(rest, text.skip_spaces(rest, 0));
     while true {
         let opt: str = text.word(rest, p);
@@ -1050,6 +1209,8 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
         } else if starts_with(opt, "+schublade=") {
             fach = true;
             fach_pfad = opt[11..];
+        } else if str_eq(opt, "+namen") {
+            mit_namen = true;
         } else if str_eq(opt, "+netz") {
             mit_netz = true;
         } else if starts_with(opt, "+netz=") {
@@ -1087,6 +1248,10 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
     }
     if mit_netz && is_none(netz) {
         print(con, "  +netz: diese Shell hat kein Netz\n");
+        return;
+    }
+    if mit_namen && is_none(namen) {
+        print(con, "  +namen: diese Shell hat keinen DNS-Dienst\n");   // (restrict auf ein leeres Handle bräche ab)
         return;
     }
     if hinten && lesen {
@@ -1189,11 +1354,30 @@ fn run(con: handle, uhr: handle, kat: handle, platte: handle, wurzel: handle, ev
             return;
         }
     }
-    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach, k_netz);
+    // Etappe 22: der Namen-Zugang (Platz 7) — ein eigener für dieses Programm (eigene Marke: der DNS-Dienst
+    // lässt jedem Zugang höchstens die Hälfte der offenen Fragen)
+    let k_namen: handle = none();
+    if mit_namen {
+        k_namen = nm.zugang(namen);
+        if is_none(k_namen) {
+            print(con, "  +namen: der DNS-Dienst antwortet nicht\n");
+            drop(konsole);
+            drop(programm);
+            drop(k_fach);
+            drop(k_netz);
+            if !is_none(jb) {
+                _ = bank_destroy(jb);
+                drop(jb);
+            }
+            return;
+        }
+    }
+    let task: handle = spawn_in(jb, programm, konsole, uhr, k_kat, k_platte, k_bank, k_fach, k_netz, k_namen);
     drop(konsole);
     drop(programm);
     drop(k_fach);
     drop(k_netz);
+    drop(k_namen);
     if is_none(task) {
         zeige_fehler(con, "spawn");
         if !is_none(jb) {
@@ -1273,6 +1457,11 @@ fn main() -> int {
         netz = netz_starten(con, kat, uhr, karte, wurzel, jt);
     }
     drop(karte);
+    // Etappe 22: der DNS-Dienst
+    let namen: handle = none();
+    if !is_none(netz) {
+        namen = dns_starten(con, kat, uhr, netz, jt);
+    }
 
     print(con, "\nvoid-Shell. \"hilfe\" zeigt die Befehle.\n");
     while true {
@@ -1305,7 +1494,7 @@ fn main() -> int {
         } else if str_eq(befehl, "ls") {
             ls(con, kat, ablage);
         } else if str_eq(befehl, "run") {
-            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, netz, rest);
+            run(con, uhr, kat, platte, wurzel, ev_rx, ev_tx, jt, ablage, netz, namen, rest);
         } else if str_eq(befehl, "jobs") {
             jobs_zeigen(con, uhr, jt);
         } else if str_eq(befehl, "ps") {
@@ -1336,6 +1525,9 @@ fn main() -> int {
             }
             if !is_none(netz) {
                 zeige_rechte(con, netz, "Netz-Zugang (alle Ports, ping)");
+            }
+            if !is_none(namen) {
+                zeige_rechte(con, namen, "Namen-Zugang (DNS)");
             }
         } else if str_eq(befehl, "sichern") {
             if kind(sicherung) != T_CHECKPOINT {
@@ -1386,15 +1578,21 @@ fn main() -> int {
             } else {
                 ablage_befehl(con, ablage, befehl, rest);
             }
-        } else if str_eq(befehl, "netz") || str_eq(befehl, "ping") || str_eq(befehl, "sende") {
+        } else if str_eq(befehl, "netz") || str_eq(befehl, "ping") || str_eq(befehl, "sende") || str_eq(befehl, "dns") {
             if is_none(netz) {
                 print(con, "  diese Shell hat kein Netz (keine Netzkarte, oder nicht die erste Shell)\n");
             } else if str_eq(befehl, "netz") {
                 netz_zeigen(con, netz);
             } else if str_eq(befehl, "ping") {
-                ping_befehl(con, uhr, netz, rest);
+                ping_befehl(con, uhr, netz, namen, rest);
+            } else if str_eq(befehl, "dns") {
+                if is_none(namen) {
+                    print(con, "  diese Shell hat keinen DNS-Dienst\n");
+                } else {
+                    dns_befehl(con, namen, rest);
+                }
             } else {
-                sende_befehl(con, netz, rest);
+                sende_befehl(con, netz, namen, rest);
             }
         } else if str_eq(befehl, "zeit") {
             let ms: int = now(uhr) / 1000;

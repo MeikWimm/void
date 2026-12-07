@@ -63,6 +63,7 @@ DISK_FLAGS := -drive file=$(DISK),if=none,format=raw,id=platte -device virtio-bl
 # spielt das Gateway 10.0.2.2 (beantwortet ARP und ping, leitet weiter). hostfwd: UDP an Port 5555 des
 # Rechners landet auf Port 7 im Gast (run widerhall +netz=7 &, dann: echo hallo | nc -u -w1 localhost 5555).
 # Etappe 21: UDP an 5556 landet auf Port 21 — dort nimmt die annahme Programme an (tools/liefern.py).
+# Etappe 22: die Adresse 10.0.2.15 vergibt QEMUs DHCP-Server; DNS-Server ist 10.0.2.3 (fragt beim Rechner nach).
 NET_FLAGS  := -netdev user,id=netz,hostfwd=udp:127.0.0.1:5555-:7,hostfwd=udp:127.0.0.1:5556-:21 -device virtio-net-pci,netdev=netz,disable-legacy=on
 QEMU_FLAGS := -M q35 -m 256M -cdrom $(ISO) -boot d -serial stdio -no-reboot -no-shutdown $(DISK_FLAGS) $(NET_FLAGS)
 

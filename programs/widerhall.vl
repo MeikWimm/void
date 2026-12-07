@@ -11,7 +11,7 @@ import "ip.vl" as ip;
 
 const PORT: int = 7;
 
-buf daten[248];
+buf daten[1472];
 buf zeile[120];
 var von: ip.Absender;
 

@@ -8,6 +8,9 @@ var meldung: [64]byte;
 fn main() -> int {
     let tx: handle = cap(2);
     let uhr: handle = cap(1);
+    // Den Kanal zuerst: er ist auch aus der Bank bezahlt (seit Etappe 22 ~15 KiB: Nachrichten bis 1536
+    // Bytes) — danach passte er nicht mehr hinein
+    let eigen: handle = channel();
     let bloecke: int = 0;
     while true {
         let feld: []int = new [4096]int;    // 32 KiB aus der eigenen Bank
@@ -17,7 +20,6 @@ fn main() -> int {
         feld[4095] = bloecke;
         bloecke += 1;
     }
-    let eigen: handle = channel();          // auch der Kanal ist aus der Bank bezahlt
     let n: int = copy(meldung[..], "fresser: ");
     n += fmt_int(meldung[n..], bloecke);
     n += copy(meldung[n..], " Felder zu 32 KiB, dann war die Bank voll");

@@ -1,0 +1,78 @@
+// namenprobe — Namen auflösen mit einem Namen-Zugang (Etappe 22), und den DNS-Dienst hereinlegen wollen.
+//
+//   void> run namenprobe +namen
+//
+// Handles: 0 Konsole, 7 ein Namen-Zugang (run … +namen). Löst "gw.test" auf (der Test-Partner kennt den
+// Namen) und schickt dem Dienst danach Unsinn: unbekannte Anfragen, leere Nachrichten, den eigenen
+// Zugang als Antwort-Kanal, einen zu langen Namen. Der Dienst muss danach weiter antworten.
+// Exit-Code 0: alles abgewehrt.
+
+import "std.vl";
+import "ip.vl" as ip;
+import "namen.vl" as nm;
+
+buf frage[300];
+buf antwort[64];
+
+// Eine Anfrage mit eigenem Antwort-Kanal; Rückgabe: Ergebnis (Bytes 0-7) oder -100, wenn keine Antwort kam
+fn roh(z: handle, n: int, mit: bool) -> int {
+    let rx: handle = channel();
+    let tx: handle = sender(rx);
+    if mit {
+        _ = send(z, text(frage, n), tx);
+    } else {
+        _ = send(z, text(frage, n));
+    }
+    drop(tx);
+    let m: int = recv_for(rx, antwort, size(antwort), 1000);
+    drop(rx);
+    if m < 8 {
+        return 0 - 100;
+    }
+    return load64(antwort);
+}
+
+fn main() -> int {
+    let con: handle = cap(0);
+    let z: handle = cap_at(7);
+    if kind(z) != T_CHANNEL {
+        print(con, "namenprobe: kein Namen-Zugang — run namenprobe +namen\n");
+        return 9;
+    }
+    let a: int = nm.aufloesen(z, "gw.test");
+    print(con, "namenprobe: gw.test ist ");
+    if a < 0 {
+        print(con, nm.fehler(a));
+    } else {
+        ip.adresse_zeigen(con, a);
+    }
+    print(con, "\n");
+    // unbekannte Anfrage: eine Antwort "ungültig"
+    frage[0] = 99;
+    if roh(z, 1, true) != nm.UNGUELTIG {
+        return 1;
+    }
+    // leer, und ohne Antwort-Kanal: keine Antwort (und kein Absturz)
+    if roh(z, 0, true) != 0 - 100 {
+        return 2;
+    }
+    frage[0] = nm.OP_AUFLOESEN;
+    frage[1] = 'x';
+    if roh(z, 2, false) != 0 - 100 {
+        return 3;
+    }
+    // der Zugang selbst als Antwort-Kanal: die Antwort käme als Anfrage zurück — der Dienst lehnt ab
+    _ = send(z, text(frage, 2), z);
+    // ein Name mit 280 Zeichen
+    for i in 1..281 {
+        frage[i] = 'a';
+    }
+    if roh(z, 281, true) != nm.UNGUELTIG {
+        return 4;
+    }
+    if nm.aufloesen(z, "gw.test") != a {
+        return 5;
+    }
+    print(con, "namenprobe: alles abgewehrt, der Dienst antwortet weiter\n");
+    return 0;
+}

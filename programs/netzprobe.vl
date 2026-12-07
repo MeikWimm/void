@@ -34,6 +34,8 @@ fn roh_oeffnen(z: handle, port: int, liefer: handle) -> int {
     return r;
 }
 
+var info: ip.Info;
+
 fn main() -> int {
     let con: handle = cap(0);
     let z: handle = cap_at(6);
@@ -49,6 +51,15 @@ fn main() -> int {
         return 1;
     }
     drop(zu_eigen);
+    // 0. Etappe 22: ein Zugang ist keine Konfig — die Adresse setzt nur der DHCP-Client
+    let vorher: int = 0 - 1;
+    if ip.info(z, &info) == 0 {
+        vorher = info.ip;
+    }
+    if ip.konfigurieren(z, ip.adresse(10, 0, 2, 99), 0xFFFFFF00, ip.adresse(10, 0, 2, 2), 0, 60) != ip.UNGUELTIG
+        || ip.info(z, &info) != 0 || info.ip != vorher {
+        return 6;
+    }
     // 1. der eigene Zugang als Liefer-Kanal
     if roh_oeffnen(z, 4711, z) != ip.UNGUELTIG {
         return 2;
@@ -76,6 +87,8 @@ fn main() -> int {
         return 4;
     }
     drop(weg);                          // niemand empfängt mehr — der Dienst weiß es noch nicht
+    // Proben schickt der Dienst höchstens einmal pro Sekunde (Etappe 22) — die letzte gab es eben, als alles voll war
+    sleep(cap(1), 1100);
     let neu: handle = channel();
     let r: handle = ip.oeffnen(z, 7777, neu);
     if is_none(r) {
